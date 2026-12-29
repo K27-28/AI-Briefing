@@ -39,11 +39,7 @@ function assertValid(value, definition, label) {
 function assertInvalid(value, definition, label) {
   const validate = validatorFor(definition);
   const ok = validate(value);
-  assert.equal(
-    ok,
-    false,
-    `${label} 不应满足 ${definition}`
-  );
+  assert.equal(ok, false, `${label} 不应满足 ${definition}`);
 }
 
 async function readFixture(name) {
@@ -54,18 +50,89 @@ const fixtureMap = new Map([
   ["health.ready.json", "healthResponse"],
   ["briefing-latest.ready.json", "briefingLatestResponse"],
   ["briefing-latest.manual.json", "briefingLatestResponse"],
+  ["briefing-latest.evening.json", "briefingLatestResponse"],
+  ["briefing-latest.running.json", "briefingLatestResponse"],
   ["briefing-latest.stale.json", "briefingLatestResponse"],
   ["briefing-latest.empty.json", "briefingLatestResponse"],
+  ["briefing-latest.failed-no-snapshot.json", "briefingLatestResponse"],
+  ["briefing-latest.running-no-snapshot.json", "briefingLatestResponse"],
   ["briefing-generate.accepted.json", "briefingGenerateAcceptedResponse"],
+  ["briefing-job.queued.json", "briefingJobResponse"],
   ["briefing-job.running.json", "briefingJobResponse"],
   ["briefing-job.succeeded.json", "briefingJobResponse"],
   ["briefing-job.failed.json", "briefingJobResponse"],
   ["todos.list.json", "todoListResponse"],
+  ["todos.empty.json", "todoListResponse"],
   ["todo.created.json", "todoResponse"],
   ["todo.updated.json", "todoResponse"],
   ["todo.deleted.json", "todoDeleteResponse"],
-  ["error.invalid-request.json", "errorResponse"]
+  ["error.invalid-request.json", "errorResponse"],
+  ["error.unauthorized.json", "errorResponse"],
+  ["error.forbidden.json", "errorResponse"],
+  ["error.not-found.json", "errorResponse"],
+  ["error.generation-in-progress.json", "errorResponse"],
+  ["error.internal.json", "errorResponse"]
 ]);
+
+const errorFixtureCodes = new Map([
+  ["error.invalid-request.json", "INVALID_REQUEST"],
+  ["error.unauthorized.json", "UNAUTHORIZED"],
+  ["error.forbidden.json", "FORBIDDEN"],
+  ["error.not-found.json", "NOT_FOUND"],
+  ["error.generation-in-progress.json", "GENERATION_IN_PROGRESS"],
+  ["error.internal.json", "INTERNAL_ERROR"]
+]);
+
+// 语义规则：JSON Schema 无法比较两个动态时间字段，由契约测试显式校验。
+function latestSemanticErrors(data) {
+  const errors = [];
+  const { briefing, is_stale, last_attempt } = data;
+
+  if (briefing === null && last_attempt?.status === "succeeded") {
+    errors.push("没有成功快照但最近尝试为 succeeded");
+  }
+  if (briefing !== null && last_attempt === null) {
+    errors.push("存在成功快照但缺少 last_attempt");
+  }
+  if (is_stale) {
+    if (briefing === null) errors.push("is_stale=true 但没有成功快照");
+    if (last_attempt?.status !== "failed") {
+      errors.push("is_stale=true 但最近尝试不是 failed");
+    } else if (
+      !(Date.parse(briefing.generated_at) < Date.parse(last_attempt.finished_at))
+    ) {
+      errors.push("is_stale=true 但旧快照 generated_at 不早于失败尝试 finished_at");
+    }
+  }
+  if (briefing !== null && last_attempt?.status === "failed") {
+    if (!is_stale) errors.push("旧快照 + 最近尝试失败时必须 is_stale=true");
+    if (
+      Date.parse(briefing.generated_at) >= Date.parse(last_attempt.finished_at)
+    ) {
+      errors.push("失败尝试 finished_at 必须晚于旧快照 generated_at");
+    }
+  }
+  return errors;
+}
+
+function snapshotTimeWindowErrors(briefing) {
+  const errors = [];
+  if (briefing === null) return errors;
+
+  const generated = Date.parse(briefing.generated_at);
+  const start =
+    briefing.slot === "evening"
+      ? Date.parse(`${briefing.date}T08:00:00+08:00`)
+      : generated - 12 * 60 * 60 * 1000;
+
+  for (const item of briefing.news) {
+    const published = Date.parse(item.published_at);
+    if (published < start || published > generated) {
+      errors.push(`${item.title} 的 published_at 超出时间窗`);
+    }
+  }
+  return errors;
+}
 
 test("schema 可被 Ajv 2020-12 严格模式加载", () => {
   assert.equal(schema.$id, "https://ai-briefing.local/contract/v1/schema.json");
@@ -85,6 +152,33 @@ for (const [file, definition] of fixtureMap) {
     assertValid(fixture, definition, file);
   });
 }
+
+test("错误 fixture 覆盖 Schema 的全部 errorCode 且 code 对应", async () => {
+  assert.deepEqual(
+    [...errorFixtureCodes.values()].sort(),
+    [...schema.$defs.errorCode.enum].sort()
+  );
+  for (const [file, code] of errorFixtureCodes) {
+    const fixture = await readFixture(file);
+    assert.equal(fixture.data, null, `${file} data 应为 null`);
+    assert.equal(fixture.error.code, code, `${file} code 不符`);
+  }
+});
+
+test("全部 latest fixture 满足跨字段语义与内容时间窗", async () => {
+  const files = [...fixtureMap.keys()].filter((name) =>
+    name.startsWith("briefing-latest.")
+  );
+  for (const file of files) {
+    const { data } = await readFixture(file);
+    assert.deepEqual(latestSemanticErrors(data), [], `${file} 语义约束`);
+    assert.deepEqual(
+      snapshotTimeWindowErrors(data.briefing),
+      [],
+      `${file} 内容时间窗`
+    );
+  }
+});
 
 test("ready fixture：状态、天气与数据源语义一致", async () => {
   const { data } = await readFixture("briefing-latest.ready.json");
@@ -112,14 +206,24 @@ test("ready fixture：状态、天气与数据源语义一致", async () => {
   assert.equal(byName.get("TechCrunch AI").items, undefined);
 });
 
-test("manual fixture：手动简报 slot 为 null，不使用 morning/evening", async () => {
+test("manual fixture：手动简报 slot 为 null，按最近 12 小时取内容", async () => {
   const { data } = await readFixture("briefing-latest.manual.json");
   assert.equal(data.briefing.slot, null);
   assert.equal(data.is_stale, false);
   assert.equal(data.last_attempt.status, "succeeded");
+  assert.deepEqual(snapshotTimeWindowErrors(data.briefing), []);
 });
 
-test("stale fixture：保留旧 generated_at，最近尝试失败且 AQI 为 null", async () => {
+test("evening fixture：slot=evening、天气不可用为 null 且内容在 08:00 后", async () => {
+  const { data } = await readFixture("briefing-latest.evening.json");
+  assert.equal(data.briefing.slot, "evening");
+  assert.equal(data.briefing.weather, null);
+  assert.equal(data.is_stale, false);
+  assert.equal(data.last_attempt.status, "succeeded");
+  assert.deepEqual(snapshotTimeWindowErrors(data.briefing), []);
+});
+
+test("stale fixture：保留旧 generated_at，失败尝试晚于快照且 AQI 为 null", async () => {
   const { data } = await readFixture("briefing-latest.stale.json");
   const { briefing, last_attempt, is_stale } = data;
 
@@ -131,24 +235,61 @@ test("stale fixture：保留旧 generated_at，最近尝试失败且 AQI 为 nul
   assert.equal(briefing.weather.aqi_status, "unavailable");
   assert.equal(briefing.weather.aqi, null);
   assert.notEqual(briefing.weather.aqi, 0);
+  assert.deepEqual(latestSemanticErrors(data), []);
+
+  const reversedOrder = structuredClone(data);
+  reversedOrder.last_attempt.finished_at = "2026-12-29T07:59:00+08:00";
+  assert.notDeepEqual(
+    latestSemanticErrors(reversedOrder),
+    [],
+    "语义测试应拒绝失败时间早于旧快照的 stale 数据"
+  );
 });
 
-test("empty fixture：无成功快照时 briefing 与 last_attempt 为 null 且非 stale", async () => {
+test("empty fixture：从未尝试时两个字段均为 null", async () => {
   const { data } = await readFixture("briefing-latest.empty.json");
   assert.equal(data.briefing, null);
   assert.equal(data.last_attempt, null);
   assert.equal(data.is_stale, false);
 });
 
-test("job fixtures：manual 的 slot 为 null，非 manual 的 slot 必须为早晚时段", async () => {
+test("首次失败 fixture：无快照时由 failed last_attempt 表达失败且 is_stale=false", async () => {
+  const { data } = await readFixture("briefing-latest.failed-no-snapshot.json");
+  assert.equal(data.briefing, null);
+  assert.equal(data.is_stale, false);
+  assert.equal(data.last_attempt.status, "failed");
+  assert.ok(data.last_attempt.error.length > 0);
+});
+
+test("running fixture：已有快照、新尝试运行中时不标 stale", async () => {
+  const { data } = await readFixture("briefing-latest.running.json");
+  assert.notEqual(data.briefing, null);
+  assert.equal(data.is_stale, false);
+  assert.equal(data.last_attempt.status, "running");
+  assert.equal(data.last_attempt.finished_at, null);
+  assert.equal(data.last_attempt.error, null);
+});
+
+test("首次运行 fixture：无快照但尝试运行中时由 last_attempt 表达进度", async () => {
+  const { data } = await readFixture("briefing-latest.running-no-snapshot.json");
+  assert.equal(data.briefing, null);
+  assert.equal(data.is_stale, false);
+  assert.equal(data.last_attempt.status, "running");
+  assert.equal(data.last_attempt.finished_at, null);
+});
+
+test("job fixtures：queued/manual 与自动时段约束", async () => {
+  const queued = (await readFixture("briefing-job.queued.json")).data;
   const running = (await readFixture("briefing-job.running.json")).data;
   const succeeded = (await readFixture("briefing-job.succeeded.json")).data;
   const failed = (await readFixture("briefing-job.failed.json")).data;
 
-  assert.equal(running.trigger, "manual");
-  assert.equal(running.slot, null);
-  assert.equal(running.finished_at, null);
-  assert.equal(running.error, null);
+  for (const job of [queued, running]) {
+    assert.equal(job.trigger, "manual");
+    assert.equal(job.slot, null);
+    assert.equal(job.finished_at, null);
+    assert.equal(job.error, null);
+  }
 
   assert.equal(succeeded.trigger, "schedule");
   assert.equal(succeeded.slot, "evening");
@@ -205,6 +346,23 @@ test("天气与数据源异常值被拒绝", async () => {
   aqiMissing.data.briefing.weather.aqi = null;
   assertInvalid(aqiMissing, "briefingLatestResponse", "AQI 状态 ok 但值为 null");
 
+  const unavailableWithLastUpdate = structuredClone(ready);
+  unavailableWithLastUpdate.data.briefing.weather.aqi_status = "unavailable";
+  unavailableWithLastUpdate.data.briefing.weather.aqi = null;
+  assertValid(
+    unavailableWithLastUpdate,
+    "briefingLatestResponse",
+    "AQI 不可用但保留上次更新时间"
+  );
+
+  const precipTooHigh = structuredClone(ready);
+  precipTooHigh.data.briefing.weather.precip = 101;
+  assertInvalid(precipTooHigh, "briefingLatestResponse", "降水概率超过 100");
+
+  const negativeAqi = structuredClone(ready);
+  negativeAqi.data.briefing.weather.aqi = -1;
+  assertInvalid(negativeAqi, "briefingLatestResponse", "AQI 为负数");
+
   const unsafeUrl = structuredClone(ready);
   unsafeUrl.data.briefing.news[0].url = "javascript:alert(1)";
   assertInvalid(unsafeUrl, "briefingLatestResponse", "新闻 URL 使用 javascript 协议");
@@ -222,7 +380,27 @@ test("天气与数据源异常值被拒绝", async () => {
   assertInvalid(emptyWithError, "briefingLatestResponse", "empty 源携带错误");
 });
 
-test("latest 的 is_stale 与 last_attempt 保持一致", async () => {
+test("新闻 URL 只接受规范化且可解析的 http/https 地址", async () => {
+  const ready = await readFixture("briefing-latest.ready.json");
+
+  for (const url of [
+    "https://",
+    "https://??.??/a",
+    "HTTPS://example.com/a",
+    "ftp://example.com/a",
+    "//example.com/a"
+  ]) {
+    const mutated = structuredClone(ready);
+    mutated.data.briefing.news[0].url = url;
+    assertInvalid(mutated, "briefingLatestResponse", `URL ${url}`);
+  }
+
+  const valid = structuredClone(ready);
+  valid.data.briefing.news[0].url = "https://example.com/a?b=1#c";
+  assertValid(valid, "briefingLatestResponse", "带 query 与 fragment 的 https URL");
+});
+
+test("latest 的状态组合约束：禁止不可能的快照/尝试组合", async () => {
   const ready = await readFixture("briefing-latest.ready.json");
   const staleWithSuccessfulAttempt = structuredClone(ready);
   staleWithSuccessfulAttempt.data.is_stale = true;
@@ -240,6 +418,42 @@ test("latest 的 is_stale 与 last_attempt 保持一致", async () => {
   const noSnapshotStale = structuredClone(await readFixture("briefing-latest.empty.json"));
   noSnapshotStale.data.is_stale = true;
   assertInvalid(noSnapshotStale, "briefingLatestResponse", "无快照却 is_stale=true");
+
+  const noSnapshotWithSuccess = structuredClone(await readFixture("briefing-latest.failed-no-snapshot.json"));
+  noSnapshotWithSuccess.data.last_attempt = {
+    status: "succeeded",
+    finished_at: "2026-12-29T08:05:02+08:00",
+    error: null
+  };
+  assertInvalid(
+    noSnapshotWithSuccess,
+    "briefingLatestResponse",
+    "briefing=null 但 last_attempt=succeeded"
+  );
+
+  const snapshotWithoutAttempt = structuredClone(ready);
+  snapshotWithoutAttempt.data.last_attempt = null;
+  assertInvalid(
+    snapshotWithoutAttempt,
+    "briefingLatestResponse",
+    "存在成功快照但 last_attempt=null"
+  );
+
+  const runningWithFinishedAt = structuredClone(await readFixture("briefing-latest.running.json"));
+  runningWithFinishedAt.data.last_attempt.finished_at = "2026-12-29T14:31:00+08:00";
+  assertInvalid(
+    runningWithFinishedAt,
+    "briefingLatestResponse",
+    "last_attempt=running 但已有 finished_at"
+  );
+
+  const succeededWithoutFinishedAt = structuredClone(ready);
+  succeededWithoutFinishedAt.data.last_attempt.finished_at = null;
+  assertInvalid(
+    succeededWithoutFinishedAt,
+    "briefingLatestResponse",
+    "last_attempt=succeeded 但缺少 finished_at"
+  );
 });
 
 test("job 状态与 trigger/slot 约束被拒绝", async () => {
@@ -258,12 +472,16 @@ test("job 状态与 trigger/slot 约束被拒绝", async () => {
   runningWithFinish.data.finished_at = "2026-12-29T14:31:00+08:00";
   assertInvalid(runningWithFinish, "briefingJobResponse", "running 任务已有 finished_at");
 
+  const queuedWithError = structuredClone(await readFixture("briefing-job.queued.json"));
+  queuedWithError.data.error = "boom";
+  assertInvalid(queuedWithError, "briefingJobResponse", "queued 任务已有 error");
+
   const failedWithoutError = structuredClone(await readFixture("briefing-job.failed.json"));
   failedWithoutError.data.error = null;
   assertInvalid(failedWithoutError, "briefingJobResponse", "failed 任务缺少 error");
 });
 
-test("生成请求与待办请求契约：只允许声明的字段并校验非空文本", () => {
+test("生成请求与待办请求契约：字段、日期与文本校验", () => {
   assertValid({}, "emptyRequest", "手动生成使用空对象请求体");
   assertInvalid({ force: true }, "emptyRequest", "手动生成携带未知字段");
 
@@ -278,6 +496,8 @@ test("生成请求与待办请求契约：只允许声明的字段并校验非�
   assertInvalid({ text: "写周报", done: true }, "todoCreateRequest", "创建时传 done");
   assertInvalid({}, "todoPatchRequest", "PATCH 空对象");
   assertInvalid({ due_date: "2026-12-30T08:00:00+08:00" }, "todoPatchRequest", "due_date 使用时间戳");
+  assertInvalid({ due_date: "2026/12/30" }, "todoPatchRequest", "due_date 格式错误");
+  assertInvalid({ done: "yes" }, "todoPatchRequest", "done 不是布尔值");
 });
 
 test("错误 envelope 拒绝数据字段和未知错误码", async () => {

@@ -263,8 +263,8 @@
         "url": {
           "type": "string",
           "format": "uri",
-          "pattern": "^https?://",
-          "description": "仅允许 http/https；最终 URL 由 Java 从原始条目回填。"
+          "pattern": "^https?://[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*(?::[0-9]{1,5})?(?:[/?#][^\\s]*)?$",
+          "description": "仅允许已规范化的 http/https URL（协议小写且 host 非空）；最终 URL 由 Java 从原始条目解析、回填。"
         },
         "published_at": {
           "$ref": "#/$defs/timestamp"
@@ -580,6 +580,57 @@
             "properties": {
               "is_stale": {
                 "const": false
+              },
+              "last_attempt": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "allOf": [
+                      {
+                        "$ref": "#/$defs/lastAttempt"
+                      },
+                      {
+                        "properties": {
+                          "status": {
+                            "enum": [
+                              "queued",
+                              "running",
+                              "failed"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "status"
+                        ],
+                        "type": "object"
+                      }
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            },
+            "type": "object"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "briefing": {
+                "$ref": "#/$defs/briefingSnapshot"
+              }
+            },
+            "required": [
+              "briefing"
+            ],
+            "type": "object"
+          },
+          "then": {
+            "properties": {
+              "last_attempt": {
+                "$ref": "#/$defs/lastAttempt"
               }
             },
             "type": "object"
