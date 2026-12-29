@@ -1,0 +1,43 @@
+server:
+  port: ${BRIEFING_PORT:18080}
+  address: 127.0.0.1
+  error:
+    whitelabel:
+      enabled: false
+    include-message: never
+    include-stacktrace: never
+    include-exception: false
+  servlet:
+    encoding:
+      charset: UTF-8
+      force: true
+
+spring:
+  application:
+    name: briefing-server
+  main:
+    banner-mode: "off"
+    # Privacy: the startup info line includes the local working directory and user name.
+    log-startup-info: false
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+  mvc:
+    hiddenmethod:
+      filter:
+        # No form-based _method overrides: keeps raw request bodies intact and avoids
+        # unexpected method tunneling on the local API.
+        enabled: false
+
+logging:
+  level:
+    # Flyway logs the full JDBC URL (including the local SQLite path) at INFO.
+    org.flywaydb: WARN
+
+briefing:
+  # Empty means: %APPDATA%/briefing-card on Windows (see BriefingProperties).
+  data-dir: ${BRIEFING_DATA_DIR:}
+  # Default data/fixtures falls back to ../data/fixtures when run from server/.
+  # An explicit override (env or property) is used as-is (see OfflineFixtureStore).
+  fixtures-dir: ${BRIEFING_FIXTURES_DIR:data/fixtures}
+  offline: ${BRIEFING_OFFLINE:true}

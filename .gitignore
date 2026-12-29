@@ -25,3 +25,17 @@ replay_pid*
 
 # Node dependencies
 node_modules/
+
+# Build outputs
+target/
+dist/
+
+# Local runtime data and logs
+logs/*
+!logs/.gitkeep
+data/*.db
+data/*.db-*
+
+# IDE settings
+.idea/
+.vscode/
