@@ -160,3 +160,58 @@ test('generationStatusText 与 countUnfinished', () => {
   assert.equal(F.countUnfinished([]), 0);
   assert.equal(F.countUnfinished(null), 0);
 });
+
+test('eveningTodoReminder: 晚报按未完成数量拼接本地提醒，非晚报/未加载/失败均隐藏', () => {
+  const todos = loadFixtureData('todos.list.json'); // 契约 fixture：1 项未完成 + 1 项已完成
+  assert.equal(F.countUnfinished(todos), 1);
+
+  const evening = F.eveningTodoReminder({ slot: 'evening', todos, todosLoaded: true, todosError: null });
+  assert.deepEqual(evening, { visible: true, text: '今日还有 1 项未完成', tone: 'pending', count: 1 });
+
+  const twoPending = [{ done: false }, { done: false }, { done: true }];
+  assert.equal(
+    F.eveningTodoReminder({ slot: 'evening', todos: twoPending, todosLoaded: true, todosError: null }).text,
+    '今日还有 2 项未完成',
+  );
+
+  for (const list of [[], [{ done: true }, { done: true }]]) {
+    const done = F.eveningTodoReminder({ slot: 'evening', todos: list, todosLoaded: true, todosError: null });
+    assert.deepEqual(done, { visible: true, text: '今日待办已全部完成', tone: 'done', count: 0 });
+  }
+
+  // 非晚报一律隐藏（即使有待办）
+  for (const slot of ['morning', null, undefined, 'other']) {
+    const result = F.eveningTodoReminder({ slot, todos, todosLoaded: true, todosError: null });
+    assert.equal(result.visible, false);
+    assert.equal(result.text, '');
+  }
+
+  // 待办尚未加载完成或加载失败：隐藏，不能误报“0 项未完成/已全部完成”
+  for (const input of [
+    { slot: 'evening', todos: [], todosLoaded: false, todosError: null },
+    { slot: 'evening', todos, todosLoaded: false, todosError: null },
+    { slot: 'evening', todos: [], todosLoaded: true, todosError: { code: 'BACKEND_UNAVAILABLE', message: 'x' } },
+    { slot: 'evening', todos: [{ done: true }], todosLoaded: true, todosError: { code: 'X', message: 'y' } },
+    { slot: 'evening', todos: [], todosLoaded: true, todosError: { code: 'X', message: 'y' } },
+  ]) {
+    const result = F.eveningTodoReminder(input);
+    assert.equal(result.visible, false, JSON.stringify(input));
+    assert.equal(result.text, '');
+  }
+
+  // 非法输入安全兜底
+  assert.equal(F.eveningTodoReminder().visible, false);
+  assert.equal(F.eveningTodoReminder({ slot: 'evening', todosLoaded: true }).text, '今日待办已全部完成');
+
+  // 与晚报 fixture 的 slot 联动
+  const eveningFixture = loadFixtureData('briefing-latest.evening.json');
+  assert.equal(
+    F.eveningTodoReminder({
+      slot: eveningFixture.briefing.slot,
+      todos,
+      todosLoaded: true,
+      todosError: null,
+    }).text,
+    '今日还有 1 项未完成',
+  );
+});

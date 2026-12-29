@@ -13,7 +13,8 @@
   const api = window.briefing;
 
   const POLL_INTERVAL_MS = 400;
-  const POLL_TIMEOUT_MS = 60000;
+  // 90s：在线模式下后端可能排队并重试 LLM（两次尝试各约 20s），60s 容易过早超时。
+  const POLL_TIMEOUT_MS = 90000;
   const AUTO_REFRESH_INTERVAL_MS = 1800;
   const TOAST_DURATION_MS = 3600;
   const TODO_ERROR_DURATION_MS = 8000;
@@ -448,7 +449,26 @@
   // 简报渲染
   // -------------------------------------------------------------------------
 
+  /** 晚报待办提醒：仅当最新简报为晚报且待办成功加载时显示（本地模板，不进入简报 payload）。 */
+  function renderEveningReminder() {
+    const briefing =
+      state.latest && state.latest.briefing && typeof state.latest.briefing === 'object'
+        ? state.latest.briefing
+        : null;
+    const view = F.eveningTodoReminder({
+      slot: briefing ? briefing.slot : null,
+      todos: state.todos,
+      todosLoaded: state.todosLoaded,
+      todosError: state.todosError,
+    });
+    show(els.eveningReminder, view.visible);
+    els.eveningReminder.dataset.tone = view.visible ? view.tone : 'none';
+    els.eveningReminderText.textContent = view.visible ? view.text : '';
+    els.eveningReminderIcon.setAttribute('href', view.tone === 'done' ? '#i-check' : '#i-clock');
+  }
+
   function renderBriefing() {
+    renderEveningReminder();
     const latest = state.latest;
 
     if (state.latestLoading && !latest) {
@@ -1209,6 +1229,7 @@
   }
 
   function renderTodos() {
+    renderEveningReminder();
     const total = state.todos.length;
     const unfinished = F.countUnfinished(state.todos);
     els.todosCount.textContent = total === 0 ? '' : `${unfinished} 项未完成 · 共 ${total} 项`;
@@ -1272,6 +1293,9 @@
     els.briefingGenerated = byId('briefing-generated');
     els.weatherPanel = byId('weather-panel');
     els.briefingHeading = byId('briefing-heading');
+    els.eveningReminder = byId('evening-todo-reminder');
+    els.eveningReminderText = byId('evening-todo-reminder-text');
+    els.eveningReminderIcon = byId('evening-todo-reminder-icon');
     els.newsCount = byId('news-count');
     els.newsList = byId('news-list');
     els.newsEmpty = byId('news-empty');

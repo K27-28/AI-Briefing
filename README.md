@@ -7,7 +7,7 @@
 - [x] 8.1 契约阶段：共享 JSON Schema、fixture、错误格式与时间规则，见 [contract/README.md](contract/README.md)
 - [x] 8.2 离线闭环：离线 fixture → Java API（SQLite/Flyway、令牌与 Origin 校验、待办持久化、手动刷新）→ Electron 卡片
 - [x] 8.3 数据采集：Open-Meteo 天气/AQI 与多源 RSS/Atom 并发采集、单源失败隔离、URL/标题去重与清洗管线（离线模式仍为默认）
-- [ ] 8.4 生成与调度
+- [x] 8.4 生成与调度：LLM 结构化摘要（重试/校验/索引回填）、08:00/18:00 晨晚报、启动与整点补跑、幂等与生成锁、JSONL 运行日志、晚报本地待办提醒
 - [ ] 8.5 演示打包
 
 ## 目录
@@ -17,10 +17,11 @@
 | `contract/` | 冻结的 HTTP JSON 契约、共享 fixture 与 Node 契约测试 |
 | `server/` | Spring Boot 3 + SQLite/Flyway 本地后端 |
 | `desktop/` | Electron 桌面卡片（主进程 / preload / renderer） |
+| `prompts/morning.txt` | LLM 简报提炼提示词（把 RSS 内容视为不可信数据） |
 | `data/fixtures/` | 离线演示 fixture（见 [data/fixtures/README.md](data/fixtures/README.md)） |
-| `logs/` | 运行日志目录占位，运行产物不入库 |
+| `logs/` | 仓库日志目录占位；运行 JSONL 日志默认位于数据目录的 `logs/run-*.jsonl` |
 
-## 快速体验（8.2 离线闭环）
+## 快速体验（默认离线模式）
 
 环境要求：Java 17 及以上、Maven 3.9 及以上、Node.js 20 及以上。
 
@@ -39,26 +40,29 @@ npm start
 使用离线 fixture 初始化数据库，数据库默认位于 `%APPDATA%\briefing-card\data.db`。
 首次安装若 Electron 二进制下载失败，见 [desktop/README.md](desktop/README.md) 中的镜像处理。
 
-### 在线采集模式（8.3）
+### 在线采集与 AI 摘要模式（8.4）
 
-默认 `briefing.offline=true` 使用离线 fixture。启用真实天气与 RSS 采集：
+默认 `briefing.offline=true` 使用离线 fixture。启用真实天气、RSS 采集与 LLM 摘要：
 
 ```powershell
 $env:BRIEFING_OFFLINE = "false"
 $env:BRIEFING_DATA_DIR = "$env:TEMP\briefing-online"   # 可选：使用干净数据库，避免先读到 offline 种子快照
+$env:BRIEFING_LLM_API_KEY = "你的 API Key"              # 也可使用 DEEPSEEK_API_KEY
+# $env:BRIEFING_LLM_BASE_URL = "https://api.deepseek.com"
+# $env:BRIEFING_LLM_MODEL = "deepseek-chat"
 cd desktop
 npm start
 ```
 
-在线模式下，手动“立即刷新”或 `POST /api/briefing/generate` 会并发请求 Open-Meteo 预报/空气质量接口与配置的 RSS/Atom 源。单个 RSS 源失败或天气失败不会阻断其他来源；全部来源都不可用时本次生成失败并保留旧快照。默认采集源与超时见 `server/src/main/resources/application.yml`，可用环境变量覆盖：
+在线模式下，手动“立即刷新”、`POST /api/briefing/generate` 或定时任务会并发请求 Open-Meteo 预报/空气质量接口与配置的 RSS/Atom 源，清洗后把候选新闻发送给 OpenAI 兼容的 LLM 接口提炼（一次重试）。模型只返回索引、摘要与总标题，标题/来源/URL/时间由程序按索引回填；天气与待办不送入模型。单个 RSS 源失败或天气失败不会阻断其他来源；全部来源都不可用或 LLM 连续失败时本次生成失败并保留旧快照。
 
-- `BRIEFING_COLLECTOR_TIMEOUT_MS`：单源总超时（含重定向与响应体读取），默认 8000
-- `BRIEFING_COLLECTOR_MAX_BODY_BYTES`：单个响应体大小上限，默认 4194304（4 MB）
-- `BRIEFING_COLLECTOR_MAX_REDIRECTS`：最大重定向跳数，默认 5
-- `BRIEFING_WEATHER_FORECAST_URL` / `BRIEFING_WEATHER_AIR_QUALITY_URL`
-- `BRIEFING_RSS_HN_URL` / `BRIEFING_RSS_SSPAI_URL` / `BRIEFING_RSS_TECHCRUNCH_URL`
+- **LLM 配置**：`BRIEFING_LLM_API_KEY`（或 `DEEPSEEK_API_KEY`）、`BRIEFING_LLM_BASE_URL`、`BRIEFING_LLM_MODEL`、`BRIEFING_LLM_TIMEOUT_MS`（默认 20000）、`BRIEFING_LLM_PROMPT_PATH`（默认 `prompts/morning.txt`）、`BRIEFING_LLM_ENABLED`。
+- **采集配置**：`BRIEFING_COLLECTOR_TIMEOUT_MS`（单源总超时，默认 8000）、`BRIEFING_COLLECTOR_MAX_BODY_BYTES`（默认 4 MB）、`BRIEFING_COLLECTOR_MAX_REDIRECTS`（默认 5）、`BRIEFING_WEATHER_FORECAST_URL` / `BRIEFING_WEATHER_AIR_QUALITY_URL`、`BRIEFING_RSS_HN_URL` / `BRIEFING_RSS_SSPAI_URL` / `BRIEFING_RSS_TECHCRUNCH_URL`；完整列表见 `server/src/main/resources/application.yml`。
+- **定时与补跑**：`Asia/Shanghai` 每天 08:00 晨报、18:00 晚报；应用启动时及每小时整点检查补跑（两段都错过只补最近一段）；`BRIEFING_SCHEDULER_ENABLED=false` 可关闭调度。自动任务与手动刷新共用生成锁，重复触发不会重复生成。
+- **运行日志**：每次生成（成功/失败、手动/自动）向 `%APPDATA%\briefing-card\logs\run-YYYY-MM-DD.jsonl` 追加一行，记录来源状态计数、去重前后条数、token 用量、耗时与安全错误摘要，不含新闻正文、待办文本、URL 或密钥；可用 `BRIEFING_LOGS_DIR` 覆盖目录。
+- **晚报待办提醒**：桌面端在晚报时根据本地待办显示“今日还有 N 项未完成”，由本地模板拼接，不调用模型。
 
-8.3 阶段未接入大模型，新闻摘要暂取 RSS 描述清洗截断文本，标题取最新保留新闻标题；8.4 再接 LLM 与定时补跑。
+未接入 LLM 或 `BRIEFING_LLM_ENABLED=false` 时，在线模式沿用本地摘要策略（RSS 描述截断）。
 
 ### 单独启动后端（可选）
 

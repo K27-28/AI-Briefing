@@ -183,6 +183,21 @@
                 <div id="weather-panel" class="weather-panel"></div>
 
                 <h2 id="briefing-heading" class="headline" data-testid="briefing-headline"></h2>
+
+                <!-- 晚报待办提醒：由本地模板根据未完成数量拼接，不来自简报 payload -->
+                <div
+                  id="evening-todo-reminder"
+                  class="evening-reminder"
+                  hidden
+                  role="status"
+                  aria-live="polite"
+                  data-testid="evening-reminder"
+                >
+                  <span class="evening-reminder-icon" aria-hidden="true">
+                    <svg class="icon"><use id="evening-todo-reminder-icon" href="#i-clock"></use></svg>
+                  </span>
+                  <span id="evening-todo-reminder-text" class="evening-reminder-text"></span>
+                </div>
               </article>
 
               <section class="section" aria-labelledby="news-heading">

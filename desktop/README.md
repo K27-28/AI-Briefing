@@ -42,7 +42,10 @@ node node_modules/electron/install.js
 | `BRIEFING_SERVER_JAR` | `..\server\target\briefing-server-0.1.0.jar` | Java 后端 jar |
 | `BRIEFING_FIXTURES_DIR` | `..\data\fixtures` | 传给后端的离线演示 fixture 目录 |
 | `BRIEFING_PORT` | `18080` | 本地后端端口；托管模式下启动前会预检占用，被占用时提示改用其它端口 |
-| `BRIEFING_OFFLINE` | `true` | 传给 Java 后端的离线开关：默认 `true` 使用离线 fixture；设为 `false` 时以在线模式启动（启用在线采集，8.3+） |
+| `BRIEFING_OFFLINE` | `true` | 传给 Java 后端的离线开关：默认 `true` 使用离线 fixture；设为 `false` 时以在线模式启动（启用在线采集 8.3+ 与 LLM 摘要生成 8.4） |
+| `BRIEFING_LLM_API_KEY` / `DEEPSEEK_API_KEY` | 未设置 | 在线模式下 Java 后端调用 LLM 的密钥；由 Electron 子进程从启动环境原样继承（桌面端不读取、不记录、不传给渲染进程） |
+| `BRIEFING_LLM_BASE_URL` | 未设置 | 在线模式下 LLM 服务地址（OpenAI 兼容接口，由 Java 后端读取） |
+| `BRIEFING_LLM_MODEL` | 未设置 | 在线模式下使用的模型名（由 Java 后端读取） |
 | `BRIEFING_STARTUP_TIMEOUT_MS` | `30000` | 等待后端就绪的超时（就绪 = `/api/health` + 用本次令牌访问受保护接口成功） |
 | `BRIEFING_EXTERNAL_SERVER=1` | 未设置 | 不启动 Java；令牌取 `BRIEFING_LOCAL_TOKEN`（64 位 hex）、端口取 `BRIEFING_PORT` |
 | `BRIEFING_JAVA` | `java` | Java 可执行文件 |
@@ -55,6 +58,11 @@ node node_modules/electron/install.js
 只有桌面端自身环境变量 `BRIEFING_OFFLINE=false`（忽略大小写与首尾空白）时才向子进程传 `false` 启用在线采集。
 令牌只存在于主进程/子进程环境变量与请求头中，不进入日志、IPC 返回值或页面；在线/离线模式不改变请求的 token/无 Origin 安全边界。
 
+**8.4 在线模式与 LLM**：`BRIEFING_OFFLINE=false` 时，日报摘要由 Java 后端调用 LLM 生成（失败时按后端规则回退到旧快照并标记 `is_stale`）。
+Electron 启动 Java 子进程时会继承当前环境，因此 `BRIEFING_LLM_API_KEY`（或 `DEEPSEEK_API_KEY`）、`BRIEFING_LLM_BASE_URL`、
+`BRIEFING_LLM_MODEL` 等 `BRIEFING_LLM_*` 变量会原样传给后端；桌面端不读取、不打印这些变量，也不把它们暴露给渲染进程或改变 token/无 Origin 边界。
+晚报的“今日还有 N 项未完成 / 今日待办已全部完成”提醒由桌面端本地模板根据待办未完成数量拼接，不调用 LLM，也不写入简报 payload。
+
 ## 测试
 
 ```powershell
@@ -64,14 +72,16 @@ npm.cmd run test:smoke:mock # Electron 端到端冒烟（内置模拟后端，�
 npm.cmd run test:smoke      # Electron + 真实 Java 后端；jar 不存在时打印 SMOKE_SKIPPED 并退出 0
 ```
 
-- `npm test`（当前 63 项）覆盖：外链白名单（`url-policy`）、API 客户端请求头/无 `Origin`/包络与错误（本地 http 测试 server）、
+- `npm test`（当前 64 项）覆盖：外链白名单（`url-policy`）、API 客户端请求头/无 `Origin`/包络与错误（本地 http 测试 server）、
   后端管理器令牌/启动/超时/退出/重试（注入假进程与默认注入的 `checkPort`）、离线/在线开关解析（默认离线、仅 `BRIEFING_OFFLINE=false` 在线）与子进程环境传递、端口占用预检与 stdout/stderr 端口错误映射、
   健康检查归属确认（仅公开 `/api/health` 成功但受保护探测失败不算就绪、子进程退出不算就绪）、
   日志行缓冲脱敏（含 `(x86)`/空格/逗号/分号路径、编码 URI、POSIX 路径、已知路径优先替换、JVM 警告丢弃）、
   exit 后 close 前尾部输出仍写入并在 close/stop/启动失败时 flush 清理、`app:openLogs` IPC 与来源校验、
-  preload 暴露面（vm 沙箱执行）、全部 `contract/fixtures/briefing-latest.*.json` 的展示状态与 AQI/天气格式化规则。
+  晚报待办提醒纯函数（晚报未完成数/全部完成/非晚报/待办未加载或失败隐藏）、preload 暴露面（vm 沙箱执行）、
+  全部 `contract/fixtures/briefing-latest.*.json` 的展示状态与 AQI/天气格式化规则。
 - `npm run test:smoke:mock` 依次运行：`happy`（渲染、桥接、外链拒绝、待办增删改与持久化、409、刷新与轮询）、
-  `states`（用契约 fixture 切换 stale/running/evening/manual/empty/first-failed/generating 状态并校验文案）、
+  `states`（用契约 fixture 切换 stale/running/evening/manual/empty/first-failed/generating 状态并校验文案；
+  evening 预置 2 条待办断言“今日还有 1 项未完成”，勾选完成后变为“今日待办已全部完成”，晨报/手动刷新隐藏提醒）、
   `backend-down`（无后端时的降级界面、“重试”与“查看日志”、日志文件创建且冒烟下不拉起外部编辑器）。
   设置 `BRIEFING_SMOKE_SCREENSHOT_DIR=<目录>` 可保存各状态截图（含 `09-backend-down.png`）。
 - `npm run test:smoke` 以临时数据目录与随机端口启动 Electron → 托管 Java 后端 → 运行 `happy` 场景。
@@ -113,7 +123,11 @@ npm.cmd run test:smoke      # Electron + 真实 Java 后端；jar 不存在时�
   所有后端文本用 `textContent`/文本节点渲染，无 `innerHTML`；外链点击经 `window.briefing.openExternal` 由主进程再次校验。
 - **状态机**：正常/旧快照（`is_stale`）/刷新中（有快照且 `last_attempt` 为 `queued`/`running`）/暂无/首次失败/生成中；
   后端已有进行中任务时自动每 1.8s 静默轮询 `latest`，完成后自动恢复。
-- **手动刷新**：`generate` 成功后每 400ms 轮询 `/api/briefing/jobs/{id}`（上限 60s）；成功或失败后重新加载
+- **晚报待办提醒（本地模板）**：仅当最新简报 `slot === 'evening'` 且待办已成功加载时，在 hero 卡片内显示提醒：
+  未完成数 N > 0 显示“今日还有 N 项未完成”，N = 0 显示“今日待办已全部完成”；非晚报、待办尚未加载完成或加载失败时隐藏。
+  纯计算位于 `renderer/format.js` 的 `eveningTodoReminder()`；新增/勾选/编辑/删除待办、切换 latest、重载 todos 后都会刷新，文本只通过 `textContent` 写入。
+  提醒不来自简报 payload，也不调用模型。
+- **手动刷新**：`generate` 成功后每 400ms 轮询 `/api/briefing/jobs/{id}`（上限 90s，避免在线模式下排队 + 两次 LLM 尝试各约 20s 时前端过早超时）；成功或失败后重新加载
   `latest` 与 `todos`，成功时调用 `app:notifyReady`（标题“简报已更新”，点击通知显示窗口）；409 显示冲突提示并重新加载/自动轮询。
 
 ## 已知边界

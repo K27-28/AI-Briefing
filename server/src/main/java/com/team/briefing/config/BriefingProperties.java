@@ -18,8 +18,11 @@ public class BriefingProperties {
 
     private String dataDir = "";
     private String fixturesDir = "";
+    private String logsDir = "";
     private boolean offline = true;
     private Collector collector = new Collector();
+    private Llm llm = new Llm();
+    private Scheduler scheduler = new Scheduler();
 
     /**
      * Data directory holding {@code data.db}. Empty means {@code %APPDATA%/briefing-card}
@@ -40,6 +43,18 @@ public class BriefingProperties {
 
     public Path resolveDbFile() {
         return resolveDataDir().resolve("data.db");
+    }
+
+    /**
+     * Directory holding JSONL run logs ({@code run-YYYY-MM-DD.jsonl}). Empty falls back
+     * to {@code <data-dir>/logs}.
+     */
+    public Path resolveLogsDir() {
+        String raw = logsDir;
+        if (raw == null || raw.isBlank()) {
+            return resolveDataDir().resolve("logs");
+        }
+        return Path.of(raw).toAbsolutePath().normalize();
     }
 
     public String getDataDir() {
@@ -72,6 +87,98 @@ public class BriefingProperties {
 
     public void setCollector(Collector collector) {
         this.collector = collector;
+    }
+
+    public String getLogsDir() {
+        return logsDir;
+    }
+
+    public void setLogsDir(String logsDir) {
+        this.logsDir = logsDir;
+    }
+
+    public Llm getLlm() {
+        return llm;
+    }
+
+    public void setLlm(Llm llm) {
+        this.llm = llm;
+    }
+
+    public Scheduler getScheduler() {
+        return scheduler;
+    }
+
+    public void setScheduler(Scheduler scheduler) {
+        this.scheduler = scheduler;
+    }
+
+    /**
+     * OpenAI-compatible summarization settings ({@code briefing.llm.*}). The API key is
+     * intentionally not a configuration field here: it is resolved only from the
+     * environment/properties {@code BRIEFING_LLM_API_KEY} (fallback {@code DEEPSEEK_API_KEY}).
+     */
+    public static class Llm {
+
+        private boolean enabled = true;
+        private String baseUrl = "https://api.deepseek.com";
+        private String model = "deepseek-chat";
+        private long timeoutMs = 20000;
+        private String promptPath = "prompts/morning.txt";
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public String getBaseUrl() {
+            return baseUrl;
+        }
+
+        public void setBaseUrl(String baseUrl) {
+            this.baseUrl = baseUrl;
+        }
+
+        public String getModel() {
+            return model;
+        }
+
+        public void setModel(String model) {
+            this.model = model;
+        }
+
+        public long getTimeoutMs() {
+            return timeoutMs;
+        }
+
+        public void setTimeoutMs(long timeoutMs) {
+            this.timeoutMs = timeoutMs;
+        }
+
+        public String getPromptPath() {
+            return promptPath;
+        }
+
+        public void setPromptPath(String promptPath) {
+            this.promptPath = promptPath;
+        }
+    }
+
+    /** Scheduling and catch-up switch ({@code briefing.scheduler.enabled}). */
+    public static class Scheduler {
+
+        private boolean enabled = true;
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
     }
 
     /** Online collection settings ({@code briefing.collector.*}). */

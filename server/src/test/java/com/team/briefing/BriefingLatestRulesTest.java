@@ -47,6 +47,7 @@ class BriefingLatestRulesTest {
         registry.add("briefing.data-dir", DATA_DIR::toString);
         registry.add("briefing.fixtures-dir", () -> ContractFixtures.dataFixturesDir().toString());
         registry.add("BRIEFING_LOCAL_TOKEN", () -> TOKEN);
+        registry.add("briefing.scheduler.enabled", () -> "false");
     }
 
     @Autowired

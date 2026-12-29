@@ -105,15 +105,26 @@ public class OfflineFixtureStore {
     }
 
     /**
-     * Builds a manual snapshot from the fixture at {@code now}: slot becomes null, date and
-     * generated_at follow the current Asia/Shanghai time, and all content timestamps are
-     * shifted by the same delta so the content time window stays valid.
+     * Builds a snapshot from the fixture at {@code now}: the requested slot is applied
+     * ({@code null} for manual, {@code morning}/{@code evening} for automatic slots),
+     * date and generated_at follow the current Asia/Shanghai time, and all content
+     * timestamps are shifted by the same delta so the content time window stays valid.
+     * Offline generation never calls the LLM; token usage is null.
      */
-    public BriefingSnapshot generate(Instant now) {
-        return buildManualSnapshot(now);
+    public GenerationResult generate(Instant now, String slot) {
+        if (slot != null && !"morning".equals(slot) && !"evening".equals(slot)) {
+            throw new FixtureUnavailableException(UNAVAILABLE_MESSAGE);
+        }
+        BriefingSnapshot snapshot = buildSnapshot(now, slot);
+        int count = snapshot.news().size();
+        return new GenerationResult(snapshot, null, count, count, snapshot.sources());
     }
 
     public BriefingSnapshot buildManualSnapshot(Instant now) {
+        return buildSnapshot(now, null);
+    }
+
+    public BriefingSnapshot buildSnapshot(Instant now, String slot) {
         BriefingSnapshot base = loadFixtureBriefing();
         Instant baseGeneratedAt = time.parseTimestamp(base.generatedAt());
         Duration shift = Duration.between(baseGeneratedAt, now);
@@ -141,7 +152,7 @@ public class OfflineFixtureStore {
 
         return new BriefingSnapshot(
                 time.businessDate(now),
-                null,
+                slot,
                 "ready",
                 time.format(now),
                 weather,

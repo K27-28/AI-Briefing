@@ -6,8 +6,8 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
-import com.team.briefing.domain.BriefingSnapshot;
 import com.team.briefing.service.FixtureUnavailableException;
+import com.team.briefing.service.GenerationResult;
 import com.team.briefing.service.ManualBriefingGenerator;
 import com.team.briefing.service.OfflineFixtureStore;
 import com.team.briefing.service.StartupInitializer;
@@ -70,7 +70,7 @@ class GenerateConcurrencyAndFailureTest {
         }
 
         @Override
-        public BriefingSnapshot generate(Instant now) {
+        public GenerationResult generate(Instant now, String slot) {
             Mode current = mode.get();
             if (current == Mode.FAIL_FIXTURE) {
                 throw new FixtureUnavailableException("离线示例数据不可用");
@@ -89,7 +89,7 @@ class GenerateConcurrencyAndFailureTest {
                     throw new IllegalStateException("generation interrupted", e);
                 }
             }
-            return delegate.generate(now);
+            return delegate.generate(now, slot);
         }
 
         void armBlock() {
@@ -133,6 +133,8 @@ class GenerateConcurrencyAndFailureTest {
         registry.add("briefing.data-dir", DATA_DIR::toString);
         registry.add("briefing.fixtures-dir", () -> ContractFixtures.dataFixturesDir().toString());
         registry.add("BRIEFING_LOCAL_TOKEN", () -> TOKEN);
+        registry.add("briefing.scheduler.enabled", () -> "false");
+        registry.add("briefing.llm.enabled", () -> "false");
     }
 
     @LocalServerPort

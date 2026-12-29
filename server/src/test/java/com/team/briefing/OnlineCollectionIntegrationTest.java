@@ -220,6 +220,9 @@ class OnlineCollectionIntegrationTest {
         registry.add("briefing.fixtures-dir", () -> ContractFixtures.dataFixturesDir().toString());
         registry.add("BRIEFING_LOCAL_TOKEN", () -> TOKEN);
         registry.add("briefing.offline", () -> "false");
+        // 8.3 coverage keeps the local summary strategy and disables time-dependent scheduling.
+        registry.add("briefing.llm.enabled", () -> "false");
+        registry.add("briefing.scheduler.enabled", () -> "false");
         registry.add("briefing.collector.timeout-ms", () -> "1000");
         registry.add("briefing.collector.weather.forecast-url", () -> mockUrl("/forecast"));
         registry.add("briefing.collector.weather.air-quality-url", () -> mockUrl("/air-quality"));
@@ -356,7 +359,8 @@ class OnlineCollectionIntegrationTest {
         assertEquals("ready", briefing.get("status").asText());
         assertTrue(briefing.get("slot").isNull());
         assertEquals(LocalDate.now(BUSINESS_ZONE).toString(), briefing.get("date").asText());
-        assertEquals(job.get("finished_at").asText(), briefing.get("generated_at").asText());
+        assertFalse(Instant.parse(job.get("finished_at").asText())
+                .isBefore(Instant.parse(briefing.get("generated_at").asText())));
         assertFalse(data.get("is_stale").asBoolean());
         assertEquals("succeeded", data.get("last_attempt").get("status").asText());
         assertTrue(data.get("last_attempt").get("error").isNull());

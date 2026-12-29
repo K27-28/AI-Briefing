@@ -47,6 +47,7 @@ class StartupAndPersistenceTest {
         args.add("--briefing.data-dir=" + dataDir);
         args.add("--briefing.fixtures-dir=" + ContractFixtures.dataFixturesDir());
         args.add("--BRIEFING_LOCAL_TOKEN=" + (token == null ? "" : token));
+        args.add("--briefing.scheduler.enabled=false");
         args.add("--spring.main.banner-mode=off");
         args.addAll(Arrays.asList(extraArgs));
         return new SpringApplicationBuilder(BriefingApplication.class)
@@ -247,6 +248,7 @@ class StartupAndPersistenceTest {
             args.add("--briefing.data-dir=" + tempDir.resolve("no-fixture-data"));
             args.add("--briefing.fixtures-dir=" + emptyFixtures);
             args.add("--BRIEFING_LOCAL_TOKEN=" + TOKEN);
+            args.add("--briefing.scheduler.enabled=false");
             args.add("--spring.main.banner-mode=off");
             new SpringApplicationBuilder(BriefingApplication.class)
                     .web(WebApplicationType.NONE)

@@ -192,6 +192,24 @@ class MockBackend {
       this._sendJson(res, 200, { ok: true, data: { updated: true } });
       return;
     }
+    if (pathname === '/__mock/set-todos' && method === 'POST') {
+      const parsed = this._parseJson(record);
+      if (
+        parsed.error ||
+        parsed.empty ||
+        !parsed.value ||
+        typeof parsed.value !== 'object' ||
+        !Array.isArray(parsed.value.todos)
+      ) {
+        this._sendJson(res, 400, { ok: false, error: '需要 { "todos": [...] }' });
+        return;
+      }
+      this.todos = deepClone(parsed.value.todos);
+      this.nextTodoId =
+        this.todos.reduce((max, todo) => Math.max(max, Number.isInteger(todo && todo.id) ? todo.id : 0), 0) + 1;
+      this._sendJson(res, 200, { ok: true, data: { updated: true, count: this.todos.length } });
+      return;
+    }
 
     if (pathname === '/api/health' && method === 'GET') {
       this._sendJson(res, 200, envelope({ status: 'ready', api_version: 1 }));

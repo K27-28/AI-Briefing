@@ -20,8 +20,11 @@ import java.util.Set;
 import org.springframework.stereotype.Service;
 
 /**
- * Cleaning pipeline that turns raw feed entries + weather into a contract-valid
- * {@link BriefingSnapshot} without invoking any LLM (8.3 local temporary strategy):
+ * Cleaning pipeline that turns raw feed entries + weather into cleaned candidates for a
+ * contract-valid {@link BriefingSnapshot}. The default {@link #buildSnapshot} keeps the
+ * 8.3 local headline/summary strategy; {@link #clean} exposes the candidates so online
+ * generation can optionally summarize them with the LLM and then call
+ * {@link #localSnapshot} or assemble the model-based snapshot.
  * <ol>
  *   <li>Time window: morning/manual (slot null or {@code morning}) keeps the last 12 hours;
  *       evening ({@code evening}) keeps items from 08:00 Asia/Shanghai of the same business
@@ -68,15 +71,31 @@ public class PipelineService {
      */
     public BriefingSnapshot buildSnapshot(Instant now, String slot, List<SourceFetchResult> fetchResults,
             Weather weather) {
+        return localSnapshot(clean(now, slot, fetchResults, weather));
+    }
+
+    /**
+     * Runs cleaning/dedupe and returns the intermediate candidates, source statuses and
+     * counts. Does not call any LLM.
+     */
+    public CleanedBriefing clean(Instant now, String slot, List<SourceFetchResult> fetchResults,
+            Weather weather) {
         int maxItemsPerSource = Math.max(1, properties.getCollector().getMaxItemsPerSource());
         int summaryMaxLength = Math.max(1, properties.getCollector().getSummaryMaxLength());
         Instant windowStart = windowStart(now, slot);
         List<SourceFetchResult> results = fetchResults == null ? List.of() : fetchResults;
 
+        int rawItems = 0;
         List<Candidate> candidates = new ArrayList<>();
         for (int sourceIndex = 0; sourceIndex < results.size(); sourceIndex++) {
             SourceFetchResult result = results.get(sourceIndex);
-            if (result == null || !result.success()) {
+            if (result == null) {
+                continue;
+            }
+            if (result.items() != null) {
+                rawItems += result.items().size();
+            }
+            if (!result.success()) {
                 continue;
             }
             List<Candidate> fromSource = new ArrayList<>();
@@ -134,29 +153,54 @@ public class PipelineService {
             }
         }
 
-        List<NewsItem> news = new ArrayList<>(kept.size());
+        List<PipelineCandidate> pipelineCandidates = new ArrayList<>(kept.size());
         for (Candidate candidate : kept) {
-            news.add(new NewsItem(candidate.title, candidate.summary, candidate.sourceName,
-                    candidate.url, time.format(candidate.publishedAt)));
+            pipelineCandidates.add(new PipelineCandidate(
+                    candidate.title,
+                    candidate.summary,
+                    candidate.sourceName,
+                    candidate.url,
+                    time.format(candidate.publishedAt)));
+        }
+        return new CleanedBriefing(
+                time.businessDate(now),
+                slot,
+                time.format(now),
+                weather,
+                List.copyOf(pipelineCandidates),
+                List.copyOf(sources),
+                rawItems,
+                kept.size());
+    }
+
+    /**
+     * Builds the 8.3 local snapshot: first kept title as headline, each candidate's cleaned
+     * summary as the item summary.
+     */
+    public BriefingSnapshot localSnapshot(CleanedBriefing cleaned) {
+        List<NewsItem> news = new ArrayList<>(cleaned.candidates().size());
+        for (PipelineCandidate candidate : cleaned.candidates()) {
+            news.add(new NewsItem(candidate.title(), candidate.summary(), candidate.source(),
+                    candidate.url(), candidate.publishedAt()));
         }
         String headline;
-        if (kept.isEmpty()) {
+        if (cleaned.candidates().isEmpty()) {
             headline = TextSanitizer.EMPTY_HEADLINE;
         } else {
-            headline = TextSanitizer.truncate(kept.get(0).title, MAX_HEADLINE_LENGTH);
+            headline = TextSanitizer.truncate(cleaned.candidates().get(0).title(), MAX_HEADLINE_LENGTH);
             if (headline.isBlank()) {
                 headline = TextSanitizer.EMPTY_HEADLINE;
             }
         }
         return new BriefingSnapshot(
-                time.businessDate(now),
-                slot,
+                cleaned.date(),
+                cleaned.slot(),
                 "ready",
-                time.format(now),
-                weather,
+                cleaned.generatedAt(),
+                cleaned.weather(),
                 headline,
                 List.copyOf(news),
-                List.copyOf(sources));
+                cleaned.sources());
     }
 
     /** Window start: evening = same business day 08:00; morning/manual = now - 12h. */

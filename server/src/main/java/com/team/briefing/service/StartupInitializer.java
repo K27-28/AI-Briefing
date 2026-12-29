@@ -72,6 +72,10 @@ public class StartupInitializer implements InitializingBean {
         if (recovered > 0) {
             log.warn("Marked {} interrupted generation job(s) as failed", recovered);
         }
+        int recoveredBriefings = briefingRepository.failGenerating(INTERRUPTED_MESSAGE);
+        if (recoveredBriefings > 0) {
+            log.warn("Marked {} interrupted automatic briefing row(s) as failed", recoveredBriefings);
+        }
     }
 
     private void seedFixtureIfEmpty() {

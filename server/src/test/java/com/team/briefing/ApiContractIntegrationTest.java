@@ -52,6 +52,7 @@ class ApiContractIntegrationTest {
         registry.add("briefing.data-dir", DATA_DIR::toString);
         registry.add("briefing.fixtures-dir", () -> ContractFixtures.dataFixturesDir().toString());
         registry.add("BRIEFING_LOCAL_TOKEN", () -> TOKEN);
+        registry.add("briefing.scheduler.enabled", () -> "false");
     }
 
     @LocalServerPort
@@ -745,8 +746,8 @@ class ApiContractIntegrationTest {
 
         Instant newGeneratedAt = ts(briefing.get("generated_at").asText());
         assertTrue(newGeneratedAt.isAfter(seededGeneratedAt), "manual snapshot must be newer than the seed");
-        assertEquals(briefing.get("generated_at").asText(), data.get("last_attempt").get("finished_at").asText());
-        assertEquals(job.get("finished_at").asText(), briefing.get("generated_at").asText());
+        assertEquals(job.get("finished_at").asText(), data.get("last_attempt").get("finished_at").asText());
+        assertFalse(ts(job.get("finished_at").asText()).isBefore(ts(briefing.get("generated_at").asText())));
         assertFalse(ts(job.get("created_at").asText()).isAfter(newGeneratedAt));
 
         Duration delta = Duration.between(seededGeneratedAt, newGeneratedAt);

@@ -264,6 +264,11 @@ test('渲染进程: 不使用 innerHTML 等危险注入方式，HTML 无内联�
   assert.match(html, /查看日志/);
   assert.ok(appSource.includes('handleOpenLogs'), 'app.js 应绑定查看日志处理函数');
   assert.ok(appSource.includes('api.openLogs()'), 'app.js 应通过 preload 的 openLogs 打开日志');
+  // 晚报待办提醒固定元素与 90s 轮询上限
+  assert.match(html, /id="evening-todo-reminder"/);
+  assert.match(html, /id="evening-todo-reminder-text"/);
+  assert.ok(appSource.includes('eveningTodoReminder('), 'app.js 应调用本地模板计算晚报待办提醒');
+  assert.ok(appSource.includes('const POLL_TIMEOUT_MS = 90000'), '手动刷新 job 轮询上限应为 90s');
 
   const css = fs.readFileSync(path.join(DESKTOP_DIR, 'renderer', 'style.css'), 'utf8');
   assert.match(css, /-webkit-app-region:\s*drag/);

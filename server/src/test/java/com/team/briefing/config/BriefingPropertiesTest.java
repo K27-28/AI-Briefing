@@ -36,6 +36,26 @@ class BriefingPropertiesTest {
     }
 
     @Test
+    void llmSchedulerAndLogsDefaultsMatchDesign() {
+        BriefingProperties properties = new BriefingProperties();
+        assertTrue(properties.getLlm().isEnabled());
+        org.junit.jupiter.api.Assertions.assertEquals("https://api.deepseek.com",
+                properties.getLlm().getBaseUrl());
+        org.junit.jupiter.api.Assertions.assertEquals("deepseek-chat", properties.getLlm().getModel());
+        org.junit.jupiter.api.Assertions.assertEquals(20000, properties.getLlm().getTimeoutMs());
+        org.junit.jupiter.api.Assertions.assertEquals("prompts/morning.txt",
+                properties.getLlm().getPromptPath());
+        assertTrue(properties.getScheduler().isEnabled());
+        org.junit.jupiter.api.Assertions.assertEquals(
+                properties.resolveDataDir().resolve("logs"), properties.resolveLogsDir());
+
+        properties.setLogsDir("build/tmp/custom-briefing-logs");
+        org.junit.jupiter.api.Assertions.assertEquals(
+                Path.of("build/tmp/custom-briefing-logs").toAbsolutePath().normalize(),
+                properties.resolveLogsDir());
+    }
+
+    @Test
     void blankDataDirResolvesToAppDataBriefingCard() {
         BriefingProperties properties = new BriefingProperties();
         Path expected;

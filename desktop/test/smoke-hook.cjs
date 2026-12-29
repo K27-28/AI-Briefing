@@ -70,6 +70,9 @@ const READ_UI_SCRIPT = `(() => {
   return {
     bootstrapped: document.documentElement.dataset.bootstrapped === 'true',
     headline: text('briefing-heading'),
+    eveningReminderHidden: q('evening-todo-reminder') ? q('evening-todo-reminder').hidden : true,
+    eveningReminderText: text('evening-todo-reminder-text'),
+    eveningReminderTone: q('evening-todo-reminder') ? (q('evening-todo-reminder').dataset.tone || '') : '',
     date: text('briefing-date'),
     slot: text('briefing-slot'),
     generated: text('briefing-generated'),
@@ -533,7 +536,7 @@ function attach(context) {
         const snap = await readUi();
         return snap.refreshDisabled === false && snap.refreshingHidden === true ? snap : null;
       },
-      { timeoutMs: lenient ? 90000 : 15000, intervalMs: 150 },
+      { timeoutMs: lenient ? 105000 : 15000, intervalMs: 150 },
     );
 
     let accepted = false;
@@ -563,7 +566,7 @@ function attach(context) {
             const snap = await readUi();
             return snap.refreshDisabled === false && snap.refreshingHidden === true ? snap : null;
           },
-          { timeoutMs: 90000, intervalMs: 200 },
+          { timeoutMs: 105000, intervalMs: 200 },
         );
         await waitToastsWithout('已有生成任务正在进行', 7000);
         continue;
@@ -579,7 +582,7 @@ function attach(context) {
         const snap = await readUi();
         return snap.refreshDisabled === false && !snap.refreshBusy ? snap : null;
       },
-      { timeoutMs: 90000, intervalMs: 150 },
+      { timeoutMs: 105000, intervalMs: 150 },
     );
 
     if (requireRefreshSuccess) {
@@ -719,6 +722,10 @@ function attach(context) {
       assert(res.status === 200, `设置 latest 失败：HTTP ${res.status} ${res.body}`);
     };
     const setLatest = (key) => setLatestRaw(fixtures[key]);
+    const setTodos = async (todos) => {
+      const res = await postJson(`${controlUrl}/__mock/set-todos`, { todos });
+      assert(res.status === 200, `设置待办列表失败：HTTP ${res.status} ${res.body}`);
+    };
     const reload = () => {
       const win = getWindow();
       assert(win && !win.isDestroyed(), '窗口不存在');
@@ -734,13 +741,18 @@ function attach(context) {
         { timeoutMs: timeoutMs || 8000, intervalMs: 100 },
       );
 
-    await waitFor(
+    const initialSnap = await waitFor(
       'states：初始 ready 渲染完成',
       async () => {
         const snap = await readUi();
         return snap.bootstrapped && !snap.briefingViewHidden && snap.headline ? snap : null;
       },
       { timeoutMs: 30000, intervalMs: 150 },
+    );
+    // 非晚报（晨报）不显示晚报待办提醒
+    assert(
+      initialSnap.eveningReminderHidden === true && initialSnap.eveningReminderText === '',
+      `非晚报不应显示待办提醒：${JSON.stringify({ hidden: initialSnap.eveningReminderHidden, text: initialSnap.eveningReminderText })}`,
     );
 
     // 1) stale：旧快照 + 失败提示 + 原 generated_at + AQI 暂无
@@ -785,10 +797,32 @@ function attach(context) {
     );
     record('状态 running（有快照）：显示“正在刷新简报…”，按钮禁用，随后自动轮询恢复为最新简报');
 
-    // 3) evening：天气不可用 + 晚报
+    // 3) evening：天气不可用 + 晚报 + 晚报待办提醒（本地模板，依据待办完成数）
+    const eveningTodos = [
+      {
+        id: 1,
+        text: '准备周报',
+        done: false,
+        due_date: '2026-12-29',
+        created_at: '2026-12-29T08:10:00+08:00',
+        updated_at: '2026-12-29T08:10:00+08:00',
+      },
+      {
+        id: 2,
+        text: '整理会议纪要',
+        done: true,
+        due_date: null,
+        created_at: '2026-12-29T08:20:00+08:00',
+        updated_at: '2026-12-29T09:00:00+08:00',
+      },
+    ];
+    await setTodos(eveningTodos);
     await setLatest('evening');
     reload();
-    snap = await waitState('evening 状态', (s) => (s.headline === fixtures.evening.briefing.headline && !s.briefingViewHidden ? s : null));
+    snap = await waitState(
+      'evening 状态（含晚报待办提醒）',
+      (s) => (s.headline === fixtures.evening.briefing.headline && !s.briefingViewHidden && !s.eveningReminderHidden ? s : null),
+    );
     assert(snap.slot === '晚报', `evening 的 slot 标签应为“晚报”：${snap.slot}`);
     assert(snap.date === '2026年12月29日', `evening 日期显示异常：${snap.date}`);
     assert(snap.weatherState === 'unavailable' && snap.weatherText.includes('天气暂不可用'), `weather=null 应显示“天气暂不可用”：${JSON.stringify({ state: snap.weatherState, text: snap.weatherText })}`);
@@ -802,10 +836,33 @@ function attach(context) {
     );
     assert(snap.footer.includes('18:00:27'), `evening 底部应显示 18:00:27：${snap.footer}`);
     assert(snap.staleHidden === true && snap.refreshingHidden === true, 'evening 不应显示任何警告横幅');
+    assert(snap.todoItems.length === 2, `evening 应加载 2 条待办，实际 ${snap.todoItems.length}`);
+    assert(
+      snap.eveningReminderText === '今日还有 1 项未完成',
+      `晚报且有 1 项未完成时应显示“今日还有 1 项未完成”，实际“${snap.eveningReminderText}”`,
+    );
+    assert(snap.eveningReminderTone === 'pending', `未完成提醒样式应为 pending，实际 ${snap.eveningReminderTone}`);
     await capture('03-evening');
-    record('状态 evening：天气暂不可用、晚报标签、ok/empty 数据源渲染正确');
+    record('状态 evening：天气暂不可用、晚报标签、ok/empty 数据源与“今日还有 1 项未完成”提醒正确');
 
-    // 4) manual：手动刷新标签 + 天气 + AQI 48
+    // 3b) 勾选完成剩余待办：晚报提醒应实时刷新为“今日待办已全部完成”（本地模板，不改简报 payload）
+    await exec(`(() => {
+      const item = Array.from(document.querySelectorAll('[data-testid="todo-item"]'))
+        .find((li) => ((li.querySelector('[data-testid="todo-text"]') || {}).textContent || '') === '准备周报');
+      if (item) item.querySelector('[data-testid="todo-checkbox"]').click();
+    })()`);
+    snap = await waitState('勾选全部待办后晚报提醒变为已完成', (s) =>
+      !s.eveningReminderHidden &&
+      s.eveningReminderText === '今日待办已全部完成' &&
+      s.eveningReminderTone === 'done' &&
+      s.todoItems.length === 2 &&
+      s.todoItems.every((t) => t.done === true && !t.pending)
+        ? s
+        : null,
+    );
+    record('晚报提醒随待办勾选刷新：“今日待办已全部完成”（全部完成态）');
+
+    // 4) manual：手动刷新标签 + 天气 + AQI 48（非晚报：待办提醒隐藏）
     await setLatest('manual');
     reload();
     snap = await waitState('manual 状态', (s) => (s.headline === fixtures.manual.briefing.headline && !s.briefingViewHidden ? s : null));
@@ -814,8 +871,12 @@ function attach(context) {
     assert(snap.aqi === '48', `manual AQI 应为 48，实际 ${snap.aqi}`);
     assert(snap.newsTitles[0] === fixtures.manual.briefing.news[0].title, 'manual 首条新闻标题不符');
     assert(snap.footer.includes('14:30:08'), `manual 底部应显示 14:30:08：${snap.footer}`);
+    assert(
+      snap.eveningReminderHidden === true && snap.eveningReminderText === '',
+      `非晚报（手动刷新）应隐藏待办提醒：${JSON.stringify({ hidden: snap.eveningReminderHidden, text: snap.eveningReminderText })}`,
+    );
     await capture('04-manual');
-    record('状态 manual：手动刷新标签、天气、AQI 48、新闻渲染正确');
+    record('状态 manual：手动刷新标签、天气、AQI 48、新闻渲染正确，非晚报隐藏待办提醒');
 
     // 5) empty：无快照且无尝试
     await setLatest('empty');

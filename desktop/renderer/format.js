@@ -185,6 +185,29 @@
     return todos.filter((todo) => todo && !todo.done).length;
   }
 
+  /**
+   * 晚报待办提醒（本地模板拼接，不写入简报 payload、不调用模型）：
+   * - 仅当 slot === 'evening' 且待办已成功加载时显示；
+   * - 未完成数 N > 0 → “今日还有 N 项未完成”；N = 0 → “今日待办已全部完成”；
+   * - 非晚报、待办尚未加载完成或加载失败 → 隐藏（避免误报 0 项）。
+   */
+  function eveningTodoReminder(input) {
+    const opts = input && typeof input === 'object' ? input : {};
+    const hidden = { visible: false, text: '', tone: 'none', count: null };
+    if (opts.slot !== 'evening') return hidden;
+    if (!opts.todosLoaded || opts.todosError) return hidden;
+    const unfinished = countUnfinished(opts.todos);
+    if (unfinished > 0) {
+      return {
+        visible: true,
+        text: `今日还有 ${unfinished} 项未完成`,
+        tone: 'pending',
+        count: unfinished,
+      };
+    }
+    return { visible: true, text: '今日待办已全部完成', tone: 'done', count: 0 };
+  }
+
   return {
     slotLabel,
     parseIsoParts,
@@ -199,5 +222,6 @@
     briefingMode,
     generationStatusText,
     countUnfinished,
+    eveningTodoReminder,
   };
 });

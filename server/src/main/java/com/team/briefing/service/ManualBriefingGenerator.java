@@ -1,11 +1,13 @@
 package com.team.briefing.service;
 
-import com.team.briefing.domain.BriefingSnapshot;
 import java.time.Instant;
 
-/** Produces the manual refresh snapshot. Offline implementation is fixture-based. */
+/**
+ * Produces one structured generation result. {@code slot} is {@code null} for manual
+ * refresh or {@code morning}/{@code evening} for automatic slots.
+ */
 @FunctionalInterface
 public interface ManualBriefingGenerator {
 
-    BriefingSnapshot generate(Instant now);
+    GenerationResult generate(Instant now, String slot);
 }

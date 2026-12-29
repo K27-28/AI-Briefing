@@ -62,6 +62,43 @@ public class BriefingRepository {
                 rowMapper, date, slot).stream().findFirst();
     }
 
+    /** True when an automatic briefing for (date, slot) is already ready. */
+    public boolean existsReady(String date, String slot) {
+        Long count = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM briefings WHERE date = ? AND slot = ? AND status = 'ready'",
+                Long.class, date, slot);
+        return count != null && count > 0;
+    }
+
+    /**
+     * Updates a non-ready automatic briefing row to ready. An existing ready snapshot is
+     * never overwritten (returns 0).
+     */
+    public int markReady(String date, String slot, String generatedAt, String payload, String tokens) {
+        return jdbc.update(
+                "UPDATE briefings SET status = 'ready', generated_at = ?, payload = ?, tokens = ?, "
+                        + "last_error = NULL WHERE date = ? AND slot = ? AND status <> 'ready'",
+                generatedAt, payload, tokens, date, slot);
+    }
+
+    /**
+     * Marks a non-ready automatic briefing row failed. Existing ready snapshots are never
+     * overwritten (returns 0).
+     */
+    public int markFailed(String date, String slot, String error) {
+        return jdbc.update(
+                "UPDATE briefings SET status = 'failed', generated_at = NULL, payload = NULL, "
+                        + "tokens = NULL, last_error = ? WHERE date = ? AND slot = ? AND status <> 'ready'",
+                error, date, slot);
+    }
+
+    /** Recovers rows left in {@code generating} by an interrupted process. */
+    public int failGenerating(String error) {
+        return jdbc.update(
+                "UPDATE briefings SET status = 'failed', last_error = ? WHERE status = 'generating'",
+                error);
+    }
+
     /**
      * Internal persistence row. {@code payload} holds the serialized snapshot JSON;
      * {@code tokens} is available for future LLM usage (NULL in 8.2); {@code lastError}

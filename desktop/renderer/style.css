@@ -881,6 +881,50 @@ input {
   user-select: text;
 }
 
+/* 晚报待办提醒（本地模板） */
+.evening-reminder {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 12px;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.45;
+}
+
+.evening-reminder[data-tone="pending"] {
+  background: var(--warn-bg);
+  border-color: var(--warn-border);
+  color: var(--warn);
+}
+
+.evening-reminder[data-tone="done"] {
+  background: var(--success-soft);
+  border-color: rgba(15, 123, 15, 0.22);
+  color: #14682a;
+}
+
+.evening-reminder-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+.evening-reminder-icon .icon {
+  width: 15px;
+  height: 15px;
+}
+
+.evening-reminder-text {
+  min-width: 0;
+  word-break: break-word;
+  user-select: text;
+}
+
 /* --------------------------------------------------------------------------
    区块通用
    -------------------------------------------------------------------------- */
