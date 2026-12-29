@@ -46,6 +46,10 @@ briefing:
   collector:
     # Per-source timeout in milliseconds (connect + request).
     timeout-ms: ${BRIEFING_COLLECTOR_TIMEOUT_MS:8000}
+    # Response body cap in bytes (4 MB); larger bodies are rejected while streaming.
+    max-body-bytes: ${BRIEFING_COLLECTOR_MAX_BODY_BYTES:4194304}
+    # Maximum redirects followed manually (same-origin or to public addresses only).
+    max-redirects: ${BRIEFING_COLLECTOR_MAX_REDIRECTS:5}
     max-items-per-source: 5
     summary-max-length: 300
     weather:

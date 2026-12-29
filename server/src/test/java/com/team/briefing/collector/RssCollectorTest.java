@@ -30,6 +30,7 @@ class RssCollectorTest {
     }
 
     private final Map<String, MockResponse> responses = new ConcurrentHashMap<>();
+    private final Map<String, String> redirects = new ConcurrentHashMap<>();
     private final List<RssCollector> collectors = new ArrayList<>();
     private HttpServer server;
     private ExecutorService serverExecutor;
@@ -38,6 +39,7 @@ class RssCollectorTest {
     @BeforeEach
     void startServer() throws IOException {
         responses.clear();
+        redirects.clear();
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         serverExecutor = Executors.newCachedThreadPool(runnable -> {
             Thread thread = new Thread(runnable, "mock-rss-http");
@@ -47,6 +49,18 @@ class RssCollectorTest {
         server.setExecutor(serverExecutor);
         server.createContext("/", exchange -> {
             String path = exchange.getRequestURI().getPath();
+            String redirectLocation = redirects.get(path);
+            if (redirectLocation != null) {
+                try {
+                    exchange.getResponseHeaders().set("Location", redirectLocation);
+                    exchange.sendResponseHeaders(302, -1);
+                } catch (IOException ignored) {
+                    // Client went away.
+                } finally {
+                    exchange.close();
+                }
+                return;
+            }
             MockResponse response = responses.getOrDefault(path,
                     new MockResponse(404, "text/plain; charset=utf-8", "not found", 0));
             try {
@@ -183,6 +197,24 @@ class RssCollectorTest {
         CollectedItem third = result.items().get(2);
         assertEquals(url("/post/3"), third.url());
         assertEquals(Instant.parse("2026-12-29T08:00:00Z"), third.publishedAt());
+    }
+
+    @Test
+    void redirectedFeedUsesFinalUriAsBaseForRelativeLinks() {
+        redirects.put("/old/feed.xml", "/new/feeds/atom.xml");
+        String atom = "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
+                + "<feed xmlns=\"http://www.w3.org/2005/Atom\"><title>Redirected</title>"
+                + "<entry><title>Post after redirect</title><link rel=\"alternate\" href=\"post/3\"/>"
+                + "<updated>2026-12-29T16:00:00+08:00</updated></entry></feed>";
+        put("/new/feeds/atom.xml", 200, "application/atom+xml; charset=utf-8", atom, 0);
+
+        SourceFetchResult result = newCollector(1000).fetch(source("Redirected Feed", url("/old/feed.xml")));
+
+        assertTrue(result.success(), "error: " + result.error());
+        assertEquals(1, result.items().size());
+        // Relative href is resolved against the final URI (/new/feeds/atom.xml), not the
+        // originally requested URI (/old/feed.xml).
+        assertEquals(url("/new/feeds/post/3"), result.items().get(0).url());
     }
 
     @Test

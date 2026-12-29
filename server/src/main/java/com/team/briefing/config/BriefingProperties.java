@@ -78,6 +78,8 @@ public class BriefingProperties {
     public static class Collector {
 
         private long timeoutMs = 8000;
+        private long maxBodyBytes = 4L * 1024 * 1024;
+        private int maxRedirects = 5;
         private int maxItemsPerSource = 5;
         private int summaryMaxLength = 300;
         private Weather weather = new Weather();
@@ -89,6 +91,24 @@ public class BriefingProperties {
 
         public void setTimeoutMs(long timeoutMs) {
             this.timeoutMs = timeoutMs;
+        }
+
+        /** Maximum response body size in bytes (default 4 MB); streams are cut off beyond it. */
+        public long getMaxBodyBytes() {
+            return maxBodyBytes;
+        }
+
+        public void setMaxBodyBytes(long maxBodyBytes) {
+            this.maxBodyBytes = maxBodyBytes;
+        }
+
+        /** Maximum number of redirects followed manually (default 5). */
+        public int getMaxRedirects() {
+            return maxRedirects;
+        }
+
+        public void setMaxRedirects(int maxRedirects) {
+            this.maxRedirects = maxRedirects;
         }
 
         public int getMaxItemsPerSource() {

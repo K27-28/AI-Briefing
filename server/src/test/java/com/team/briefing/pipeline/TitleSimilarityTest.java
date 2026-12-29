@@ -27,7 +27,40 @@ class TitleSimilarityTest {
         assertTrue(TitleSimilarity.isSimilar(
                 "示例项目发布离线优先的桌面笔记工具",
                 "示例项目发布离线优先的桌面笔记工具 - 少数派"));
+        assertTrue(TitleSimilarity.isSimilar(
+                "少数派独立文章：桌面效率工具推荐",
+                "少数派独立文章：桌面效率工具推荐｜少数派"));
         assertTrue(TitleSimilarity.isSimilar("Breaking AI news", "Breaking AI news"));
+        // Same words in a different order are still the same story.
+        assertTrue(TitleSimilarity.isSimilar(
+                "OpenAI releases GPT-5 for developers",
+                "OpenAI GPT-5 releases developers for"));
+    }
+
+    @Test
+    void differentVersionsAndModelsAreNotSimilar() {
+        // Different Windows version numbers.
+        assertFalse(TitleSimilarity.isSimilar(
+                "Microsoft releases Windows 11 update",
+                "Microsoft releases Windows 10 update"));
+        assertFalse(TitleSimilarity.isSimilar(
+                "Windows 11 update",
+                "Windows 10 update"));
+        // Different chip model tokens.
+        assertFalse(TitleSimilarity.isSimilar(
+                "Apple announces new MacBook Pro with M5 chip",
+                "Apple announces new MacBook Pro with M4 chip"));
+        // "GPT-5" vs "GPT-5 mini": trailing variant qualifier after a model token.
+        assertFalse(TitleSimilarity.isSimilar(
+                "OpenAI releases GPT-5",
+                "OpenAI releases GPT-5 mini"));
+        // Other version/qualifier variants.
+        assertFalse(TitleSimilarity.isSimilar(
+                "OpenAI releases GPT-5",
+                "OpenAI releases GPT-5.1"));
+        assertFalse(TitleSimilarity.isSimilar(
+                "Apple announces iPhone 16",
+                "Apple announces iPhone 16 Pro"));
     }
 
     @Test

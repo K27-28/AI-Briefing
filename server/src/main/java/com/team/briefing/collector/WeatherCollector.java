@@ -122,12 +122,11 @@ public class WeatherCollector {
             BigDecimal temp = decimal(current.path("temperature_2m"));
             BigDecimal high = decimal(firstElement(daily.path("temperature_2m_max")));
             BigDecimal low = decimal(firstElement(daily.path("temperature_2m_min")));
-            if (temp == null || high == null || low == null) {
-                return CollectorResult.error("parse error");
-            }
             BigDecimal precip = decimal(firstElement(daily.path("precipitation_probability_max")));
-            if (precip == null) {
-                precip = BigDecimal.ZERO;
+            // All required forecast fields must be present: a missing precipitation
+            // probability makes the weather unavailable instead of being reported as 0.
+            if (temp == null || high == null || low == null || precip == null) {
+                return CollectorResult.error("parse error");
             }
             precip = precip.max(BigDecimal.ZERO).min(new BigDecimal("100"));
             return CollectorResult.ok(new WeatherForecast(

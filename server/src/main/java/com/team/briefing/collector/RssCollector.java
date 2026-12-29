@@ -123,7 +123,9 @@ public class RssCollector {
             if (!fetched.success()) {
                 return SourceFetchResult.error(name, fetched.error());
             }
-            List<CollectedItem> items = parseFeed(fetched.value(), url, name);
+            // Relative Atom links are resolved against the final URI after redirects.
+            String baseUrl = fetched.value().uri() != null ? fetched.value().uri().toString() : url;
+            List<CollectedItem> items = parseFeed(fetched.value(), baseUrl, name);
             return SourceFetchResult.ok(name, items);
         } catch (FeedParseException e) {
             return SourceFetchResult.error(name, "parse error");

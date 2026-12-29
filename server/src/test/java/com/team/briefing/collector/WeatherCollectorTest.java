@@ -201,6 +201,25 @@ class WeatherCollectorTest {
         responses.put("/forecast", new MockResponse(200,
                 "{\"current\":{\"temperature_2m\":7},\"daily\":{\"temperature_2m_max\":[11]}}", 0));
         assertNull(collector.collect(NOW));
+
+        // Missing precipitation probability is incomplete data: weather is unavailable
+        // instead of silently reporting 0.
+        responses.put("/forecast", new MockResponse(200,
+                "{\"current\":{\"temperature_2m\":7},\"daily\":{\"temperature_2m_max\":[11],"
+                        + "\"temperature_2m_min\":[4]}}", 0));
+        assertNull(collector.collect(NOW));
+        responses.put("/forecast", new MockResponse(200,
+                "{\"current\":{\"temperature_2m\":7},\"daily\":{\"temperature_2m_max\":[11],"
+                        + "\"temperature_2m_min\":[4],\"precipitation_probability_max\":[null]}}", 0));
+        assertNull(collector.collect(NOW));
+
+        // An explicit 0% precipitation probability remains valid.
+        responses.put("/forecast", new MockResponse(200,
+                "{\"current\":{\"temperature_2m\":7},\"daily\":{\"temperature_2m_max\":[11],"
+                        + "\"temperature_2m_min\":[4],\"precipitation_probability_max\":[0]}}", 0));
+        Weather zeroPrecip = collector.collect(NOW);
+        assertNotNull(zeroPrecip);
+        assertEquals(new BigDecimal("0"), zeroPrecip.precip());
     }
 
     @Test
