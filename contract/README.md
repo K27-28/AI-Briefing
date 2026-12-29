@@ -156,7 +156,7 @@ Windows PowerShell 若拦截 `npm.ps1`，使用 `npm.cmd install` 与 `npm.cmd t
   - 温度单位为摄氏度（°C），`precip` 为 0–100 的百分比；默认城市成都，具体经纬度和统计时间范围由配置冻结。
   - `aqi_status = "ok"` 时，`aqi` 必须为非负整数、`aqi_updated_at` 必须为时间戳。
   - `aqi_status = "unavailable"` 时，`aqi` 必须为 `null`，不得显示为 `0`；`aqi_updated_at` 可保留上一次成功时间或为 `null`。
-- `news` 中每条的 `title`、`summary`、`source`、`url`、`published_at` 均必填。`url` 最终由 Java 从原始 RSS 条目回填，不使用模型生成的链接：先解析 URI，仅允许 `http`/`https` 并规范化（协议小写、host 小写/IDN 转 ASCII），要求 host 非空，其他协议一律丢弃。Schema 只接受规范化后的地址。
+- `news` 中每条的 `title`、`summary`、`source`、`url`、`published_at` 均必填。`url` 最终由 Java 从原始 RSS 条目回填，不使用模型生成的链接：先解析 URI，仅允许 `http`/`https` 并规范化为小写协议与小写 ASCII host（IDN 先转 punycode），其他协议一律丢弃。Schema 只接受规范化后的 DNS 主机名 URL：不支持 IPv6 字面量、userinfo、末尾点域名，显式端口必须为 1–65535；不满足的条目在回填前丢弃。
 - `sources` 中每项：
   - `ok`：必须带 `items >= 1`，不得带 `error`；
   - `empty`：必须带 `items = 0`，不得带 `error`，表示来源正常但没有符合条件的内容；

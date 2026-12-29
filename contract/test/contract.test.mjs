@@ -95,8 +95,9 @@ function latestSemanticErrors(data) {
     errors.push("存在成功快照但缺少 last_attempt");
   }
   if (is_stale) {
-    if (briefing === null) errors.push("is_stale=true 但没有成功快照");
-    if (last_attempt?.status !== "failed") {
+    if (briefing === null) {
+      errors.push("is_stale=true 但没有成功快照");
+    } else if (last_attempt?.status !== "failed") {
       errors.push("is_stale=true 但最近尝试不是 failed");
     } else if (
       !(Date.parse(briefing.generated_at) < Date.parse(last_attempt.finished_at))
@@ -221,6 +222,80 @@ test("evening fixture：slot=evening、天气不可用为 null 且内容在 08:0
   assert.equal(data.is_stale, false);
   assert.equal(data.last_attempt.status, "succeeded");
   assert.deepEqual(snapshotTimeWindowErrors(data.briefing), []);
+});
+
+test("内容时间窗：边界包含且窗外条目会被检出", async () => {
+  const manual = (await readFixture("briefing-latest.manual.json")).data.briefing;
+  const morning = (await readFixture("briefing-latest.ready.json")).data.briefing;
+  const evening = (await readFixture("briefing-latest.evening.json")).data.briefing;
+
+  function withPublishedAt(snapshot, publishedAt) {
+    const clone = structuredClone(snapshot);
+    clone.news[0].published_at = publishedAt;
+    return clone;
+  }
+
+  // 手动刷新：generated_at=2026-12-29T14:30:08+08:00，窗口 [02:30:08, 14:30:08]
+  assert.deepEqual(
+    snapshotTimeWindowErrors(
+      withPublishedAt(manual, "2026-12-29T02:30:08+08:00")
+    ),
+    []
+  );
+  assert.deepEqual(
+    snapshotTimeWindowErrors(
+      withPublishedAt(manual, "2026-12-29T14:30:08+08:00")
+    ),
+    []
+  );
+  for (const publishedAt of [
+    "2026-12-29T02:30:07+08:00",
+    "2026-12-29T14:30:09+08:00"
+  ]) {
+    assert.notDeepEqual(
+      snapshotTimeWindowErrors(withPublishedAt(manual, publishedAt)),
+      [],
+      `手动刷新应拒绝 ${publishedAt}`
+    );
+  }
+
+  // 晨报：generated_at=2026-12-29T08:00:31+08:00，窗口 [前一天 20:00:31, 08:00:31]
+  assert.deepEqual(
+    snapshotTimeWindowErrors(
+      withPublishedAt(morning, "2026-12-28T20:00:31+08:00")
+    ),
+    []
+  );
+  assert.notDeepEqual(
+    snapshotTimeWindowErrors(
+      withPublishedAt(morning, "2026-12-28T20:00:30+08:00")
+    ),
+    []
+  );
+  assert.notDeepEqual(
+    snapshotTimeWindowErrors(
+      withPublishedAt(morning, "2026-12-29T08:00:32+08:00")
+    ),
+    []
+  );
+
+  // 晚报：generated_at=2026-12-29T18:00:27+08:00，窗口 [当日 08:00, 18:00:27]
+  assert.deepEqual(
+    snapshotTimeWindowErrors(
+      withPublishedAt(evening, "2026-12-29T08:00:00+08:00")
+    ),
+    []
+  );
+  for (const publishedAt of [
+    "2026-12-29T07:59:59+08:00",
+    "2026-12-29T18:00:28+08:00"
+  ]) {
+    assert.notDeepEqual(
+      snapshotTimeWindowErrors(withPublishedAt(evening, publishedAt)),
+      [],
+      `晚报应拒绝 ${publishedAt}`
+    );
+  }
 });
 
 test("stale fixture：保留旧 generated_at，失败尝试晚于快照且 AQI 为 null", async () => {
@@ -380,24 +455,41 @@ test("天气与数据源异常值被拒绝", async () => {
   assertInvalid(emptyWithError, "briefingLatestResponse", "empty 源携带错误");
 });
 
-test("新闻 URL 只接受规范化且可解析的 http/https 地址", async () => {
+test("新闻 URL 只接受规范化的小写 DNS 主机名 http/https 地址", async () => {
   const ready = await readFixture("briefing-latest.ready.json");
 
   for (const url of [
     "https://",
     "https://??.??/a",
     "HTTPS://example.com/a",
+    "https://EXAMPLE.COM/a",
+    "https://Example.com/a",
     "ftp://example.com/a",
-    "//example.com/a"
+    "//example.com/a",
+    "https://example.com:0/a",
+    "https://example.com:65536/a",
+    "https://example.com:99999/a",
+    "https://[2001:db8::1]/a",
+    "https://user:pass@example.com/a",
+    "https://example.com./a"
   ]) {
     const mutated = structuredClone(ready);
     mutated.data.briefing.news[0].url = url;
     assertInvalid(mutated, "briefingLatestResponse", `URL ${url}`);
   }
 
-  const valid = structuredClone(ready);
-  valid.data.briefing.news[0].url = "https://example.com/a?b=1#c";
-  assertValid(valid, "briefingLatestResponse", "带 query 与 fragment 的 https URL");
+  for (const url of [
+    "https://example.com",
+    "https://example.com/a?b=1#c",
+    "https://example.com:1/a",
+    "https://example.com:65535/a",
+    "https://sub.example.co.uk:8443/a",
+    "https://xn--fiqs8s/"
+  ]) {
+    const valid = structuredClone(ready);
+    valid.data.briefing.news[0].url = url;
+    assertValid(valid, "briefingLatestResponse", `合法 URL ${url}`);
+  }
 });
 
 test("latest 的状态组合约束：禁止不可能的快照/尝试组合", async () => {
