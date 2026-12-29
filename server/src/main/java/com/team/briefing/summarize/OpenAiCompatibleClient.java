@@ -16,6 +16,9 @@ import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -28,10 +31,13 @@ import org.springframework.stereotype.Component;
 /**
  * Minimal OpenAI-compatible chat-completions client (non-streaming).
  *
- * <p>Privacy/safety: the API key is resolved from {@code BRIEFING_LLM_API_KEY} (falling
- * back to {@code DEEPSEEK_API_KEY}) and sent only in the {@code Authorization} header.
- * Prompts, response bodies, keys and request URLs are never logged or included in thrown
- * exception messages. Response bodies are capped at 1 MB.</p>
+ * <p>Privacy/safety: the API key is resolved only from {@code BRIEFING_LLM_API_KEY}
+ * (falling back to {@code DEEPSEEK_API_KEY}) and sent only in the {@code Authorization}
+ * header. Plain HTTP endpoints are rejected unless the host is a loopback address
+ * ({@code localhost}, {@code 127.0.0.0/8} or {@code ::1}), so the key can never travel in
+ * cleartext to a remote host while local mock servers / gateways still work. Prompts,
+ * response bodies, keys and request URLs are never logged or included in thrown exception
+ * messages. Response bodies are capped at 1 MB.</p>
  */
 @Component
 public class OpenAiCompatibleClient {
@@ -87,6 +93,7 @@ public class OpenAiCompatibleClient {
         try {
             ObjectNode root = objectMapper.createObjectNode();
             root.put("model", model.trim());
+            root.put("temperature", properties.getLlm().getTemperature());
             ArrayNode messages = root.putArray("messages");
             ObjectNode system = messages.addObject();
             system.put("role", "system");
@@ -247,15 +254,26 @@ public class OpenAiCompatibleClient {
         }
     }
 
+    /**
+     * The API key comes only from the environment / environment properties:
+     * {@code BRIEFING_LLM_API_KEY}, falling back to {@code DEEPSEEK_API_KEY}. A
+     * {@code briefing.llm.api-key} configuration property is intentionally ignored.
+     */
     private String resolveApiKey() {
         String key = firstNonBlank(
                 environment.getProperty("BRIEFING_LLM_API_KEY"),
-                environment.getProperty("briefing.llm.api-key"),
                 environment.getProperty("DEEPSEEK_API_KEY"));
         return key == null ? "" : key.trim();
     }
 
-    private URI resolveEndpoint() {
+    /**
+     * Resolves and validates the chat-completions endpoint. HTTPS is always allowed;
+     * plain HTTP is allowed only for loopback hosts ({@code localhost}, {@code 127.0.0.0/8}
+     * IPv4 literals, {@code ::1}/{@code [::1]}) so local mock servers and gateways keep
+     * working. Any other HTTP host is rejected before a request is built, without doing
+     * DNS lookups for public hostnames.
+     */
+    URI resolveEndpoint() {
         String base = properties.getLlm().getBaseUrl();
         if (base == null || base.isBlank()) {
             throw new LlmException();
@@ -271,12 +289,150 @@ public class OpenAiCompatibleClient {
             throw new LlmException();
         }
         String scheme = uri.getScheme();
-        if (scheme == null
-                || !(scheme.equalsIgnoreCase("http") || scheme.equalsIgnoreCase("https"))
-                || uri.getHost() == null || uri.getHost().isBlank()) {
+        if (scheme == null || uri.getHost() == null || uri.getHost().isBlank()
+                || uri.getRawUserInfo() != null) {
             throw new LlmException();
         }
-        return uri;
+        if (scheme.equalsIgnoreCase("https")) {
+            return uri;
+        }
+        if (scheme.equalsIgnoreCase("http") && isLoopbackHost(uri.getHost())) {
+            return uri;
+        }
+        // Never send the Authorization header over plaintext HTTP to a remote host.
+        throw new LlmException();
+    }
+
+    static boolean isLoopbackHost(String rawHost) {
+        if (rawHost == null) {
+            return false;
+        }
+        String host = rawHost.trim().toLowerCase(Locale.ROOT);
+        if (host.startsWith("[") && host.endsWith("]") && host.length() > 2) {
+            host = host.substring(1, host.length() - 1);
+        }
+        if (host.equals("localhost")) {
+            return true;
+        }
+        if (host.indexOf(':') >= 0) {
+            return isIpv6Loopback(host);
+        }
+        return isIpv4Loopback(host);
+    }
+
+    private static boolean isIpv4Loopback(String host) {
+        String[] parts = host.split("\\.", -1);
+        if (parts.length != 4) {
+            return false;
+        }
+        int first = -1;
+        for (int i = 0; i < 4; i++) {
+            String part = parts[i];
+            if (part.isEmpty() || part.length() > 3) {
+                return false;
+            }
+            for (int j = 0; j < part.length(); j++) {
+                char c = part.charAt(j);
+                if (c < '0' || c > '9') {
+                    return false;
+                }
+            }
+            int value = Integer.parseInt(part);
+            if (value > 255) {
+                return false;
+            }
+            if (i == 0) {
+                first = value;
+            }
+        }
+        return first == 127;
+    }
+
+    /**
+     * Returns true only for the IPv6 loopback address ({@code ::1} and its expanded or
+     * IPv4-mapped forms). Parsed manually so arbitrary host strings never reach DNS.
+     */
+    private static boolean isIpv6Loopback(String host) {
+        if (host.indexOf('%') >= 0) {
+            return false; // zone identifiers are not accepted
+        }
+        for (int i = 0; i < host.length(); i++) {
+            char c = host.charAt(i);
+            boolean allowed = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || c == ':' || c == '.';
+            if (!allowed) {
+                return false;
+            }
+        }
+        if (host.indexOf('.') >= 0) {
+            int colon = host.lastIndexOf(':');
+            if (colon < 0) {
+                return false;
+            }
+            String prefix = host.substring(0, colon);
+            String embeddedV4 = host.substring(colon + 1);
+            boolean loopbackPrefix = prefix.equals("::ffff")
+                    || prefix.equals("0:0:0:0:0:ffff")
+                    || prefix.equals("::");
+            return loopbackPrefix && isIpv4Loopback(embeddedV4);
+        }
+        String[] halves = host.split("::", -1);
+        if (halves.length > 2) {
+            return false;
+        }
+        List<Integer> left = parseIpv6Groups(halves[0]);
+        List<Integer> right = halves.length == 2 ? parseIpv6Groups(halves[1]) : List.of();
+        if (left == null || right == null) {
+            return false;
+        }
+        int[] groups = new int[8];
+        if (halves.length == 1) {
+            if (left.size() != 8) {
+                return false;
+            }
+            for (int i = 0; i < 8; i++) {
+                groups[i] = left.get(i);
+            }
+        } else {
+            if (left.size() + right.size() > 7) {
+                return false; // "::" must compress at least one group
+            }
+            for (int i = 0; i < left.size(); i++) {
+                groups[i] = left.get(i);
+            }
+            int offset = 8 - right.size();
+            for (int i = 0; i < right.size(); i++) {
+                groups[offset + i] = right.get(i);
+            }
+        }
+        for (int i = 0; i < 7; i++) {
+            if (groups[i] != 0) {
+                return false;
+            }
+        }
+        return groups[7] == 1;
+    }
+
+    private static List<Integer> parseIpv6Groups(String part) {
+        if (part.isEmpty()) {
+            return List.of();
+        }
+        String[] raw = part.split(":", -1);
+        List<Integer> groups = new ArrayList<>(raw.length);
+        for (String group : raw) {
+            if (group.isEmpty() || group.length() > 4) {
+                return null;
+            }
+            int value = 0;
+            for (int i = 0; i < group.length(); i++) {
+                int digit = Character.digit(group.charAt(i), 16);
+                if (digit < 0) {
+                    return null;
+                }
+                value = (value << 4) | digit;
+            }
+            groups.add(value);
+        }
+        return groups;
     }
 
     private static String firstNonBlank(String... values) {

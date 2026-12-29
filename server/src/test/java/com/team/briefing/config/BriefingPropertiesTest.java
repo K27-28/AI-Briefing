@@ -43,6 +43,7 @@ class BriefingPropertiesTest {
                 properties.getLlm().getBaseUrl());
         org.junit.jupiter.api.Assertions.assertEquals("deepseek-chat", properties.getLlm().getModel());
         org.junit.jupiter.api.Assertions.assertEquals(20000, properties.getLlm().getTimeoutMs());
+        org.junit.jupiter.api.Assertions.assertEquals(0.2, properties.getLlm().getTemperature(), 1e-9);
         org.junit.jupiter.api.Assertions.assertEquals("prompts/morning.txt",
                 properties.getLlm().getPromptPath());
         assertTrue(properties.getScheduler().isEnabled());
@@ -53,6 +54,25 @@ class BriefingPropertiesTest {
         org.junit.jupiter.api.Assertions.assertEquals(
                 Path.of("build/tmp/custom-briefing-logs").toAbsolutePath().normalize(),
                 properties.resolveLogsDir());
+    }
+
+    @Test
+    void llmTemperatureIsClampedToValidRange() {
+        BriefingProperties.Llm llm = new BriefingProperties().getLlm();
+        llm.setTemperature(0.7);
+        assertEquals(0.7, llm.getTemperature(), 1e-9);
+        llm.setTemperature(1.5);
+        assertEquals(1.5, llm.getTemperature(), 1e-9);
+        llm.setTemperature(-1.0);
+        assertEquals(0.0, llm.getTemperature(), 1e-9);
+        llm.setTemperature(5.0);
+        assertEquals(2.0, llm.getTemperature(), 1e-9);
+        llm.setTemperature(Double.POSITIVE_INFINITY);
+        assertEquals(2.0, llm.getTemperature(), 1e-9);
+        llm.setTemperature(Double.NEGATIVE_INFINITY);
+        assertEquals(0.0, llm.getTemperature(), 1e-9);
+        llm.setTemperature(Double.NaN);
+        assertEquals(0.2, llm.getTemperature(), 1e-9);
     }
 
     @Test

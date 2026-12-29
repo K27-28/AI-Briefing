@@ -82,6 +82,8 @@ briefing:
     base-url: ${BRIEFING_LLM_BASE_URL:https://api.deepseek.com}
     model: ${BRIEFING_LLM_MODEL:deepseek-chat}
     timeout-ms: ${BRIEFING_LLM_TIMEOUT_MS:20000}
+    # Low sampling temperature (0.0-2.0, default 0.2) for stable structured summaries.
+    temperature: ${BRIEFING_LLM_TEMPERATURE:0.2}
     # Default prompts/morning.txt also tries ../prompts/morning.txt when run from server/.
     prompt-path: ${BRIEFING_LLM_PROMPT_PATH:prompts/morning.txt}
     # The API key is never configured here. It is read only from BRIEFING_LLM_API_KEY

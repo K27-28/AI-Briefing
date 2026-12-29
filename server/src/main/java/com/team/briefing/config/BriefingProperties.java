@@ -120,10 +120,15 @@ public class BriefingProperties {
      */
     public static class Llm {
 
+        public static final double MIN_TEMPERATURE = 0.0;
+        public static final double MAX_TEMPERATURE = 2.0;
+        public static final double DEFAULT_TEMPERATURE = 0.2;
+
         private boolean enabled = true;
         private String baseUrl = "https://api.deepseek.com";
         private String model = "deepseek-chat";
         private long timeoutMs = 20000;
+        private double temperature = DEFAULT_TEMPERATURE;
         private String promptPath = "prompts/morning.txt";
 
         public boolean isEnabled() {
@@ -156,6 +161,24 @@ public class BriefingProperties {
 
         public void setTimeoutMs(long timeoutMs) {
             this.timeoutMs = timeoutMs;
+        }
+
+        /** LLM sampling temperature, default 0.2. */
+        public double getTemperature() {
+            return temperature;
+        }
+
+        /**
+         * Sets the sampling temperature, clamped to the valid OpenAI-compatible range
+         * [0.0, 2.0]; {@code NaN} falls back to the default 0.2 (infinities clamp to the
+         * nearest bound).
+         */
+        public void setTemperature(double temperature) {
+            if (Double.isNaN(temperature)) {
+                this.temperature = DEFAULT_TEMPERATURE;
+            } else {
+                this.temperature = Math.max(MIN_TEMPERATURE, Math.min(MAX_TEMPERATURE, temperature));
+            }
         }
 
         public String getPromptPath() {

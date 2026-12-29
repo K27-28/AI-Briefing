@@ -13,6 +13,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.team.briefing.config.BriefingProperties;
 import com.team.briefing.support.ContractFixtures;
 import com.team.briefing.support.MockHttpServer;
+import java.net.URI;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -48,12 +49,16 @@ class LlmSummarizerTest {
         return properties;
     }
 
-    private LlmSummarizer summarizer(BriefingProperties properties, String apiKey) {
+    private static MockEnvironment keyEnvironment(String apiKey) {
         MockEnvironment environment = new MockEnvironment();
         if (apiKey != null) {
             environment.setProperty("BRIEFING_LLM_API_KEY", apiKey);
         }
-        OpenAiCompatibleClient client = new OpenAiCompatibleClient(properties, MAPPER, environment);
+        return environment;
+    }
+
+    private LlmSummarizer summarizer(BriefingProperties properties, String apiKey) {
+        OpenAiCompatibleClient client = new OpenAiCompatibleClient(properties, MAPPER, keyEnvironment(apiKey));
         return new LlmSummarizer(properties, client, MAPPER);
     }
 
@@ -109,6 +114,8 @@ class LlmSummarizerTest {
 
         JsonNode body = MAPPER.readTree(request.body());
         assertEquals("test-model", body.get("model").asText());
+        assertTrue(body.get("temperature").isNumber(), "temperature must be sent in the request body");
+        assertEquals(0.2, body.get("temperature").asDouble(), 1e-9);
         assertFalse(body.has("stream"));
         JsonNode messages = body.get("messages");
         assertEquals(2, messages.size());
@@ -291,6 +298,131 @@ class LlmSummarizerTest {
 
         assertEquals("AI 摘要生成失败", error.getMessage());
         assertEquals(2, server.requests("/chat/completions").size());
+    }
+
+    @Test
+    void temperatureFromConfigurationIsSentAndClamped() {
+        server.routeReply("/chat/completions", MockHttpServer.Reply.json(chatResponse(
+                "{\"headline\":\"温度测试\",\"items\":[{\"index\":0,\"summary\":\"s\"}]}", 4)));
+        BriefingProperties props = properties(server.url(""));
+        props.getLlm().setTemperature(0.7);
+
+        LlmSummary summary = summarizer(props, API_KEY).summarize("2026-12-29", "morning", candidates());
+
+        assertEquals("温度测试", summary.headline());
+        JsonNode body = parseUnchecked(server.requests().get(0).body());
+        assertTrue(body.get("temperature").isNumber());
+        assertEquals(0.7, body.get("temperature").asDouble(), 1e-9);
+
+        // Out-of-range configuration is clamped to [0.0, 2.0] before being sent.
+        server.clearRequests();
+        BriefingProperties clampedHigh = properties(server.url(""));
+        clampedHigh.getLlm().setTemperature(9.0);
+        summarizer(clampedHigh, API_KEY).summarize("2026-12-29", "morning", candidates());
+        assertEquals(2.0, parseUnchecked(server.requests().get(0).body()).get("temperature").asDouble(), 1e-9);
+
+        server.clearRequests();
+        BriefingProperties clampedLow = properties(server.url(""));
+        clampedLow.getLlm().setTemperature(-0.5);
+        summarizer(clampedLow, API_KEY).summarize("2026-12-29", "morning", candidates());
+        assertEquals(0.0, parseUnchecked(server.requests().get(0).body()).get("temperature").asDouble(), 1e-9);
+    }
+
+    @Test
+    void nonLoopbackHttpEndpointIsRejectedWithoutSendingRequest() {
+        for (String baseUrl : new String[] {
+                "http://example.com",
+                "http://example.com:8080/v1",
+                "http://192.168.1.50:8080",
+                "http://10.0.0.8",
+                "http://localhost.evil.example",
+                "http://127.0.0.1.evil.example",
+                "http://[::1].evil.example",
+                "ftp://localhost:8080"}) {
+            BriefingProperties props = properties(baseUrl);
+            OpenAiCompatibleClient client = new OpenAiCompatibleClient(props, MAPPER, keyEnvironment(API_KEY));
+            assertThrows(LlmException.class, client::resolveEndpoint, baseUrl);
+            LlmException error = assertThrows(LlmException.class,
+                    () -> client.complete("system", "user"), baseUrl);
+            assertEquals(LlmException.GENERATION_FAILED, error.getMessage());
+            assertFalse(error.getMessage().contains("example.com"));
+        }
+        assertTrue(server.requests().isEmpty(), "rejected endpoints must not issue any HTTP request");
+
+        // The same rejection applies through the summarizer, with zero HTTP calls to the mock.
+        server.clearRequests();
+        LlmSummarizer summarizer = summarizer(properties("http://example.com"), API_KEY);
+        LlmException error = assertThrows(LlmException.class,
+                () -> summarizer.summarize("2026-12-29", "morning", candidates()));
+        assertEquals(LlmException.GENERATION_FAILED, error.getMessage());
+        assertTrue(server.requests().isEmpty());
+    }
+
+    @Test
+    void httpsAndLoopbackHttpEndpointsAreAllowed() {
+        for (String allowedHttps : new String[] {
+                "https://api.deepseek.com",
+                "https://api.deepseek.com/v1/",
+                "https://example.com:8443/api"}) {
+            OpenAiCompatibleClient client = new OpenAiCompatibleClient(
+                    properties(allowedHttps), MAPPER, keyEnvironment(API_KEY));
+            String expected = allowedHttps.endsWith("/")
+                    ? allowedHttps + "chat/completions" : allowedHttps + "/chat/completions";
+            assertEquals(expected, client.resolveEndpoint().toString(), allowedHttps);
+        }
+
+        String mockRoot = server.url("");
+        int mockPort = URI.create(mockRoot).getPort();
+        for (String loopbackBase : new String[] {
+                mockRoot,
+                "http://localhost:" + mockPort,
+                "http://LOCALHOST:" + mockPort,
+                "http://[::1]:" + mockPort,
+                "http://[0:0:0:0:0:0:0:1]:" + mockPort,
+                "http://[::ffff:127.0.0.1]:" + mockPort,
+                "http://127.0.0.2:" + mockPort,
+                "HTTP://127.0.0.1:" + mockPort}) {
+            OpenAiCompatibleClient client = new OpenAiCompatibleClient(
+                    properties(loopbackBase), MAPPER, keyEnvironment(API_KEY));
+            URI endpoint = client.resolveEndpoint();
+            assertEquals(loopbackBase + "/chat/completions", endpoint.toString(), loopbackBase);
+        }
+
+        // The real 127.0.0.1 mock endpoint still works end-to-end.
+        server.routeReply("/chat/completions", MockHttpServer.Reply.json(chatResponse(
+                "{\"headline\":\"本地回环可用\",\"items\":[{\"index\":0,\"summary\":\"s\"}]}", 2)));
+        LlmSummary summary = summarizer(properties(mockRoot), API_KEY)
+                .summarize("2026-12-29", "morning", candidates());
+        assertEquals("本地回环可用", summary.headline());
+        assertEquals(1, server.requests("/chat/completions").size());
+    }
+
+    @Test
+    void briefingLlmApiKeyPropertyIsIgnoredOnlyEnvironmentVariablesAreAccepted() {
+        server.routeReply("/chat/completions", MockHttpServer.Reply.json(chatResponse(
+                "{\"headline\":\"不应调用\",\"items\":[{\"index\":0,\"summary\":\"s\"}]}", 1)));
+        MockEnvironment environment = new MockEnvironment();
+        environment.setProperty("briefing.llm.api-key", "sk-config-property-must-not-be-used");
+        BriefingProperties props = properties(server.url(""));
+        OpenAiCompatibleClient client = new OpenAiCompatibleClient(props, MAPPER, environment);
+        LlmSummarizer summarizer = new LlmSummarizer(props, client, MAPPER);
+
+        LlmException error = assertThrows(LlmException.class,
+                () -> summarizer.summarize("2026-12-29", "morning", candidates()));
+        assertEquals(LlmException.GENERATION_FAILED, error.getMessage());
+        assertTrue(server.requests().isEmpty(), "briefing.llm.api-key must not be used as a key source");
+
+        // With an environment key present, only that key is used (the config property is ignored).
+        MockEnvironment withEnvKey = new MockEnvironment();
+        withEnvKey.setProperty("briefing.llm.api-key", "sk-config-property-must-not-be-used");
+        withEnvKey.setProperty("BRIEFING_LLM_API_KEY", "sk-env-only-key");
+        LlmSummarizer withKey = new LlmSummarizer(props,
+                new OpenAiCompatibleClient(props, MAPPER, withEnvKey), MAPPER);
+        LlmSummary summary = withKey.summarize("2026-12-29", "morning", candidates());
+        assertEquals("不应调用", summary.headline());
+        assertEquals("Bearer sk-env-only-key", server.requests().get(0).header("authorization"));
+        assertFalse(server.requests().get(0).body().contains("sk-env-only-key"));
+        assertFalse(server.requests().get(0).body().contains("sk-config-property-must-not-be-used"));
     }
 
     @Test

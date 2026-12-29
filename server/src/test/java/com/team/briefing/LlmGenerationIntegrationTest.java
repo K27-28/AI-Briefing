@@ -345,6 +345,8 @@ class LlmGenerationIntegrationTest {
         assertEquals("Bearer sk-test-key-abc123", llmRequest.header("authorization"));
         JsonNode requestBody = MAPPER.readTree(llmRequest.body());
         assertEquals("test-model", requestBody.get("model").asText());
+        assertTrue(requestBody.get("temperature").isNumber(), "temperature must be sent in the request body");
+        assertEquals(0.2, requestBody.get("temperature").asDouble(), 1e-9);
         assertFalse(llmRequest.body().contains("sk-test-key-abc123"));
         assertFalse(llmRequest.body().contains(TODO_SECRET));
         assertFalse(llmRequest.body().contains("成都"));
