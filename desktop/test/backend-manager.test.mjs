@@ -14,6 +14,7 @@ const {
   TOKEN_RE,
   defaultCheckPort,
   defaultHealthCheck,
+  isOfflineMode,
   portBusyMessage,
   sanitizeLogLine,
   stderrIndicatesPortConflict,
@@ -707,11 +708,29 @@ test('backend-manager: stop 会使进行中的启动失效', async () => {
   assert.equal(h.manager.getToken(), null);
 });
 
-test('backend-manager: offline=false 时传递 BRIEFING_OFFLINE=false', async () => {
+test('backend-manager: offline=false 时传递 BRIEFING_OFFLINE=false，默认 true', async () => {
   const h = createHarness({ offline: false });
   await h.manager.start();
   assert.equal(h.spawnCalls[0].opts.env.BRIEFING_OFFLINE, 'false');
   await h.manager.stop();
+
+  const defaultHarness = createHarness();
+  await defaultHarness.manager.start();
+  assert.equal(defaultHarness.spawnCalls[0].opts.env.BRIEFING_OFFLINE, 'true');
+  await defaultHarness.manager.stop();
+});
+
+test('backend-manager: isOfflineMode 默认离线，仅显式 false 启用在线采集', () => {
+  assert.equal(isOfflineMode(undefined), true);
+  assert.equal(isOfflineMode(null), true);
+  assert.equal(isOfflineMode(''), true);
+  assert.equal(isOfflineMode('true'), true);
+  assert.equal(isOfflineMode('1'), true);
+  assert.equal(isOfflineMode('offline'), true);
+  assert.equal(isOfflineMode('false'), false);
+  assert.equal(isOfflineMode('FALSE'), false);
+  assert.equal(isOfflineMode(' False '), false);
+  assert.equal(isOfflineMode('false\n'), false);
 });
 
 test('backend-manager: sanitizeLogLine / 端口占用模式识别（纯函数）', () => {

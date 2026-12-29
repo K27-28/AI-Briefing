@@ -40,4 +40,32 @@ briefing:
   # Default data/fixtures falls back to ../data/fixtures when run from server/.
   # An explicit override (env or property) is used as-is (see OfflineFixtureStore).
   fixtures-dir: ${BRIEFING_FIXTURES_DIR:data/fixtures}
+  # true (default): offline demo, fixture seeding + fixture-based manual refresh.
+  # false: online collection (Open-Meteo weather/AQI + RSS/Atom sources below).
   offline: ${BRIEFING_OFFLINE:true}
+  collector:
+    # Per-source timeout in milliseconds (connect + request).
+    timeout-ms: ${BRIEFING_COLLECTOR_TIMEOUT_MS:8000}
+    max-items-per-source: 5
+    summary-max-length: 300
+    weather:
+      enabled: true
+      city: 成都
+      latitude: 30.5728
+      longitude: 104.0668
+      timezone: Asia/Shanghai
+      temperature-unit: celsius
+      forecast-url: ${BRIEFING_WEATHER_FORECAST_URL:https://api.open-meteo.com/v1/forecast}
+      air-quality-url: ${BRIEFING_WEATHER_AIR_QUALITY_URL:https://air-quality-api.open-meteo.com/v1/air-quality}
+      # Open-Meteo air-quality current field, e.g. us_aqi or european_aqi.
+      aqi-index: ${BRIEFING_WEATHER_AQI_INDEX:us_aqi}
+    rss:
+      # Public RSS/Atom feeds; each can be overridden via the listed env vars.
+      # Override the whole list with --briefing.collector.rss.sources[i].name/url=...
+      sources:
+        - name: Hacker News
+          url: ${BRIEFING_RSS_HN_URL:https://hnrss.org/frontpage}
+        - name: 少数派
+          url: ${BRIEFING_RSS_SSPAI_URL:https://sspai.com/feed}
+        - name: TechCrunch AI
+          url: ${BRIEFING_RSS_TECHCRUNCH_URL:https://techcrunch.com/category/artificial-intelligence/feed/}

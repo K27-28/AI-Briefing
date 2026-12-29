@@ -217,12 +217,21 @@ class StartupAndPersistenceTest {
     }
 
     @Test
-    void startupFailsWhenOfflineModeIsDisabled() {
-        Exception error = assertThrows(Exception.class,
-                () -> start(tempDir.resolve("online-mode"), TOKEN, "--briefing.offline=false"));
-        String messages = allMessages(error);
-        assertTrue(messages.contains("offline") || messages.contains("离线模式"), messages);
-        assertFalse(messages.contains(TOKEN), "startup error must not contain the token");
+    void onlineModeStartsWithoutSeedingFixture() {
+        Path dataDir = tempDir.resolve("online-mode");
+        try (ConfigurableApplicationContext context = start(dataDir, TOKEN, "--briefing.offline=false")) {
+            assertFalse(context.getBean(com.team.briefing.config.BriefingProperties.class).isOffline(),
+                    "online mode must be active");
+            // Fresh online database: no fixture seeding, even though a fixture file exists.
+            assertEquals(0L, context.getBean(BriefingRepository.class).count());
+            assertEquals(0L, context.getBean(BriefingVersionRepository.class).count());
+            assertEquals(0L, context.getBean(JobRepository.class).count());
+
+            JsonNode envelope = latestEnvelope(context);
+            ContractFixtures.assertValid("briefingLatestResponse", envelope);
+            assertEquals(List.of(), ContractFixtures.latestSemanticErrors(envelope.get("data")));
+            assertEquals(ContractFixtures.fixture("briefing-latest.empty.json"), envelope);
+        }
     }
 
     @Test

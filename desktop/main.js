@@ -24,7 +24,7 @@ const {
 } = require('electron');
 
 const { ApiClient } = require('./lib/api-client');
-const { BackendManager, DEFAULT_STARTUP_TIMEOUT_MS } = require('./lib/backend-manager');
+const { BackendManager, DEFAULT_STARTUP_TIMEOUT_MS, isOfflineMode } = require('./lib/backend-manager');
 const { CHANNELS, registerIpcHandlers } = require('./lib/ipc-handlers');
 
 const APP_NAME = 'briefing-card';
@@ -308,7 +308,8 @@ function buildBackendOptions() {
       typeof jarOverride === 'string' && jarOverride.trim()
         ? path.resolve(jarOverride.trim())
         : DEFAULT_SERVER_JAR,
-    offline: true,
+    // 默认离线（true，使用离线 fixture）；仅显式 BRIEFING_OFFLINE=false 时启用在线采集。
+    offline: isOfflineMode(process.env.BRIEFING_OFFLINE),
     javaPath: process.env.BRIEFING_JAVA || 'java',
     cwd: path.join(__dirname, '..'),
     startupTimeoutMs: parsePositiveNumber(

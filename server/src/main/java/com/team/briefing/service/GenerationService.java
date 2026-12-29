@@ -130,7 +130,8 @@ public class GenerationService {
             // sensitive details. Log only the job id and exception class name; the API/job
             // error stays a generic message.
             log.error("Generation job {} failed ({})", jobId, e.getClass().getName());
-            String failureMessage = (e instanceof FixtureUnavailableException)
+            String failureMessage = (e instanceof FixtureUnavailableException
+                    || e instanceof CollectionUnavailableException)
                     ? e.getMessage() : GENERIC_FAILURE;
             try {
                 jobRepository.markFailed(jobId, time.format(time.now()), failureMessage);

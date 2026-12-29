@@ -42,15 +42,18 @@ node node_modules/electron/install.js
 | `BRIEFING_SERVER_JAR` | `..\server\target\briefing-server-0.1.0.jar` | Java 后端 jar |
 | `BRIEFING_FIXTURES_DIR` | `..\data\fixtures` | 传给后端的离线演示 fixture 目录 |
 | `BRIEFING_PORT` | `18080` | 本地后端端口；托管模式下启动前会预检占用，被占用时提示改用其它端口 |
+| `BRIEFING_OFFLINE` | `true` | 传给 Java 后端的离线开关：默认 `true` 使用离线 fixture；设为 `false` 时以在线模式启动（启用在线采集，8.3+） |
 | `BRIEFING_STARTUP_TIMEOUT_MS` | `30000` | 等待后端就绪的超时（就绪 = `/api/health` + 用本次令牌访问受保护接口成功） |
 | `BRIEFING_EXTERNAL_SERVER=1` | 未设置 | 不启动 Java；令牌取 `BRIEFING_LOCAL_TOKEN`（64 位 hex）、端口取 `BRIEFING_PORT` |
 | `BRIEFING_JAVA` | `java` | Java 可执行文件 |
 | `BRIEFING_KEEP_OPEN=1` | 未设置 | 开发用：关闭“失焦隐藏” |
 | `BRIEFING_START_HIDDEN=1` / `BRIEFING_NO_TRAY=1` / `BRIEFING_DEVTOOLS=1` | 未设置 | 启动时不显示 / 不创建托盘 / 允许 DevTools |
 
-启动 Java 时固定传入：`BRIEFING_LOCAL_TOKEN`（主进程每次启动新生成的 32 字节随机令牌）、
-`BRIEFING_DATA_DIR`、`BRIEFING_FIXTURES_DIR`、`BRIEFING_PORT`、`BRIEFING_OFFLINE=true`。
-令牌只存在于主进程/子进程环境变量与请求头中，不进入日志、IPC 返回值或页面。
+启动 Java 时传入：`BRIEFING_LOCAL_TOKEN`（主进程每次启动新生成的 32 字节随机令牌）、
+`BRIEFING_DATA_DIR`、`BRIEFING_FIXTURES_DIR`、`BRIEFING_PORT`、`BRIEFING_OFFLINE`。
+其中 `BRIEFING_OFFLINE` 未设置或不是 `false` 时固定向子进程传 `true`（默认离线 fixture）；
+只有桌面端自身环境变量 `BRIEFING_OFFLINE=false`（忽略大小写与首尾空白）时才向子进程传 `false` 启用在线采集。
+令牌只存在于主进程/子进程环境变量与请求头中，不进入日志、IPC 返回值或页面；在线/离线模式不改变请求的 token/无 Origin 安全边界。
 
 ## 测试
 
@@ -61,8 +64,8 @@ npm.cmd run test:smoke:mock # Electron 端到端冒烟（内置模拟后端，�
 npm.cmd run test:smoke      # Electron + 真实 Java 后端；jar 不存在时打印 SMOKE_SKIPPED 并退出 0
 ```
 
-- `npm test`（当前 62 项）覆盖：外链白名单（`url-policy`）、API 客户端请求头/无 `Origin`/包络与错误（本地 http 测试 server）、
-  后端管理器令牌/启动/超时/退出/重试（注入假进程与默认注入的 `checkPort`）、端口占用预检与 stdout/stderr 端口错误映射、
+- `npm test`（当前 63 项）覆盖：外链白名单（`url-policy`）、API 客户端请求头/无 `Origin`/包络与错误（本地 http 测试 server）、
+  后端管理器令牌/启动/超时/退出/重试（注入假进程与默认注入的 `checkPort`）、离线/在线开关解析（默认离线、仅 `BRIEFING_OFFLINE=false` 在线）与子进程环境传递、端口占用预检与 stdout/stderr 端口错误映射、
   健康检查归属确认（仅公开 `/api/health` 成功但受保护探测失败不算就绪、子进程退出不算就绪）、
   日志行缓冲脱敏（含 `(x86)`/空格/逗号/分号路径、编码 URI、POSIX 路径、已知路径优先替换、JVM 警告丢弃）、
   exit 后 close 前尾部输出仍写入并在 close/stop/启动失败时 flush 清理、`app:openLogs` IPC 与来源校验、

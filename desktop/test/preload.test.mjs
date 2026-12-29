@@ -203,7 +203,11 @@ test('main.js: 安全与启动配置符合要求（静态检查）', () => {
   expectPattern(/BRIEFING_FIXTURES_DIR/, 'fixtures 目录');
   expectPattern(/BRIEFING_SERVER_JAR/, 'jar 覆盖');
   expectPattern(/'briefing-server-0\.1\.0\.jar'/, '默认 jar 文件名');
-  expectPattern(/offline:\s*true/, '离线模式');
+  expectPattern(/isOfflineMode/, '离线模式解析（默认 true，仅 BRIEFING_OFFLINE=false 启用在线）');
+  expectPattern(
+    /offline:\s*isOfflineMode\(process\.env\.BRIEFING_OFFLINE\)/,
+    '读取 BRIEFING_OFFLINE 环境变量',
+  );
   expectPattern(/contextIsolation:\s*true/, 'contextIsolation');
   expectPattern(/nodeIntegration:\s*false/, 'nodeIntegration');
   expectPattern(/sandbox:\s*true/, 'sandbox');
@@ -235,6 +239,11 @@ test('main.js: 安全与启动配置符合要求（静态检查）', () => {
   ]) {
     assert.ok(backendSource.includes(`${name}:`), `backend-manager 应传递环境变量 ${name}`);
   }
+  // backend-manager 对 offline=false 必须向子进程传 'false'，默认传 'true'
+  assert.ok(
+    backendSource.includes("BRIEFING_OFFLINE: this.offline ? 'true' : 'false'"),
+    'backend-manager 应按 offline 选项传 BRIEFING_OFFLINE=true/false',
+  );
 });
 
 test('渲染进程: 不使用 innerHTML 等危险注入方式，HTML 无内联脚本/事件', () => {

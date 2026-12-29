@@ -1,5 +1,6 @@
 package com.team.briefing.service;
 
+import com.team.briefing.config.BriefingProperties;
 import com.team.briefing.domain.BriefingSnapshot;
 import com.team.briefing.domain.GenerationJob;
 import com.team.briefing.store.BriefingRepository;
@@ -20,9 +21,11 @@ import org.springframework.transaction.support.TransactionTemplate;
  * <ol>
  *   <li>Jobs left {@code queued}/{@code running} by a previous process are marked failed so
  *       the generation lock cannot stay stuck forever; old snapshots are untouched.</li>
- *   <li>On a fresh database (no briefings, versions or jobs) the shared offline fixture is
- *       imported as a ready {@code morning} briefing plus a succeeded {@code schedule} job,
- *       so {@code GET /api/briefing/latest} immediately matches the ready fixture.</li>
+ *   <li>In offline mode ({@code briefing.offline=true}, default), a fresh database (no
+ *       briefings, versions or jobs) imports the shared offline fixture as a ready
+ *       {@code morning} briefing plus a succeeded {@code schedule} job, so
+ *       {@code GET /api/briefing/latest} immediately matches the ready fixture. Online
+ *       mode ({@code briefing.offline=false}) never seeds demo data.</li>
  * </ol>
  */
 @Component
@@ -35,6 +38,7 @@ public class StartupInitializer implements InitializingBean {
     private final BriefingVersionRepository versionRepository;
     private final JobRepository jobRepository;
     private final OfflineFixtureStore fixtureStore;
+    private final BriefingProperties properties;
     private final TimeService time;
     private final ObjectMapper objectMapper;
     private final TransactionTemplate transactionTemplate;
@@ -43,6 +47,7 @@ public class StartupInitializer implements InitializingBean {
             BriefingVersionRepository versionRepository,
             JobRepository jobRepository,
             OfflineFixtureStore fixtureStore,
+            BriefingProperties properties,
             TimeService time,
             ObjectMapper objectMapper,
             TransactionTemplate transactionTemplate) {
@@ -50,6 +55,7 @@ public class StartupInitializer implements InitializingBean {
         this.versionRepository = versionRepository;
         this.jobRepository = jobRepository;
         this.fixtureStore = fixtureStore;
+        this.properties = properties;
         this.time = time;
         this.objectMapper = objectMapper;
         this.transactionTemplate = transactionTemplate;
@@ -69,6 +75,10 @@ public class StartupInitializer implements InitializingBean {
     }
 
     private void seedFixtureIfEmpty() {
+        // Online mode starts with an empty briefing history; demo data is offline-only.
+        if (!properties.isOffline()) {
+            return;
+        }
         if (briefingRepository.count() > 0 || versionRepository.count() > 0 || jobRepository.count() > 0) {
             return;
         }

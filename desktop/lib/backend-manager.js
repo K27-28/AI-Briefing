@@ -61,6 +61,15 @@ function delay(ms) {
   });
 }
 
+/**
+ * 解析离线模式：默认离线（true）；仅当 BRIEFING_OFFLINE 显式为 false（忽略大小写/首尾空白）时启用在线采集。
+ * @param {string|undefined|null} value
+ * @returns {boolean}
+ */
+function isOfflineMode(value) {
+  return !(typeof value === 'string' && value.trim().toLowerCase() === 'false');
+}
+
 function portBusyMessage(port) {
   return `端口 ${port} 已被占用，请关闭占用该端口的程序，或通过 BRIEFING_PORT 换一个端口`;
 }
@@ -899,6 +908,7 @@ module.exports = {
   TOKEN_RE,
   DEFAULT_STARTUP_TIMEOUT_MS,
   DEFAULT_POLL_INTERVAL_MS,
+  isOfflineMode,
   defaultCheckPort,
   defaultHealthCheck,
   portBusyMessage,

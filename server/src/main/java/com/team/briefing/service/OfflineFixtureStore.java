@@ -24,7 +24,7 @@ import org.springframework.stereotype.Component;
  * it into fresh snapshots for the manual refresh demo.
  */
 @Component
-public class OfflineFixtureStore implements ManualBriefingGenerator {
+public class OfflineFixtureStore {
 
     public static final String FIXTURE_FILE = "briefing-latest.json";
 
@@ -109,7 +109,6 @@ public class OfflineFixtureStore implements ManualBriefingGenerator {
      * generated_at follow the current Asia/Shanghai time, and all content timestamps are
      * shifted by the same delta so the content time window stays valid.
      */
-    @Override
     public BriefingSnapshot generate(Instant now) {
         return buildManualSnapshot(now);
     }

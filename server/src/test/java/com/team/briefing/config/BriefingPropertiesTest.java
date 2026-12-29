@@ -14,6 +14,28 @@ class BriefingPropertiesTest {
     }
 
     @Test
+    void collectorDefaultsMatchDesign() {
+        BriefingProperties properties = new BriefingProperties();
+        BriefingProperties.Collector collector = properties.getCollector();
+        org.junit.jupiter.api.Assertions.assertEquals(8000, collector.getTimeoutMs());
+        org.junit.jupiter.api.Assertions.assertEquals(5, collector.getMaxItemsPerSource());
+        org.junit.jupiter.api.Assertions.assertEquals(300, collector.getSummaryMaxLength());
+
+        BriefingProperties.Weather weather = collector.getWeather();
+        assertTrue(weather.isEnabled());
+        org.junit.jupiter.api.Assertions.assertEquals("成都", weather.getCity());
+        org.junit.jupiter.api.Assertions.assertEquals(30.5728, weather.getLatitude());
+        org.junit.jupiter.api.Assertions.assertEquals(104.0668, weather.getLongitude());
+        org.junit.jupiter.api.Assertions.assertEquals("Asia/Shanghai", weather.getTimezone());
+        org.junit.jupiter.api.Assertions.assertEquals("celsius", weather.getTemperatureUnit());
+        org.junit.jupiter.api.Assertions.assertEquals("us_aqi", weather.getAqiIndex());
+        org.junit.jupiter.api.Assertions.assertEquals("https://api.open-meteo.com/v1/forecast",
+                weather.getForecastUrl());
+        org.junit.jupiter.api.Assertions.assertEquals("https://air-quality-api.open-meteo.com/v1/air-quality",
+                weather.getAirQualityUrl());
+    }
+
+    @Test
     void blankDataDirResolvesToAppDataBriefingCard() {
         BriefingProperties properties = new BriefingProperties();
         Path expected;
