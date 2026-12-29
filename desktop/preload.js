@@ -47,9 +47,10 @@ const briefingApi = {
   openExternal: (url) => invoke('shell:openExternal', url),
   notifyReady: (payload) => invoke('app:notifyReady', payload),
 
-  // 后端状态、重试与窗口
+  // 后端状态、重试、日志与窗口
   getBackendStatus: () => invoke('app:getBackendStatus'),
   retryBackend: () => invoke('app:retryBackend'),
+  openLogs: () => invoke('app:openLogs'),
   hideWindow: () => invoke('app:hide'),
 
   // 主进程推送：后端状态变化（starting / ready / failed / stopped）

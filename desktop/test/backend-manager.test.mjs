@@ -2,27 +2,38 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import os from 'node:os';
+import http from 'node:http';
+import net from 'node:net';
 import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
-const { BackendManager, TOKEN_RE } = require('../lib/backend-manager.js');
+const {
+  BackendManager,
+  TOKEN_RE,
+  defaultCheckPort,
+  defaultHealthCheck,
+  portBusyMessage,
+  sanitizeLogLine,
+  stderrIndicatesPortConflict,
+} = require('../lib/backend-manager.js');
 
 const JAR = path.join('C:', 'repo', 'server', 'target', 'briefing-server-0.1.0.jar');
 const DATA_DIR = path.join(os.tmpdir(), 'briefing-manager-test');
 const FIXTURES_DIR = path.join('C:', 'repo', 'data', 'fixtures');
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 class FakeChild extends EventEmitter {
-  constructor() {
+  constructor(options = {}) {
     super();
     this.pid = 4321;
     this.exitCode = null;
     this.signalCode = null;
     this.killed = false;
     this.killCalls = [];
-    // 故意不提供 stdout/stderr：BackendManager 应跳过日志重定向
-    this.stdout = null;
-    this.stderr = null;
+    this.stdout = options.stdout || null;
+    this.stderr = options.stderr || null;
   }
 
   kill(signal) {
@@ -40,16 +51,86 @@ class FakeChild extends EventEmitter {
   }
 }
 
+function createCaptureStream() {
+  return {
+    chunks: [],
+    ended: false,
+    destroyed: false,
+    path: null,
+    options: null,
+    errorHandler: null,
+    on(event, handler) {
+      if (event === 'error') this.errorHandler = handler;
+      return this;
+    },
+    write(chunk) {
+      this.chunks.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
+      return true;
+    },
+    end() {
+      this.ended = true;
+    },
+    destroy() {
+      this.destroyed = true;
+    },
+    text() {
+      return this.chunks.join('');
+    },
+  };
+}
+
+function startHttpServer(handler) {
+  return new Promise((resolve) => {
+    const requests = [];
+    const server = http.createServer((req, res) => {
+      const chunks = [];
+      req.on('data', (chunk) => chunks.push(chunk));
+      req.on('end', () => {
+        const entry = { method: req.method, url: req.url, headers: req.headers };
+        requests.push(entry);
+        handler(req, res, entry);
+      });
+    });
+    server.listen(0, '127.0.0.1', () => {
+      resolve({
+        port: server.address().port,
+        requests,
+        close: () =>
+          new Promise((done) => {
+            if (typeof server.closeAllConnections === 'function') server.closeAllConnections();
+            server.close(() => done());
+          }),
+      });
+    });
+  });
+}
+
+function sendEnvelope(res, status, data) {
+  const payload = JSON.stringify({ schema_version: 1, data, error: null });
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+  res.end(payload);
+}
+
+function sendError(res, status, code, message) {
+  const payload = JSON.stringify({ schema_version: 1, data: null, error: { code, message } });
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+  res.end(payload);
+}
+
 function createHarness(overrides = {}) {
   const spawnCalls = [];
   const children = [];
   const existingPaths = new Set([JAR]);
+  const checkPortCalls = [];
+  const healthCalls = [];
   let tokenByte = 0xab;
+
   const harness = {
     spawnCalls,
     children,
     existingPaths,
-    healthCalls: [],
+    checkPortCalls,
+    healthCalls,
     setTokenByte(value) {
       tokenByte = value;
     },
@@ -64,6 +145,7 @@ function createHarness(overrides = {}) {
       mkdirSync: () => {},
     },
   };
+
   harness.manager = new BackendManager({
     port: 19001,
     dataDir: DATA_DIR,
@@ -78,8 +160,13 @@ function createHarness(overrides = {}) {
     },
     spawn: harness.spawn,
     fs: harness.fs,
-    healthCheck: async (port, timeoutMs) => {
-      harness.healthCalls.push({ port, timeoutMs });
+    // 单测默认不依赖真实端口与真实网络；需要默认实现时显式传 undefined 覆盖。
+    checkPort: async (port) => {
+      checkPortCalls.push(port);
+      return { available: true };
+    },
+    healthCheck: async (port, timeoutMs, token) => {
+      healthCalls.push({ port, timeoutMs, token });
       return true;
     },
     startupTimeoutMs: 500,
@@ -106,6 +193,7 @@ test('backend-manager: 托管模式生成 64 位 hex 令牌并按契约启动 Ja
   assert.equal(h.manager.getToken().length, 64);
   assert.equal(h.manager.getToken(), h.manager.getToken().toLowerCase());
 
+  assert.deepEqual(h.checkPortCalls, [19001]);
   assert.equal(h.spawnCalls.length, 1);
   const call = h.spawnCalls[0];
   assert.equal(call.cmd, 'java');
@@ -125,6 +213,7 @@ test('backend-manager: 托管模式生成 64 位 hex 令牌并按契约启动 Ja
 
   assert.ok(h.healthCalls.length >= 1);
   assert.equal(h.healthCalls[0].port, 19001);
+  assert.equal(h.healthCalls[0].token, expectedToken);
 
   // 状态事件顺序与 seq 单调递增
   const states = statuses.map((s) => s.state);
@@ -162,6 +251,7 @@ test('backend-manager: 真实 crypto 生成的令牌是随机的 64 位小写 he
     serverJar: JAR,
     spawn,
     fs,
+    checkPort: async () => ({ available: true }),
     healthCheck: async () => true,
     startupTimeoutMs: 200,
     pollIntervalMs: 5,
@@ -179,14 +269,31 @@ test('backend-manager: 真实 crypto 生成的令牌是随机的 64 位小写 he
   await second.stop();
 });
 
-test('backend-manager: 外部模式不启动子进程，令牌必须来自环境且格式合法', async () => {
+test('backend-manager: 外部模式不启动子进程、不做端口预检，令牌必须来自环境且格式合法', async () => {
   const token = 'c'.repeat(64);
   const h = createHarness({ external: true, externalToken: token, port: 18080 });
   const result = await h.manager.start();
   assert.equal(result.state, 'ready');
   assert.equal(h.spawnCalls.length, 0);
+  assert.equal(h.checkPortCalls.length, 0);
   assert.equal(h.manager.getToken(), token);
   assert.equal(h.manager.getPort(), 18080);
+  assert.equal(h.healthCalls.length, 1);
+  assert.equal(h.healthCalls[0].token, token);
+
+  // 即使真实端口被占用，外部模式也不做端口预检
+  let precheckCalls = 0;
+  const noPrecheck = createHarness({
+    external: true,
+    externalToken: token,
+    checkPort: async () => {
+      precheckCalls += 1;
+      return { available: false };
+    },
+  });
+  const noPrecheckResult = await noPrecheck.manager.start();
+  assert.equal(noPrecheckResult.state, 'ready');
+  assert.equal(precheckCalls, 0);
 
   for (const badToken of [null, undefined, '', 'XYZ', 'c'.repeat(63), 'C'.repeat(64), 'g'.repeat(64)]) {
     const bad = createHarness({ external: true, externalToken: badToken });
@@ -194,21 +301,58 @@ test('backend-manager: 外部模式不启动子进程，令牌必须来自环境
     assert.equal(status.state, 'failed', `token=${String(badToken)} 应失败`);
     assert.match(status.message, /BRIEFING_LOCAL_TOKEN/);
     assert.equal(bad.spawnCalls.length, 0);
+    assert.equal(bad.checkPortCalls.length, 0);
     assert.equal(bad.healthCalls.length, 0);
   }
 });
 
-test('backend-manager: jar 不存在时快速失败并给出明确原因', async () => {
+test('backend-manager: jar 不存在时快速失败并给出明确原因（不检查端口）', async () => {
   const h = createHarness();
   h.existingPaths.delete(JAR);
   const result = await h.manager.start();
   assert.equal(result.state, 'failed');
   assert.match(result.message, /未找到后端程序/);
   assert.ok(result.message.includes(JAR));
+  assert.equal(h.checkPortCalls.length, 0);
   assert.equal(h.spawnCalls.length, 0);
   assert.equal(h.healthCalls.length, 0);
   // 失败前仍不泄露令牌
   assert.equal(result.message.includes(h.manager.getToken() || 'ab'.repeat(32)), false);
+});
+
+test('backend-manager: 托管模式端口被占用时不 spawn 并给出可操作提示', async () => {
+  const expectedMessage =
+    '端口 18080 已被占用，请关闭占用该端口的程序，或通过 BRIEFING_PORT 换一个端口';
+
+  for (const checkResult of [{ available: false, code: 'EADDRINUSE' }, { available: false }, null]) {
+    const calls = [];
+    const h = createHarness({
+      port: 18080,
+      checkPort: async (port) => {
+        calls.push(port);
+        return checkResult;
+      },
+    });
+    const result = await h.manager.start();
+    assert.equal(result.state, 'failed');
+    assert.equal(result.message, expectedMessage);
+    assert.deepEqual(calls, [18080]);
+    assert.equal(h.spawnCalls.length, 0);
+    assert.equal(h.healthCalls.length, 0);
+    assert.equal(h.manager.status.state, 'failed');
+    assert.equal(JSON.stringify(result).includes(h.manager.getToken() || 'ab'.repeat(32)), false);
+  }
+
+  // 预检自身抛错同样按端口不可用处理，不 spawn
+  const throwing = createHarness({
+    checkPort: async () => {
+      throw new Error('net error');
+    },
+  });
+  const thrown = await throwing.manager.start();
+  assert.equal(thrown.state, 'failed');
+  assert.equal(thrown.message, portBusyMessage(19001));
+  assert.equal(throwing.spawnCalls.length, 0);
 });
 
 test('backend-manager: 健康检查超时进入 failed 并结束子进程', async () => {
@@ -223,7 +367,7 @@ test('backend-manager: 健康检查超时进入 failed 并结束子进程', asyn
   assert.match(result.message, /本地服务启动超时/);
   assert.ok(Date.now() - started < 1000);
   assert.equal(h.children.length, 1);
-  await new Promise((resolve) => setTimeout(resolve, 10));
+  await sleep(10);
   assert.equal(h.children[0].killed, true);
 });
 
@@ -242,6 +386,74 @@ test('backend-manager: 子进程在启动阶段退出 → failed（退出码）'
   assert.equal(result.state, 'failed');
   assert.match(result.message, /后端进程启动失败（退出码 1）/);
   assert.equal(h.manager.pid, null);
+});
+
+test('backend-manager: stderr 中的端口占用错误映射为可读提示（不显示原始退出码）', async () => {
+  const h = createHarness({
+    startupTimeoutMs: 500,
+    pollIntervalMs: 5,
+    healthCheck: async () => false,
+    spawn: (cmd, args, opts) => {
+      h.spawnCalls.push({ cmd, args, opts });
+      const child = new FakeChild({ stdout: new PassThrough(), stderr: new PassThrough() });
+      h.children.push(child);
+      queueMicrotask(() => {
+        child.stderr.write('Web server failed to start. Port 19001 was already in use.\n');
+        setTimeout(() => child.exitNow(1, null), 15);
+      });
+      return child;
+    },
+  });
+  const result = await h.manager.start();
+  assert.equal(result.state, 'failed');
+  assert.equal(result.message, portBusyMessage(19001));
+  assert.match(result.message, /端口 19001 已被占用/);
+  assert.match(result.message, /BRIEFING_PORT/);
+  assert.equal(result.message.includes('退出码'), false);
+  assert.equal(h.children.length, 1);
+});
+
+test('backend-manager: stdout 中的 Spring 启动失败端口占用信息同样映射为可读提示', async () => {
+  const h = createHarness({
+    startupTimeoutMs: 500,
+    pollIntervalMs: 5,
+    healthCheck: async () => false,
+    spawn: (cmd, args, opts) => {
+      h.spawnCalls.push({ cmd, args, opts });
+      const child = new FakeChild({ stdout: new PassThrough(), stderr: new PassThrough() });
+      h.children.push(child);
+      queueMicrotask(() => {
+        child.stdout.write('Web server failed to start. Port 19001 was already in use.\n');
+        setTimeout(() => child.exitNow(1, null), 15);
+      });
+      return child;
+    },
+  });
+  const result = await h.manager.start();
+  assert.equal(result.state, 'failed');
+  assert.equal(result.message, portBusyMessage(19001));
+  assert.equal(result.message.includes('退出码'), false);
+});
+
+test('backend-manager: stderr 端口占用信息晚于 exit 事件到达时仍升级提示', async () => {
+  const h = createHarness({
+    healthCheck: async () => false,
+    spawn: (cmd, args, opts) => {
+      h.spawnCalls.push({ cmd, args, opts });
+      const child = new FakeChild({ stdout: new PassThrough(), stderr: new PassThrough() });
+      h.children.push(child);
+      setTimeout(() => child.exitNow(1, null), 5);
+      return child;
+    },
+  });
+  const result = await h.manager.start();
+  assert.equal(result.state, 'failed');
+  assert.match(result.message, /后端进程启动失败（退出码 1）/);
+  // 模拟 Tomcat 错误输出在 exit 之后才被管道读出
+  h.children[0].stderr.write('Address already in use: bind failed on port 19001\n');
+  await sleep(20);
+  assert.equal(h.manager.status.state, 'failed');
+  assert.equal(h.manager.status.message, portBusyMessage(19001));
 });
 
 test('backend-manager: spawn 同步抛错或触发 error 事件时给出可读失败信息', async () => {
@@ -287,6 +499,137 @@ test('backend-manager: 就绪后子进程退出 → failed（退出码/信号）
   h2.children[0].exitNow(null, 'SIGTERM');
   assert.equal(h2.manager.status.state, 'failed');
   assert.match(h2.manager.status.message, /后端进程已退出（信号 SIGTERM）/);
+});
+
+test('backend-manager: 健康检查返回成功但子进程已退出时不得判定 ready', async () => {
+  // 变体 A：健康探测期间子进程触发 exit 事件
+  const a = createHarness({
+    healthCheck: async () => {
+      if (a.children[0]) a.children[0].exitNow(1, null);
+      return true;
+    },
+  });
+  const statesA = [];
+  a.manager.on('status', (status) => statesA.push(status.state));
+  const resultA = await a.manager.start();
+  assert.equal(resultA.state, 'failed');
+  assert.match(resultA.message, /后端进程启动失败（退出码 1）/);
+  assert.deepEqual(statesA, ['starting', 'failed']);
+
+  // 变体 B：子进程仅标记 exitCode（exit 事件尚未派发）
+  const b = createHarness({
+    healthCheck: async () => {
+      if (b.children[0]) b.children[0].exitCode = 2;
+      return true;
+    },
+  });
+  const statesB = [];
+  b.manager.on('status', (status) => statesB.push(status.state));
+  const resultB = await b.manager.start();
+  assert.equal(resultB.state, 'failed');
+  assert.match(resultB.message, /后端进程启动失败（退出码 2）/);
+  assert.equal(statesB.includes('ready'), false);
+  assert.equal(statesB[0], 'starting');
+  assert.equal(statesB.at(-1), 'failed');
+});
+
+test('backend-manager: defaultHealthCheck 需要本次令牌通过受保护接口，仅公开 health 成功不算就绪', async () => {
+  const token = 'e'.repeat(64);
+  const managerToken = 'ab'.repeat(32);
+  const acceptedTokens = new Set([token, managerToken]);
+  let mode = 'foreign';
+  const server = await startHttpServer((req, res) => {
+    if (req.method === 'GET' && req.url === '/api/health') {
+      sendEnvelope(res, 200, { status: 'ready', api_version: 1 });
+      return;
+    }
+    if (req.method === 'GET' && req.url === '/api/todos') {
+      const supplied = req.headers['x-briefing-token'];
+      if (mode === 'valid' && acceptedTokens.has(supplied)) {
+        sendEnvelope(res, 200, []);
+        return;
+      }
+      if (mode === 'weird-shape' && acceptedTokens.has(supplied)) {
+        sendEnvelope(res, 200, { not: 'array' });
+        return;
+      }
+      sendError(res, 401, 'UNAUTHORIZED', '令牌缺失或无效');
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  try {
+    // 仅 health 正常、受保护接口拒绝（模拟占用端口的其它服务）
+    assert.equal(await defaultHealthCheck(server.port, 800, token), false);
+    // 无令牌直接失败，不发起请求
+    const requestCountBefore = server.requests.length;
+    assert.equal(await defaultHealthCheck(server.port, 800, ''), false);
+    assert.equal(await defaultHealthCheck(server.port, 800, null), false);
+    assert.equal(server.requests.length, requestCountBefore);
+
+    // 受保护接口返回结构不合法也不算就绪
+    mode = 'weird-shape';
+    assert.equal(await defaultHealthCheck(server.port, 800, token), false);
+
+    // 令牌匹配且数据合法才算就绪
+    mode = 'valid';
+    assert.equal(await defaultHealthCheck(server.port, 800, token), true);
+    const healthReqs = server.requests.filter((r) => r.url === '/api/health');
+    const todoReqs = server.requests.filter((r) => r.url === '/api/todos');
+    assert.ok(healthReqs.length >= 1);
+    assert.ok(todoReqs.length >= 1);
+    assert.equal(healthReqs.every((r) => r.headers['x-briefing-token'] === undefined), true);
+    assert.equal(todoReqs.every((r) => r.headers['x-briefing-token'] === token), true);
+    assert.equal(server.requests.some((r) => r.headers.origin !== undefined), false);
+
+    // 管理器集成：占用端口的“别的服务”不被判 ready；认可本次令牌后才 ready
+    mode = 'foreign';
+    const h = createHarness({
+      port: server.port,
+      healthCheck: undefined,
+      startupTimeoutMs: 140,
+      pollIntervalMs: 15,
+      healthTimeoutMs: 200,
+    });
+    const states = [];
+    h.manager.on('status', (status) => states.push(status.state));
+    const first = await h.manager.start();
+    assert.equal(first.state, 'failed');
+    assert.match(first.message, /本地服务启动超时/);
+    assert.equal(states.includes('ready'), false);
+    assert.equal(h.spawnCalls.length, 1);
+    assert.equal(h.children[0].killed, true);
+
+    const probeToken = 'ab'.repeat(32);
+    const protectedReqs = server.requests.filter((r) => r.url === '/api/todos');
+    assert.ok(protectedReqs.some((r) => r.headers['x-briefing-token'] === probeToken));
+    assert.equal(JSON.stringify(first).includes(probeToken), false);
+
+    mode = 'valid';
+    const second = await h.manager.retry();
+    assert.equal(second.state, 'ready');
+    assert.equal(h.spawnCalls.length, 2);
+    await h.manager.stop();
+  } finally {
+    await server.close();
+  }
+});
+
+test('backend-manager: defaultCheckPort 检查 127.0.0.1 端口占用并在释放后通过', async () => {
+  const blocker = net.createServer();
+  await new Promise((resolve) => blocker.listen(0, '127.0.0.1', resolve));
+  const port = blocker.address().port;
+  try {
+    const busy = await defaultCheckPort(port);
+    assert.equal(busy.available, false);
+    assert.equal(busy.code, 'EADDRINUSE');
+  } finally {
+    await new Promise((resolve) => blocker.close(resolve));
+  }
+  const free = await defaultCheckPort(port);
+  assert.equal(free.available, true);
 });
 
 test('backend-manager: retry 重新生成令牌、重启子进程并恢复 ready', async () => {
@@ -336,8 +679,7 @@ test('backend-manager: 并发 start 复用同一启动过程', async () => {
   const p1 = h.manager.start();
   const p2 = h.manager.start();
   assert.equal(p1, p2);
-  // 等待健康检查被调用
-  await new Promise((resolve) => setTimeout(resolve, 5));
+  await sleep(5);
   assert.equal(h.spawnCalls.length, 1);
   assert.equal(h.manager.status.state, 'starting');
   healthResolve(true);
@@ -355,7 +697,7 @@ test('backend-manager: stop 会使进行中的启动失效', async () => {
     healthCheck: async () => false,
   });
   const startPromise = h.manager.start();
-  await new Promise((resolve) => setTimeout(resolve, 15));
+  await sleep(15);
   assert.equal(h.manager.status.state, 'starting');
   await h.manager.stop();
   const result = await startPromise;
@@ -370,4 +712,118 @@ test('backend-manager: offline=false 时传递 BRIEFING_OFFLINE=false', async ()
   await h.manager.start();
   assert.equal(h.spawnCalls[0].opts.env.BRIEFING_OFFLINE, 'false');
   await h.manager.stop();
+});
+
+test('backend-manager: sanitizeLogLine / 端口占用模式识别（纯函数）', () => {
+  assert.equal(sanitizeLogLine('2026-12-29 INFO Started BriefingServerApplication'), '2026-12-29 INFO Started BriefingServerApplication');
+  assert.equal(sanitizeLogLine('at com.aibriefing.server.Foo(Foo.java:12)'), 'at com.aibriefing.server.Foo(Foo.java:12)');
+  assert.equal(sanitizeLogLine('visit https://example.com/news/a?b=1'), 'visit https://example.com/news/a?b=1');
+  assert.equal(sanitizeLogLine('load C:\\secret\\app.jar'), 'load <path>');
+  assert.equal(sanitizeLogLine('D:/projects/secret/data.db'), '<path>');
+  assert.equal(sanitizeLogLine('java "C:\\Program Files\\Java\\bin\\java.exe" -jar'), 'java "<path>" -jar');
+  assert.equal(sanitizeLogLine('(file:/D:/secret/app.jar)'), '(<path>)');
+  assert.equal(sanitizeLogLine('jar:nested:/D:/secret/app.jar/!BOOT-INF/classes/!/ started'), '<path> started');
+  assert.equal(sanitizeLogLine('jar:file:/C:/secret/app.jar!/BOOT-INF'), '<path>');
+  assert.equal(sanitizeLogLine('share \\\\server\\share\\file.txt'), 'share <path>');
+  assert.equal(sanitizeLogLine('C:\\secret\\a.db: permission denied'), '<path>: permission denied');
+
+  assert.equal(sanitizeLogLine('WARNING: A restricted method in java.lang.System has been called'), null);
+  assert.equal(sanitizeLogLine('WARNING: Use --enable-native-access=ALL-UNNAMED to avoid a warning'), null);
+  assert.equal(sanitizeLogLine('WARNING: native access is restricted'), null);
+
+  assert.equal(stderrIndicatesPortConflict('Web server failed to start. Port 18080 was already in use.'), true);
+  assert.equal(stderrIndicatesPortConflict('Port 19001 was already in use'), true);
+  assert.equal(stderrIndicatesPortConflict('java.net.BindException: Address already in use'), true);
+  assert.equal(stderrIndicatesPortConflict('Web server failed to start'), true);
+  assert.equal(stderrIndicatesPortConflict('org.apache.catalina.LifecycleException: PortInUseException'), true);
+  assert.equal(stderrIndicatesPortConflict('java.lang.RuntimeException: boom'), false);
+  assert.equal(stderrIndicatesPortConflict(''), false);
+  assert.equal(stderrIndicatesPortConflict(null), false);
+
+  assert.equal(
+    portBusyMessage(18080),
+    '端口 18080 已被占用，请关闭占用该端口的程序，或通过 BRIEFING_PORT 换一个端口',
+  );
+});
+
+test('backend-manager: 日志按行缓冲脱敏本地路径、丢弃 JVM 警告并在退出时 flush 尾部', async () => {
+  const capture = createCaptureStream();
+  const mkdirCalls = [];
+  const fakeFs = {
+    existsSync: (p) => p === JAR,
+    mkdirSync: (dir) => {
+      mkdirCalls.push(dir);
+    },
+    createWriteStream: (p, opts) => {
+      capture.path = p;
+      capture.options = opts;
+      return capture;
+    },
+  };
+  const h = createHarness({
+    fs: fakeFs,
+    healthCheck: async () => {
+      await sleep(45);
+      return true;
+    },
+    spawn: (cmd, args, opts) => {
+      h.spawnCalls.push({ cmd, args, opts });
+      const child = new FakeChild({ stdout: new PassThrough(), stderr: new PassThrough() });
+      h.children.push(child);
+      setTimeout(() => {
+        child.stdout.write('2026-12-29 INFO boot C:\\secret\\app.jar ok\n');
+        const zh = Buffer.from('中文日志正常\n', 'utf8');
+        // 多字节字符跨 chunk 边界
+        child.stdout.write(zh.subarray(0, 2));
+        setTimeout(() => {
+          child.stdout.write(zh.subarray(2));
+          child.stdout.write('visit https://example.com/news/a?b=1\n');
+          child.stderr.write('WARNING: A restricted method in java.lang.System has been called\n');
+          // 路径跨 chunk 边界
+          child.stderr.write('WARNING: java.lang.System::load (file:/D:/sec');
+          child.stderr.write('ret/lib.jar) done\n');
+          child.stderr.write('jar:nested:/D:/secret/app.jar/!BOOT-INF/classes/!/ started\n');
+          child.stderr.write('WARNING: Use --enable-native-access=ALL-UNNAMED to avoid a warning\n');
+          child.stderr.write('C:\\Program Files\\Java\\bin\\java.exe -jar app.jar\n');
+          // 末尾无换行：依赖退出/关闭时 flush
+          child.stderr.write('partial tail D:/tail/path');
+        }, 8);
+      }, 2);
+      return child;
+    },
+  });
+
+  const result = await h.manager.start();
+  assert.equal(result.state, 'ready');
+
+  // 就绪后仍在运行，日志已按行写入
+  const beforeStop = capture.text();
+  assert.ok(beforeStop.includes('2026-12-29 INFO boot <path> ok'));
+  assert.ok(beforeStop.includes('中文日志正常'));
+  assert.ok(beforeStop.includes('visit https://example.com/news/a?b=1'));
+
+  await h.manager.stop();
+  const log = capture.text();
+
+  assert.equal(capture.path, path.join(DATA_DIR, 'logs', 'server.log'));
+  assert.deepEqual(capture.options, { flags: 'a' });
+  assert.ok(mkdirCalls.includes(path.join(DATA_DIR, 'logs')));
+  assert.equal(capture.ended, true);
+
+  // 本地路径全部替换，不泄露 C:\secret / D:/...
+  assert.equal(log.includes('C:\\secret'), false);
+  assert.equal(log.includes('C:\\Program Files'), false);
+  assert.equal(log.includes('D:/secret'), false);
+  assert.equal(log.includes('D:/tail/path'), false);
+  assert.ok(log.includes('WARNING: java.lang.System::load (<path>) done'));
+  assert.ok(log.includes('<path> started'));
+  assert.ok(log.includes('<path> -jar app.jar'));
+  assert.ok(log.includes('partial tail <path>\n'));
+
+  // JVM 受限方法/native-access 警告行被丢弃
+  assert.equal(/restricted method|native-access/i.test(log), false);
+
+  // 正常内容保留，令牌不落盘
+  assert.ok(log.includes('visit https://example.com/news/a?b=1'));
+  assert.equal(log.includes('ab'.repeat(32)), false);
 });

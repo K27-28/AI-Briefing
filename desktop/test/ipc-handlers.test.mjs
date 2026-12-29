@@ -19,7 +19,7 @@ const INVOKE_CHANNELS = Object.values(CHANNELS).filter(
 );
 
 function setup(overrides = {}) {
-  const calls = { api: [], openExternal: [], notify: [], hideWindow: 0, retry: 0 };
+  const calls = { api: [], openExternal: [], notify: [], hideWindow: 0, retry: 0, openLogs: 0 };
   const defaultApi = {
     getLatestBriefing: async (...args) => {
       calls.api.push(['getLatestBriefing', ...args]);
@@ -77,6 +77,11 @@ function setup(overrides = {}) {
       if (overrides.notifyThrows) throw new Error('notify failed');
       return overrides.notifyResult !== undefined ? overrides.notifyResult : true;
     },
+    openLogs: async () => {
+      calls.openLogs += 1;
+      if (overrides.openLogsThrows) throw new Error('open logs failed');
+      return overrides.openLogsResult !== undefined ? overrides.openLogsResult : true;
+    },
     isTrusted:
       overrides.isTrusted ||
       ((event) => Boolean(event && event.sender === 'trusted')),
@@ -97,8 +102,10 @@ function setup(overrides = {}) {
 test('ipc: 注册全部业务通道，且不含事件推送通道', () => {
   const { ipcMain } = setup();
   const registered = [...ipcMain.handlers.keys()].sort();
-  assert.equal(registered.length, 12);
+  assert.equal(registered.length, 13);
   assert.deepEqual(registered, [...INVOKE_CHANNELS].sort());
+  assert.ok(registered.includes(CHANNELS.OPEN_LOGS));
+  assert.equal(CHANNELS.OPEN_LOGS, 'app:openLogs');
   assert.equal(registered.includes(CHANNELS.BACKEND_STATUS_EVENT), false);
   assert.equal(registered.includes(CHANNELS.WINDOW_SHOWN_EVENT), false);
 });
@@ -138,6 +145,7 @@ test('ipc: 受保护通道拒绝来自未知页面的调用', async () => {
   assert.equal(calls.notify.length, 0);
   assert.equal(calls.hideWindow, 0);
   assert.equal(calls.retry, 0);
+  assert.equal(calls.openLogs, 0);
 
   // isTrusted 自身抛错时同样拒绝
   const throwing = setup({
@@ -354,6 +362,45 @@ test('ipc: 后端状态、重试与隐藏窗口通道', async () => {
   assert.equal(calls.retry, 1);
   assert.deepEqual(await invoke(CHANNELS.HIDE_WINDOW), { ok: true, data: { hidden: true } });
   assert.equal(calls.hideWindow, 1);
+});
+
+test('ipc: openLogs 只调用主进程日志能力，失败统一为 LOG_OPEN_FAILED', async () => {
+  const okCase = setup();
+  assert.deepEqual(await okCase.invoke(CHANNELS.OPEN_LOGS), { ok: true, data: { opened: true } });
+  assert.equal(okCase.calls.openLogs, 1);
+
+  const throwing = setup({ openLogsThrows: true });
+  assert.deepEqual(await throwing.invoke(CHANNELS.OPEN_LOGS), {
+    ok: false,
+    error: { code: 'LOG_OPEN_FAILED', message: '无法打开日志文件' },
+  });
+  assert.equal(throwing.calls.openLogs, 1);
+
+  const falsy = setup({ openLogsResult: false });
+  assert.deepEqual(await falsy.invoke(CHANNELS.OPEN_LOGS), {
+    ok: false,
+    error: { code: 'LOG_OPEN_FAILED', message: '无法打开日志文件' },
+  });
+
+  // 未受信任来源被拦截，不会触发主进程打开日志
+  const forbidden = await throwing.invokeRaw(CHANNELS.OPEN_LOGS, { sender: 'evil' });
+  assert.deepEqual(forbidden, {
+    ok: false,
+    error: { code: 'FORBIDDEN', message: '拒绝来自未知页面的请求' },
+  });
+  assert.equal(throwing.calls.openLogs, 1);
+
+  // 未注入能力时安全失败
+  const base = setup();
+  const ipcMain = {
+    handlers: new Map(),
+    handle(channel, listener) {
+      this.handlers.set(channel, listener);
+    },
+  };
+  registerIpcHandlers(ipcMain, { ...base.deps, openLogs: undefined });
+  const res = await ipcMain.handlers.get(CHANNELS.OPEN_LOGS)({ sender: 'trusted' });
+  assert.deepEqual(res, { ok: false, error: { code: 'LOG_OPEN_FAILED', message: '无法打开日志文件' } });
 });
 
 test('ipc: 处理函数抛错或返回非法结构时兜底为 INTERNAL_ERROR', async () => {

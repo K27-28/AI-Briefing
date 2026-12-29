@@ -26,6 +26,7 @@ const EXPECTED_API_KEYS = [
   'onBackendStatus',
   'onWindowShown',
   'openExternal',
+  'openLogs',
   'refresh',
   'retryBackend',
   'updateTodo',
@@ -117,6 +118,7 @@ test('preload: 每个业务方法映射到固定 IPC 通道与参数', async () 
     ['notifyReady', [{ headline: '标题' }], [CHANNELS.NOTIFY_READY, { headline: '标题' }]],
     ['getBackendStatus', [], [CHANNELS.BACKEND_STATUS]],
     ['retryBackend', [], [CHANNELS.RETRY_BACKEND]],
+    ['openLogs', [], [CHANNELS.OPEN_LOGS]],
     ['hideWindow', [], [CHANNELS.HIDE_WINDOW]],
   ];
   const seenChannels = new Set();
@@ -214,6 +216,11 @@ test('main.js: 安全与启动配置符合要求（静态检查）', () => {
   expectPattern(/label: '显示卡片'/, '托盘菜单-显示卡片');
   expectPattern(/label: '退出'/, '托盘菜单-退出');
   expectPattern(/TRAY_ICON_PATH/, '托盘图标路径引用');
+  expectPattern(/const LOG_FILE_PATH = path\.join\(DATA_DIR, 'logs', 'server\.log'\)/, '固定日志文件路径');
+  expectPattern(/function ensureServerLogFile\(\)/, '确保日志文件存在');
+  expectPattern(/shell\.openPath\(logPath\)/, '用 shell.openPath 打开日志');
+  expectPattern(/if \(envFlag\('BRIEFING_SMOKE_TEST'\)\) return true;/, '冒烟时不拉起外部编辑器');
+  expectPattern(/openLogs: \(\) => openServerLog\(\)/, 'IPC 注入 openLogs');
 
   // 主进程不得把令牌写进日志/状态
   assert.equal(/console\.(log|error|warn)\([^)]*token/i.test(mainSource), false);
@@ -244,6 +251,10 @@ test('渲染进程: 不使用 innerHTML 等危险注入方式，HTML 无内联�
   assert.match(html, /connect-src 'none'/);
   assert.match(html, /<script src="format\.js" defer><\/script>/);
   assert.match(html, /<script src="app\.js" defer><\/script>/);
+  assert.match(html, /id="open-logs-button"/);
+  assert.match(html, /查看日志/);
+  assert.ok(appSource.includes('handleOpenLogs'), 'app.js 应绑定查看日志处理函数');
+  assert.ok(appSource.includes('api.openLogs()'), 'app.js 应通过 preload 的 openLogs 打开日志');
 
   const css = fs.readFileSync(path.join(DESKTOP_DIR, 'renderer', 'style.css'), 'utf8');
   assert.match(css, /-webkit-app-region:\s*drag/);

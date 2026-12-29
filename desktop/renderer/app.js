@@ -25,6 +25,7 @@
     backendSeq: null,
     backendReady: false,
     retryingBackend: false,
+    openingLogs: false,
     fatal: null,
     loadedOnce: false,
     latest: null,
@@ -224,6 +225,7 @@
       els.fatalDetail.textContent = state.fatal.message || '无法连接本地简报服务。';
       els.retryBackendButton.disabled = Boolean(state.retryingBackend);
       els.retryBackendButton.textContent = state.retryingBackend ? '正在重试…' : '重试';
+      els.openLogsButton.disabled = Boolean(state.openingLogs);
       return;
     }
     if (!state.backendReady) {
@@ -316,6 +318,18 @@
     applyBackendStatus(res.data);
     // 状态事件可能已先把界面切到 failed，这里刷新一次以恢复“重试”按钮可用状态。
     renderAll();
+  }
+
+  async function handleOpenLogs() {
+    if (state.openingLogs) return;
+    state.openingLogs = true;
+    els.openLogsButton.disabled = true;
+    const res = await safeCall(() => api.openLogs());
+    state.openingLogs = false;
+    els.openLogsButton.disabled = false;
+    if (!res.ok) {
+      showToast((res.error && res.error.message) || '无法打开日志文件', 'error');
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -1239,6 +1253,7 @@
     els.fatalState = byId('fatal-state');
     els.fatalDetail = byId('fatal-detail');
     els.retryBackendButton = byId('retry-backend-button');
+    els.openLogsButton = byId('open-logs-button');
     els.workspace = byId('workspace');
 
     els.briefingLoading = byId('briefing-loading');
@@ -1297,6 +1312,7 @@
   function bindEvents() {
     els.refreshButton.addEventListener('click', handleRefreshClick);
     els.retryBackendButton.addEventListener('click', handleRetryBackend);
+    els.openLogsButton.addEventListener('click', handleOpenLogs);
     els.briefingErrorRetry.addEventListener('click', () => {
       if (state.backendReady && !state.fatal) loadAll({ silent: false });
     });

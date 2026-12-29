@@ -11,12 +11,20 @@ import com.team.briefing.support.ContractFixtures;
 import com.team.briefing.support.TestApiClient;
 import com.team.briefing.support.TestApiClient.Response;
 import com.fasterxml.jackson.databind.JsonNode;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
@@ -161,6 +169,185 @@ class ApiContractIntegrationTest {
         assertEquals(0L, jdbc.queryForObject("SELECT COUNT(*) FROM todos", Long.class));
         // Without Origin, OPTIONS is still a protected /api/* request.
         assertErrorEnvelope(api.request("OPTIONS", "/api/todos", Map.of(), null), 401, "UNAUTHORIZED");
+    }
+
+    @Test
+    void optionsWithoutOriginRequiresTokenThenReturnsJsonErrorEnvelope() {
+        // Missing or wrong token without Origin: 401 JSON envelope.
+        JsonNode noToken = assertErrorEnvelope(
+                api.request("OPTIONS", "/api/todos", Map.of(), null), 401, "UNAUTHORIZED");
+        assertEquals(ContractFixtures.fixture("error.unauthorized.json"), noToken);
+        assertErrorEnvelope(api.request("OPTIONS", "/api/todos",
+                Map.of("X-Briefing-Token", OTHER_TOKEN), null), 401, "UNAUTHORIZED");
+        // The health exemption is GET-only, so OPTIONS /api/health still needs a token.
+        assertErrorEnvelope(api.request("OPTIONS", "/api/health", Map.of(), null), 401, "UNAUTHORIZED");
+
+        // Valid token + no Origin: explicitly rejected with a JSON envelope (never Spring's
+        // 200 empty-body default OPTIONS response).
+        for (String path : new String[] {"/api/todos", "/api/health", "/api/briefing/latest",
+                "/api/briefing/generate", "/api/not-a-route"}) {
+            Response options = api.request("OPTIONS", path, Map.of("X-Briefing-Token", TOKEN), null);
+            JsonNode body = assertErrorEnvelope(options, 404, "NOT_FOUND");
+            assertEquals(ContractFixtures.fixture("error.not-found.json"), body);
+            assertFalse(options.body().isBlank(), "OPTIONS must not return an empty body");
+            assertTrue(options.headers().firstValue("Allow").isEmpty(),
+                    "OPTIONS must be handled by the filter, not Spring's automatic OPTIONS handler");
+        }
+
+        // Origin still takes precedence over a valid token for OPTIONS.
+        assertErrorEnvelope(api.optionsWithOrigin("/api/todos", TOKEN, "http://localhost:3000"),
+                403, "FORBIDDEN");
+        // Other methods on the same paths are unaffected.
+        assertEquals(200, api.get("/api/health", null).status());
+        Response latest = api.get("/api/briefing/latest", TOKEN);
+        assertEquals(200, latest.status());
+        assertEquals(ContractFixtures.fixture("briefing-latest.ready.json"), latest.json());
+    }
+
+    // ------------------------------------------------------------------ container-level errors
+
+    /** Minimal raw HTTP exchange, used to send request targets that java.net.http refuses. */
+    private RawHttpResponse rawRequest(String requestLine) throws IOException {
+        try (Socket socket = new Socket()) {
+            socket.connect(new InetSocketAddress("127.0.0.1", port), 5_000);
+            socket.setSoTimeout(5_000);
+            OutputStream out = socket.getOutputStream();
+            String request = requestLine + "\r\nHost: 127.0.0.1:" + port + "\r\nConnection: close\r\n\r\n";
+            out.write(request.getBytes(StandardCharsets.US_ASCII));
+            out.flush();
+
+            byte[] bytes = socket.getInputStream().readAllBytes();
+            int headerEnd = indexOf(bytes, new byte[] {'\r', '\n', '\r', '\n'}, 0);
+            assertTrue(headerEnd > 0, "incomplete HTTP response: "
+                    + new String(bytes, StandardCharsets.UTF_8));
+            String head = new String(bytes, 0, headerEnd, StandardCharsets.ISO_8859_1);
+            String[] lines = head.split("\r\n");
+            String[] statusParts = lines[0].split(" ");
+            int status = Integer.parseInt(statusParts[1]);
+            Map<String, String> headers = new LinkedHashMap<>();
+            for (int i = 1; i < lines.length; i++) {
+                int colon = lines[i].indexOf(':');
+                if (colon > 0) {
+                    headers.put(lines[i].substring(0, colon).trim().toLowerCase(Locale.ROOT),
+                            lines[i].substring(colon + 1).trim());
+                }
+            }
+            byte[] bodyBytes = java.util.Arrays.copyOfRange(bytes, headerEnd + 4, bytes.length);
+            if ("chunked".equalsIgnoreCase(headers.get("transfer-encoding"))) {
+                bodyBytes = decodeChunked(bodyBytes);
+            }
+            String body = new String(bodyBytes, StandardCharsets.UTF_8);
+            return new RawHttpResponse(status, headers, body, head + "\r\n\r\n" + body);
+        }
+    }
+
+    private static byte[] decodeChunked(byte[] data) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] crlf = {'\r', '\n'};
+        int pos = 0;
+        while (pos < data.length) {
+            int lineEnd = indexOf(data, crlf, pos);
+            if (lineEnd < 0) {
+                break;
+            }
+            String sizeToken = new String(data, pos, lineEnd - pos, StandardCharsets.US_ASCII).trim();
+            int semicolon = sizeToken.indexOf(';');
+            if (semicolon >= 0) {
+                sizeToken = sizeToken.substring(0, semicolon).trim();
+            }
+            int size = Integer.parseInt(sizeToken, 16);
+            if (size == 0) {
+                break;
+            }
+            pos = lineEnd + 2;
+            out.write(data, pos, size);
+            pos += size + 2;
+        }
+        return out.toByteArray();
+    }
+
+    private static int indexOf(byte[] data, byte[] needle, int from) {
+        outer:
+        for (int i = from; i <= data.length - needle.length; i++) {
+            for (int j = 0; j < needle.length; j++) {
+                if (data[i + j] != needle[j]) {
+                    continue outer;
+                }
+            }
+            return i;
+        }
+        return -1;
+    }
+
+    private record RawHttpResponse(int status, Map<String, String> headers, String body, String raw) {
+    }
+
+    private JsonNode assertContainerJsonError(RawHttpResponse response, int expectedStatus, String expectedCode) {
+        assertEquals(expectedStatus, response.status(), "raw response: " + response.raw());
+        String contentType = response.headers().getOrDefault("content-type", "");
+        assertTrue(contentType.startsWith("application/json"),
+                "container-level errors must be JSON, was: " + contentType);
+        assertFalse(response.body().contains("<html"), "must not be Tomcat's HTML error page: " + response.body());
+        JsonNode body = ContractFixtures.parse(response.body());
+        ContractFixtures.assertValid("errorResponse", body);
+        assertEquals(1, body.get("schema_version").asInt());
+        assertTrue(body.get("data").isNull());
+        assertEquals(expectedCode, body.get("error").get("code").asText());
+        assertFalse(body.get("error").get("message").asText().isBlank());
+        return body;
+    }
+
+    @Test
+    void malformedUrisRejectedByTomcatReturnJsonErrorEnvelope() throws Exception {
+        for (String target : new String[] {"/api%2Fhealth", "/api/health%00"}) {
+            RawHttpResponse response = rawRequest("GET " + target + " HTTP/1.1");
+            JsonNode body = assertContainerJsonError(response, 400, "INVALID_REQUEST");
+            assertEquals(ContractFixtures.parse("{\"schema_version\":1,\"data\":null,"
+                    + "\"error\":{\"code\":\"INVALID_REQUEST\",\"message\":\"请求格式无效\"}}"), body);
+            assertTrue(response.headers().getOrDefault("cache-control", "").contains("no-store"),
+                    "cache-control header: " + response.headers());
+        }
+        // The same malformed target with an Origin header is still a container-level 400.
+        RawHttpResponse withOrigin = rawRequest("GET /api%2Fhealth HTTP/1.1\r\nOrigin: http://localhost");
+        assertContainerJsonError(withOrigin, 400, "INVALID_REQUEST");
+    }
+
+    @Test
+    void containerErrorValveLeavesSpringJsonResponsesUntouched() throws Exception {
+        // Normal Spring success response.
+        RawHttpResponse health = rawRequest("GET /api/health HTTP/1.1");
+        assertEquals(200, health.status(), "raw response: " + health.raw());
+        assertTrue(health.headers().getOrDefault("content-type", "").startsWith("application/json"));
+        assertEquals(ContractFixtures.fixture("health.ready.json"), ContractFixtures.parse(health.body()));
+
+        // Filter-written 401 envelope.
+        RawHttpResponse unauthorized = rawRequest("GET /api/briefing/latest HTTP/1.1");
+        assertEquals(401, unauthorized.status(), "raw response: " + unauthorized.raw());
+        JsonNode unauthorizedBody = assertContainerJsonError(unauthorized, 401, "UNAUTHORIZED");
+        assertEquals(ContractFixtures.fixture("error.unauthorized.json"), unauthorizedBody);
+
+        // GlobalExceptionHandler-written 404 envelope (unknown API path).
+        RawHttpResponse unknown = rawRequest(
+                "GET /api/no-such-route HTTP/1.1\r\nX-Briefing-Token: " + TOKEN);
+        assertEquals(404, unknown.status(), "raw response: " + unknown.raw());
+        JsonNode unknownBody = assertContainerJsonError(unknown, 404, "NOT_FOUND");
+        assertEquals(ContractFixtures.fixture("error.not-found.json"), unknownBody);
+
+        // Authenticated OPTIONS without Origin: 404 envelope from the filter (not 200 empty).
+        RawHttpResponse options = rawRequest(
+                "OPTIONS /api/todos HTTP/1.1\r\nX-Briefing-Token: " + TOKEN);
+        assertEquals(404, options.status(), "raw response: " + options.raw());
+        JsonNode optionsBody = assertContainerJsonError(options, 404, "NOT_FOUND");
+        assertEquals(ContractFixtures.fixture("error.not-found.json"), optionsBody);
+        assertTrue(options.headers().getOrDefault("allow", "").isEmpty(),
+                "OPTIONS must not fall through to Spring's automatic OPTIONS handler");
+
+        // Existing behaviour for unsupported methods stays a 404 JSON envelope.
+        RawHttpResponse deleteHealth = rawRequest(
+                "DELETE /api/health HTTP/1.1\r\nX-Briefing-Token: " + TOKEN);
+        assertEquals(404, deleteHealth.status(), "raw response: " + deleteHealth.raw());
+        JsonNode deleteBody = assertContainerJsonError(deleteHealth, 404, "NOT_FOUND");
+        assertEquals(ContractFixtures.fixture("error.not-found.json"), deleteBody);
     }
 
     // ------------------------------------------------------------------ latest seeded behaviour

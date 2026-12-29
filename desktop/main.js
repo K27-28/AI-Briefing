@@ -108,6 +108,10 @@ try {
 }
 app.setPath('userData', DATA_DIR);
 
+// 后端日志固定位置：<DATA_DIR>/logs/server.log（不向渲染进程暴露任意路径）。
+const LOG_FILE_PATH = path.join(DATA_DIR, 'logs', 'server.log');
+const LOG_EMPTY_HINT = '# briefing-card 本地后端日志为空（尚未产生输出）。\n';
+
 // ---------------------------------------------------------------------------
 // 窗口
 // ---------------------------------------------------------------------------
@@ -360,6 +364,30 @@ function showReadyNotification(note) {
   }
 }
 
+function ensureServerLogFile() {
+  fs.mkdirSync(path.dirname(LOG_FILE_PATH), { recursive: true });
+  if (!fs.existsSync(LOG_FILE_PATH)) {
+    // 追加模式创建：并发调用/已有内容都不会被覆盖，提示文案不含任何敏感信息。
+    fs.writeFileSync(LOG_FILE_PATH, LOG_EMPTY_HINT, { encoding: 'utf8', flag: 'a' });
+  }
+  return LOG_FILE_PATH;
+}
+
+/**
+ * 打开固定的后端日志文件（<DATA_DIR>/logs/server.log）。
+ * 失败时抛错，由 IPC handler 归一化为 LOG_OPEN_FAILED。
+ * BRIEFING_SMOKE_TEST=1 时只确保文件存在，不拉起外部编辑器，避免自动化测试弹窗。
+ */
+async function openServerLog() {
+  const logPath = ensureServerLogFile();
+  if (envFlag('BRIEFING_SMOKE_TEST')) return true;
+  const errorMessage = await shell.openPath(logPath);
+  if (typeof errorMessage === 'string' && errorMessage.length > 0) {
+    throw new Error('无法打开日志文件');
+  }
+  return true;
+}
+
 function setupIpc() {
   registerIpcHandlers(ipcMain, {
     api: apiClient,
@@ -368,6 +396,7 @@ function setupIpc() {
     showWindow: showMainWindow,
     hideWindow: hideMainWindow,
     notify: (note) => Promise.resolve(showReadyNotification(note)),
+    openLogs: () => openServerLog(),
     isTrusted: (event) =>
       Boolean(mainWindow && !mainWindow.isDestroyed() && event && event.sender === mainWindow.webContents),
   });

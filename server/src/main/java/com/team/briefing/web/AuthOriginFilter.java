@@ -19,6 +19,9 @@ import org.springframework.web.filter.OncePerRequestFilter;
  *       (checked first, so it wins over 401 and also applies to health and OPTIONS).</li>
  *   <li>{@code GET /api/health} is allowed without a token.</li>
  *   <li>Everything else requires a matching {@code X-Briefing-Token} header, else 401.</li>
+ *   <li>Authenticated {@code OPTIONS} requests are rejected with the JSON error envelope
+ *       (404 NOT_FOUND): Spring's default OPTIONS handling would otherwise answer 200 with
+ *       an empty body, which is not a JSON envelope.</li>
  * </ol>
  * No CORS headers are ever emitted.
  */
@@ -54,6 +57,13 @@ public class AuthOriginFilter extends OncePerRequestFilter {
         if (!tokenValidator.matches(request.getHeader("X-Briefing-Token"))) {
             writeError(response, HttpServletResponse.SC_UNAUTHORIZED,
                     ErrorCodes.UNAUTHORIZED, ErrorCodes.MSG_UNAUTHORIZED);
+            return;
+        }
+        // No CORS preflight is supported; an authenticated OPTIONS request must still get
+        // the unified JSON error envelope instead of Spring's 200 empty-body response.
+        if ("OPTIONS".equalsIgnoreCase(request.getMethod())) {
+            writeError(response, HttpServletResponse.SC_NOT_FOUND,
+                    ErrorCodes.NOT_FOUND, ErrorCodes.MSG_NOT_FOUND);
             return;
         }
         filterChain.doFilter(request, response);

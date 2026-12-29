@@ -410,6 +410,26 @@ input {
   color: var(--text-3);
 }
 
+.state-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.state-actions .button {
+  min-width: 96px;
+  height: 34px;
+  padding: 0 14px;
+}
+
+.state-actions .button .icon {
+  width: 15px;
+  height: 15px;
+}
+
 /* --------------------------------------------------------------------------
    横幅
    -------------------------------------------------------------------------- */

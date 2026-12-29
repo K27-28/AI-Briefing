@@ -95,6 +95,9 @@ const READ_UI_SCRIPT = `(() => {
     fatalTitle: ((document.querySelector('#fatal-state .state-title') || {}).textContent || '').trim(),
     fatalDetail: text('fatal-detail'),
     retryDisabled: q('retry-backend-button').disabled,
+    openLogsPresent: Boolean(q('open-logs-button')),
+    openLogsDisabled: q('open-logs-button') ? q('open-logs-button').disabled : null,
+    openLogsText: text('open-logs-button'),
     startupHidden: q('startup-state').hidden,
     workspaceHidden: q('workspace').hidden,
     newsTitles: all('[data-testid="news-title"]').map((n) => (n.textContent || '').trim()),
@@ -348,6 +351,7 @@ function attach(context) {
       'onBackendStatus',
       'onWindowShown',
       'openExternal',
+      'openLogs',
       'refresh',
       'retryBackend',
       'updateTodo',
@@ -648,7 +652,35 @@ function attach(context) {
     assert(ui.fatalTitle === '后端不可用', `降级标题应为“后端不可用”，实际“${ui.fatalTitle}”`);
     assert(ui.bodyTextLength > 10, '降级界面不应为空白');
     assert(ui.startupHidden === true, '降级时不应继续显示启动面板');
-    record('后端不可用时显示明确降级界面（非白屏）');
+    assert(ui.openLogsPresent === true, '失败面板缺少“查看日志”按钮');
+    assert(ui.openLogsDisabled === false, '“查看日志”按钮应可点击');
+    assert(ui.openLogsText.includes('查看日志'), `“查看日志”按钮文案不符：${ui.openLogsText}`);
+    await capture('09-backend-down');
+    record('后端不可用时显示明确降级界面（非白屏），包含“重试”和“查看日志”入口');
+
+    // “查看日志”：点击按钮与直接调用 preload API 都应成功；烟雾测试下不拉起外部编辑器，只创建日志文件。
+    const dataDir = process.env.BRIEFING_DATA_DIR || '';
+    const logPath = dataDir ? path.join(dataDir, 'logs', 'server.log') : '';
+    await exec("document.getElementById('open-logs-button').click()");
+    if (logPath) {
+      await waitFor(
+        '点击“查看日志”后创建 server.log',
+        async () => fs.existsSync(logPath),
+        { timeoutMs: 4000, intervalMs: 80 },
+      );
+    }
+    const logsRes = await exec('window.briefing.openLogs()');
+    assert(
+      logsRes && logsRes.ok === true && logsRes.data && logsRes.data.opened === true,
+      `window.briefing.openLogs() 应返回 {ok:true,data:{opened:true}}：${JSON.stringify(logsRes)}`,
+    );
+    if (logPath) {
+      assert(fs.existsSync(logPath), `日志文件应存在：${logPath}`);
+      const logText = fs.readFileSync(logPath, 'utf8');
+      const token = process.env.BRIEFING_LOCAL_TOKEN || '';
+      if (token) assert(!logText.includes(token), '日志文件中不得出现本地令牌');
+    }
+    record('“查看日志”按钮/API 创建日志文件并返回成功（自动化测试不弹窗）');
 
     await exec("document.getElementById('retry-backend-button').click()");
     await sleep(150);

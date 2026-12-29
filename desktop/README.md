@@ -24,11 +24,11 @@ node node_modules/electron/install.js
 
 | 路径 | 说明 |
 |---|---|
-| `main.js` | 主进程入口：数据目录/AppUserModelId、窗口、托盘、通知、后端托管与 IPC 注册 |
+| `main.js` | 主进程入口：数据目录/AppUserModelId、窗口、托盘、通知、打开固定日志文件、后端托管与 IPC 注册 |
 | `preload.js` | `contextBridge` 暴露有限的 `window.briefing` API（不暴露 `ipcRenderer`/令牌/路径） |
 | `lib/api-client.js` | 原生 `http` 客户端：`X-Briefing-Token`、无 `Origin`、统一包络解析、错误归一化 |
-| `lib/backend-manager.js` | 生成 64 位 hex 令牌、启动 Java 子进程、轮询 `/api/health`、超时/退出/重试 |
-| `lib/ipc-handlers.js` | IPC 通道、入参校验、外链策略调用、通知文案、来源校验（与 Electron 解耦便于单测） |
+| `lib/backend-manager.js` | 生成 64 位 hex 令牌、端口预检、启动 Java 子进程、归属确认式就绪探测、stderr 诊断、日志脱敏、超时/退出/重试 |
+| `lib/ipc-handlers.js` | IPC 通道（含 `app:openLogs`）、入参校验、外链策略调用、通知文案、来源校验（与 Electron 解耦便于单测） |
 | `lib/url-policy.js` | 外链协议白名单（仅 `http:`/`https:`） |
 | `renderer/` | 原生 HTML/CSS/JS 界面（无框架）；`format.js` 为可单测的纯展示逻辑 |
 | `assets/` | `tray.png`（16×16）、`tray@2x.png`（32×32）、`icon.png`（256×256），由 `scripts/generate-icons.ps1` 生成 |
@@ -41,8 +41,8 @@ node node_modules/electron/install.js
 | `BRIEFING_DATA_DIR` | `%APPDATA%\briefing-card` | 应用数据目录（同时设为 Electron `userData` 并传给后端） |
 | `BRIEFING_SERVER_JAR` | `..\server\target\briefing-server-0.1.0.jar` | Java 后端 jar |
 | `BRIEFING_FIXTURES_DIR` | `..\data\fixtures` | 传给后端的离线演示 fixture 目录 |
-| `BRIEFING_PORT` | `18080` | 本地后端端口 |
-| `BRIEFING_STARTUP_TIMEOUT_MS` | `30000` | 等待 `/api/health` 就绪的超时 |
+| `BRIEFING_PORT` | `18080` | 本地后端端口；托管模式下启动前会预检占用，被占用时提示改用其它端口 |
+| `BRIEFING_STARTUP_TIMEOUT_MS` | `30000` | 等待后端就绪的超时（就绪 = `/api/health` + 用本次令牌访问受保护接口成功） |
 | `BRIEFING_EXTERNAL_SERVER=1` | 未设置 | 不启动 Java；令牌取 `BRIEFING_LOCAL_TOKEN`（64 位 hex）、端口取 `BRIEFING_PORT` |
 | `BRIEFING_JAVA` | `java` | Java 可执行文件 |
 | `BRIEFING_KEEP_OPEN=1` | 未设置 | 开发用：关闭“失焦隐藏” |
@@ -61,12 +61,15 @@ npm.cmd run test:smoke:mock # Electron 端到端冒烟（内置模拟后端，�
 npm.cmd run test:smoke      # Electron + 真实 Java 后端；jar 不存在时打印 SMOKE_SKIPPED 并退出 0
 ```
 
-- `npm test` 覆盖：外链白名单（`url-policy`）、API 客户端请求头/无 `Origin`/包络与错误（本地 http 测试 server）、
-  后端管理器令牌/启动/超时/退出/重试（注入假进程）、IPC 校验与来源校验、preload 暴露面（vm 沙箱执行）、
+- `npm test`（当前 60 项）覆盖：外链白名单（`url-policy`）、API 客户端请求头/无 `Origin`/包络与错误（本地 http 测试 server）、
+  后端管理器令牌/启动/超时/退出/重试（注入假进程与默认注入的 `checkPort`）、端口占用预检与 stdout/stderr 端口错误映射、
+  健康检查归属确认（仅公开 `/api/health` 成功但受保护探测失败不算就绪、子进程退出不算就绪）、
+  日志行缓冲脱敏与 JVM 警告丢弃、`app:openLogs` IPC 与来源校验、preload 暴露面（vm 沙箱执行）、
   全部 `contract/fixtures/briefing-latest.*.json` 的展示状态与 AQI/天气格式化规则。
 - `npm run test:smoke:mock` 依次运行：`happy`（渲染、桥接、外链拒绝、待办增删改与持久化、409、刷新与轮询）、
   `states`（用契约 fixture 切换 stale/running/evening/manual/empty/first-failed/generating 状态并校验文案）、
-  `backend-down`（无后端时的降级界面与重试）。设置 `BRIEFING_SMOKE_SCREENSHOT_DIR=<目录>` 可保存各状态截图。
+  `backend-down`（无后端时的降级界面、“重试”与“查看日志”、日志文件创建且冒烟下不拉起外部编辑器）。
+  设置 `BRIEFING_SMOKE_SCREENSHOT_DIR=<目录>` 可保存各状态截图（含 `09-backend-down.png`）。
 - `npm run test:smoke` 以临时数据目录与随机端口启动 Electron → 托管 Java 后端 → 运行 `happy` 场景。
   模拟模式下可用 `node test/run-smoke.cjs --mock --scenario=happy|states|backend-down` 单独运行某个场景。
   真实模式默认宽松校验首屏内容（允许后端启动即补跑），但要求手动刷新成功；
@@ -75,10 +78,27 @@ npm.cmd run test:smoke      # Electron + 真实 Java 后端；jar 不存在时�
 
 ## 关键设计
 
-- **后端不可用不白屏**：窗口立即加载，先显示“正在启动本地服务…”，再由主进程轮询 `/api/health`；
-  超时/进程退出/连接失败时显示“后端不可用”面板与“重试”按钮（`app:retryBackend` 会重启子进程并重新生成令牌）。
+- **后端不可用不白屏**：窗口立即加载，先显示“正在启动本地服务…”，再由主进程轮询就绪；
+  超时/端口占用/进程退出/连接失败时显示“后端不可用”面板，并提供“重试”与“查看日志”按钮：
+  - “重试”调用 `app:retryBackend` 重启子进程并重新生成令牌；
+  - “查看日志”调用 `app:openLogs`，主进程只打开固定路径 `<DATA_DIR>/logs/server.log`（不存在时创建空文件/非敏感提示，
+    再用 `shell.openPath` 打开；失败返回 `{ok:false,error:{code:'LOG_OPEN_FAILED',message:'无法打开日志文件'}}`；
+    `BRIEFING_SMOKE_TEST=1` 时只确保文件存在并返回成功，不拉起外部编辑器），渲染进程拿不到任意路径。
+- **端口占用诊断与就绪归属确认**：
+  - 托管模式 spawn 前用 `node:net` 在 `127.0.0.1` 上预检端口；若被占用则不 spawn，直接 failed：
+    `端口 <port> 已被占用，请关闭占用该端口的程序，或通过 BRIEFING_PORT 换一个端口`；外部模式不预检；
+  - 仍捕获子进程 stdout/stderr（有限内存缓冲；Spring Boot 默认把启动失败日志写到 stdout，Tomcat/JVM 也可能写 stderr），
+    识别 `Port ... was already in use`、`Address already in use`、`Web server failed to start`、`PortInUseException` 等，
+    退出时同样映射为上述提示（即使输出晚于 exit 事件到达）；其它退出仍保留“退出码/信号”提示；
+  - 就绪检查除公开 `/api/health` 外，还使用本次启动的令牌请求 `GET /api/todos` 并校验返回为数组；
+    并且只有本次启动的子进程仍存活时才进入 ready，避免把占用端口的其它服务误判为就绪。
+- **日志脱敏**：子进程 stdout/stderr 按行缓冲写入 `<DATA_DIR>/logs/server.log`（UTF-8 跨 chunk 安全，退出/关闭时 flush 尾部）；
+  写入前将 Windows 盘符绝对路径、`file:` / `jar:file:` / `jar:nested:` 中的本地路径与 UNC 路径替换为 `<path>`，
+  并丢弃包含 `restricted method` / `native-access` 的 JVM 警告行；普通日志与 `https://` URL 不受影响，令牌不会写入日志。
 - **统一 IPC 返回**：`{ ok: true, data }` 或 `{ ok: false, error: { code, message } }`；主进程校验待办入参、
-  ID 与外链协议，并只信任主窗口 `webContents` 的调用。
+  ID 与外链协议，并只信任主窗口 `webContents` 的调用。`window.briefing` 方法：`getLatestBriefing`、`refresh`、`getJob`、
+  `listTodos`、`createTodo`、`updateTodo`、`deleteTodo`、`openExternal`、`notifyReady`、`getBackendStatus`、`retryBackend`、
+  `openLogs`、`hideWindow`、`onBackendStatus`、`onWindowShown`。
 - **渲染安全**：`contextIsolation: true`、`nodeIntegration: false`、`sandbox: true`；CSP 禁止联网与内联脚本；
   所有后端文本用 `textContent`/文本节点渲染，无 `innerHTML`；外链点击经 `window.briefing.openExternal` 由主进程再次校验。
 - **状态机**：正常/旧快照（`is_stale`）/刷新中（有快照且 `last_attempt` 为 `queued`/`running`）/暂无/首次失败/生成中；

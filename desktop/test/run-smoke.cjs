@@ -344,6 +344,9 @@ async function scenarioMockBackendDown() {
     BRIEFING_SMOKE_RESULT_FILE: ws.resultFile,
     BRIEFING_SMOKE_SCENARIO: 'backend-down',
   });
+  if (process.env.BRIEFING_SMOKE_SCREENSHOT_DIR) {
+    env.BRIEFING_SMOKE_SCREENSHOT_DIR = process.env.BRIEFING_SMOKE_SCREENSHOT_DIR;
+  }
 
   log(`mock/backend-down：启动 Electron（无后端监听 127.0.0.1:${port}）`);
   const run = await runElectron('mock/backend-down', env, 40000);
