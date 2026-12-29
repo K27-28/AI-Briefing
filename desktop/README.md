@@ -94,12 +94,17 @@ npm.cmd run test:smoke:packaged  # 打包产物 dist/win-unpacked 端到端冒�
   真实模式默认宽松校验首屏内容（允许后端启动即补跑），但要求手动刷新成功；
   `BRIEFING_SMOKE_ALLOW_REFRESH_FAILURE=1` 可放宽刷新成功断言，`BRIEFING_SMOKE_STRICT=1` 让缺少 jar 时以退出码 2 结束。
   失败时保留临时目录（含 `result.json`、失败截图、`data/logs/server.log`）便于排查。
-- `npm run test:smoke:packaged` 对 `dist/win-unpacked/AI-Briefing.exe` 运行两个场景：
+- `npm run test:smoke:packaged` 启动 `dist/win-unpacked/AI-Briefing.exe` 前会清空宿主环境中的所有 `BRIEFING_*` 变量
+  （以及 `DEEPSEEK_API_KEY`、`ELECTRON_RUN_AS_NODE`），再只设置测试显式需要的值（如 `BRIEFING_SCHEDULER_ENABLED=false`
+  关闭调度器/补跑，避免时间依赖与外网采集），依次运行三个场景：
   `happy`（临时数据目录 + 随机端口，复用构建进 asar 的 `test/smoke-hook.cjs` 验证首屏/待办/刷新，断言实际启动的是
   `resources\jre\bin\java.exe` + `resources\server\...jar` + `resources\data\fixtures` + `resources\prompts\morning.txt`、
-  cwd 为 `resources`，并检查临时目录生成 `data.db`（含业务表）、`logs/server.log`、`run-*.jsonl` 及退出后无残留进程）
-  与 `packaged-env`（`BRIEFING_OFFLINE=false` 启动，断言传给子进程的 `offline=false` 且 `BRIEFING_LLM_PROMPT_PATH`
-  指向打包内置 prompt，然后立即退出）。可用 `BRIEFING_PACKAGED_DIR` 指向安装后的目录复测。
+  cwd 为 `resources`，并检查临时目录生成 `data.db`（含业务表）、`logs/server.log`、`run-*.jsonl` 及退出后本次启动的进程树无残留
+  （按根 PID 追踪后代进程，不会把同时运行的其它 AI-Briefing 实例误判为残留））；
+  `packaged-env`（`BRIEFING_OFFLINE=false` 启动，断言传给子进程的 `offline=false` 且 `BRIEFING_LLM_PROMPT_PATH`
+  指向打包内置 prompt，然后立即退出）；`packaged-prompt`（传入相对 `BRIEFING_LLM_PROMPT_PATH`，断言 runtimeInfo、
+  launchInfo 与子进程 env 三处均为 `path.resolve()` 后的同一个绝对路径，不会按 Java 子进程 cwd 二次解析）。
+  可用 `BRIEFING_PACKAGED_DIR` 指向安装后的目录复测。
 
 ## Windows 打包（8.5）
 
@@ -163,8 +168,11 @@ resources/
 | Java | `BRIEFING_JAVA` | `jre\bin\java.exe`（文件存在时；缺失则回退 PATH 的 `java`） | `java` |
 | 子进程 cwd | — | `process.resourcesPath`（绝不指向 `app.asar`） | 仓库根 |
 
-- 主进程把解析后的 prompt 路径作为 `BRIEFING_LLM_PROMPT_PATH` 传给 Java 子进程的 env；`BackendManager` 再次保证显式
-  `BRIEFING_LLM_PROMPT_PATH` 优先于 `promptPath` 选项。其它 `BRIEFING_LLM_*`（API key/base URL/model 等）继续通过继承环境传递。
+- 主进程把 `runtime-paths.js` 解析后的绝对 prompt 路径通过 `promptPath` 选项传给 `BackendManager`，后者直接将其作为
+  `BRIEFING_LLM_PROMPT_PATH` 交给 Java 子进程（不再读取原始环境变量二次解析，避免相对路径按 Java cwd 解析不一致；
+  `promptPath` 为空时不设置该变量并清除继承值）。显式相对/绝对 `BRIEFING_LLM_PROMPT_PATH` 的优先级与 `path.resolve()`
+  统一由 `runtime-paths.js` 负责，`getRuntimeInfo`、`getLastLaunchInfo` 与子进程 env 使用同一个绝对路径。
+  其它 `BRIEFING_LLM_*`（API key/base URL/model 等）继续通过继承环境传递。
 - 数据目录仍默认 `%APPDATA%\briefing-card`（可由 `BRIEFING_DATA_DIR` 覆盖）；离线/在线开关（`BRIEFING_OFFLINE`）、令牌、无 `Origin`、
   日志脱敏、`openLogs`、外链白名单、窗口/托盘等行为与开发期一致。
 

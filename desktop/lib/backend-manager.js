@@ -358,7 +358,7 @@ class BackendManager extends EventEmitter {
    * @param {boolean} [options.offline]
    * @param {string} [options.javaPath]
    * @param {string} [options.cwd]
-   * @param {string} [options.promptPath]       LLM 提示词路径（作 BRIEFING_LLM_PROMPT_PATH 默认值，显式环境变量优先）
+   * @param {string} [options.promptPath]       LLM 提示词绝对路径（唯一来源；直接作为 BRIEFING_LLM_PROMPT_PATH 传给子进程）
    * @param {number} [options.startupTimeoutMs]
    * @param {number} [options.pollIntervalMs]
    * @param {number} [options.healthTimeoutMs]
@@ -378,9 +378,11 @@ class BackendManager extends EventEmitter {
     this.offline = options.offline !== false;
     this.javaPath = options.javaPath || 'java';
     this.cwd = options.cwd;
+    // promptPath 由 runtime-paths.js 统一按“显式 env > bundled > dev”解析后传入；这里再规范化为绝对路径，
+    // 避免相对路径按 Java 子进程 cwd（打包期为 resourcesPath）解析而与主进程不一致。
     this.promptPath =
       typeof options.promptPath === 'string' && options.promptPath.trim().length > 0
-        ? options.promptPath.trim()
+        ? path.resolve(options.promptPath.trim())
         : null;
     this.startupTimeoutMs = Number.isFinite(options.startupTimeoutMs)
       ? options.startupTimeoutMs
@@ -663,14 +665,12 @@ class BackendManager extends EventEmitter {
       BRIEFING_OFFLINE: this.offline ? 'true' : 'false',
     };
 
-    // 提示词路径优先级：显式环境变量 > 调用方提供的 bundled/dev 默认路径（promptPath）。
-    // 其它 BRIEFING_LLM_*（API key/base URL/model 等）通过 ...process.env 原样继承给 Java。
-    const explicitPromptPath =
-      typeof process.env.BRIEFING_LLM_PROMPT_PATH === 'string' &&
-      process.env.BRIEFING_LLM_PROMPT_PATH.trim().length > 0
-        ? process.env.BRIEFING_LLM_PROMPT_PATH.trim()
-        : null;
-    const promptPath = explicitPromptPath || this.promptPath || null;
+    // 提示词路径：只使用已解析的绝对路径 this.promptPath（main 传入的 runtime-paths 结果：
+    // 显式 BRIEFING_LLM_PROMPT_PATH > bundled > dev 已在那里完成解析）。
+    // 不再读取原始提示词环境变量，防止相对路径按 Java 子进程 cwd 二次解析造成不一致；
+    // promptPath 为空时不设置该环境变量（并清除从父进程继承的原始值）。
+    // 其它 BRIEFING_LLM_*（API key/base URL/model 等）继续通过 ...process.env 原样继承给 Java。
+    const promptPath = this.promptPath || null;
     if (promptPath) env.BRIEFING_LLM_PROMPT_PATH = promptPath;
     else delete env.BRIEFING_LLM_PROMPT_PATH;
 

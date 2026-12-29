@@ -724,7 +724,7 @@ test('backend-manager: offline=false 时传递 BRIEFING_OFFLINE=false，默认 t
   await defaultHarness.manager.stop();
 });
 
-test('backend-manager: promptPath 作为 BRIEFING_LLM_PROMPT_PATH 传给子进程，显式环境变量优先', async () => {
+test('backend-manager: promptPath 始终以绝对路径传给子进程，不被原始环境变量覆盖', async () => {
   const previousPrompt = process.env.BRIEFING_LLM_PROMPT_PATH;
   const previousApiKey = process.env.BRIEFING_LLM_API_KEY;
   try {
@@ -737,6 +737,7 @@ test('backend-manager: promptPath 作为 BRIEFING_LLM_PROMPT_PATH 传给子进�
     assert.equal(h.manager.getLastLaunchInfo(), null);
     await h.manager.start();
     assert.equal(h.spawnCalls[0].opts.env.BRIEFING_LLM_PROMPT_PATH, bundledPrompt);
+    assert.equal(path.isAbsolute(h.spawnCalls[0].opts.env.BRIEFING_LLM_PROMPT_PATH), true);
     const launch = h.manager.getLastLaunchInfo();
     assert.equal(launch.promptPath, bundledPrompt);
     assert.equal(launch.javaPath, 'java');
@@ -752,24 +753,38 @@ test('backend-manager: promptPath 作为 BRIEFING_LLM_PROMPT_PATH 传给子进�
     assert.equal(Object.keys(launch).includes('token'), false);
     await h.manager.stop();
 
-    // 显式环境变量覆盖 bundled/dev 的 promptPath
-    const customPrompt = path.join('D:', 'custom', 'my prompt.txt');
-    process.env.BRIEFING_LLM_PROMPT_PATH = customPrompt;
+    // 原始相对 BRIEFING_LLM_PROMPT_PATH 不再覆盖 promptPath（显式 env 的优先级由 runtime-paths.js 统一处理）
+    const rawRelative = path.join('relative', 'my prompt.txt');
+    process.env.BRIEFING_LLM_PROMPT_PATH = rawRelative;
     const h2 = createHarness({ promptPath: bundledPrompt });
     await h2.manager.start();
-    assert.equal(h2.spawnCalls[0].opts.env.BRIEFING_LLM_PROMPT_PATH, customPrompt);
-    assert.equal(h2.manager.getLastLaunchInfo().promptPath, customPrompt);
+    assert.equal(h2.spawnCalls[0].opts.env.BRIEFING_LLM_PROMPT_PATH, bundledPrompt);
+    assert.notEqual(h2.spawnCalls[0].opts.env.BRIEFING_LLM_PROMPT_PATH, rawRelative);
+    assert.equal(h2.manager.getLastLaunchInfo().promptPath, bundledPrompt);
     await h2.manager.stop();
 
-    // 其它 LLM 环境变量（API key/base URL/model）原样继承给子进程
-    process.env.BRIEFING_LLM_API_KEY = 'test-key-not-logged';
+    // promptPath 选项为相对路径时也会规范化为绝对路径，子进程 env 与 launchInfo 一致
     delete process.env.BRIEFING_LLM_PROMPT_PATH;
-    const h3 = createHarness();
+    const relativeOption = path.join('relative', 'prompts', 'morning.txt');
+    const expectedAbsolute = path.resolve(relativeOption);
+    process.env.BRIEFING_LLM_API_KEY = 'test-key-not-logged';
+    const h3 = createHarness({ promptPath: relativeOption });
     await h3.manager.start();
+    assert.equal(h3.spawnCalls[0].opts.env.BRIEFING_LLM_PROMPT_PATH, expectedAbsolute);
+    assert.equal(path.isAbsolute(h3.spawnCalls[0].opts.env.BRIEFING_LLM_PROMPT_PATH), true);
+    assert.equal(h3.manager.getLastLaunchInfo().promptPath, expectedAbsolute);
+    // 其它 LLM 环境变量（API key/base URL/model）原样继承给子进程
     assert.equal(h3.spawnCalls[0].opts.env.BRIEFING_LLM_API_KEY, 'test-key-not-logged');
-    assert.equal('BRIEFING_LLM_PROMPT_PATH' in h3.spawnCalls[0].opts.env, false);
-    assert.equal(h3.manager.getLastLaunchInfo().promptPath, null);
     await h3.manager.stop();
+
+    // promptPath 为空：不设置该 env，并清除父进程继承的原始值（即使父进程存在相对值也不透传）
+    process.env.BRIEFING_LLM_PROMPT_PATH = rawRelative;
+    const h4 = createHarness();
+    await h4.manager.start();
+    assert.equal('BRIEFING_LLM_PROMPT_PATH' in h4.spawnCalls[0].opts.env, false);
+    assert.equal(h4.manager.getLastLaunchInfo().promptPath, null);
+    assert.equal(h4.spawnCalls[0].opts.env.BRIEFING_LLM_API_KEY, 'test-key-not-logged');
+    await h4.manager.stop();
   } finally {
     if (previousPrompt === undefined) delete process.env.BRIEFING_LLM_PROMPT_PATH;
     else process.env.BRIEFING_LLM_PROMPT_PATH = previousPrompt;

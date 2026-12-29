@@ -268,8 +268,17 @@ test('main.js: 安全与启动配置符合要求（静态检查）', () => {
     'backend-manager 应按 offline 选项传 BRIEFING_OFFLINE=true/false',
   );
   assert.ok(
-    backendSource.includes('promptPath = explicitPromptPath || this.promptPath || null'),
-    'backend-manager 应让显式 BRIEFING_LLM_PROMPT_PATH 优先于 promptPath 选项',
+    backendSource.includes('const promptPath = this.promptPath || null;'),
+    'backend-manager 应只使用已解析的 promptPath 选项作为 BRIEFING_LLM_PROMPT_PATH',
+  );
+  assert.equal(
+    /process\.env\.BRIEFING_LLM_PROMPT_PATH/.test(backendSource),
+    false,
+    'backend-manager 不应直接读取原始 BRIEFING_LLM_PROMPT_PATH 环境变量（避免相对路径按子进程 cwd 解析）',
+  );
+  assert.ok(
+    runtimePathsSource.includes('explicitPrompt'),
+    'runtime-paths.js 应统一负责显式 BRIEFING_LLM_PROMPT_PATH 优先级与 path.resolve',
   );
   // LLM API key 仅由 Java 后端从继承的环境读取；桌面端主进程/preload 不直接读取或打印
   const preloadSource = fs.readFileSync(path.join(DESKTOP_DIR, 'preload.js'), 'utf8');

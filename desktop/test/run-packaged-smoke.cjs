@@ -48,26 +48,14 @@ function expectedFromFixture(fixture) {
 }
 
 function cleanEnv() {
-  const env = { ...process.env };
-  delete env.ELECTRON_RUN_AS_NODE;
-  for (const key of Object.keys(env)) {
-    if (key.startsWith('BRIEFING_SMOKE_')) delete env[key];
-  }
-  for (const key of [
-    'BRIEFING_EXTERNAL_SERVER',
-    'BRIEFING_LOCAL_TOKEN',
-    'BRIEFING_SERVER_JAR',
-    'BRIEFING_FIXTURES_DIR',
-    'BRIEFING_JAVA',
-    'BRIEFING_LLM_PROMPT_PATH',
-    'BRIEFING_LLM_API_KEY',
-    'DEEPSEEK_API_KEY',
-    'BRIEFING_OFFLINE',
-    'BRIEFING_DATA_DIR',
-    'BRIEFING_PORT',
-    'BRIEFING_STARTUP_TIMEOUT_MS',
-  ]) {
-    delete env[key];
+  // 隔离宿主环境中的所有 BRIEFING_* 变量（日志目录、调度器、LLM、采集器、离线开关、外部服务等），
+  // 只保留测试随后显式设置的值；同时移除 Electron 运行模式与 DeepSeek 备用密钥，避免污染测试或泄露凭据。
+  const env = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (key.startsWith('BRIEFING_')) continue;
+    if (key === 'ELECTRON_RUN_AS_NODE') continue;
+    if (key === 'DEEPSEEK_API_KEY') continue;
+    env[key] = value;
   }
   return env;
 }
@@ -134,17 +122,18 @@ function runPackaged(label, env, timeoutMs) {
       stderr += text;
       process.stderr.write(text);
     });
+    const pid = child.pid;
     child.once('error', (err) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve({ code: -1, signal: null, timedOut, stdout, stderr: `${stderr}\n${err.message}` });
+      resolve({ code: -1, signal: null, timedOut, stdout, stderr: `${stderr}\n${err.message}`, pid });
     });
     child.once('close', (code, signal) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve({ code, signal, timedOut, stdout, stderr });
+      resolve({ code, signal, timedOut, stdout, stderr, pid });
     });
   });
 }
@@ -165,13 +154,11 @@ function evaluateResult(label, run, result) {
   return passed;
 }
 
-function findResidualProcesses() {
-  const needle = UNPACKED_DIR.replace(/'/g, "''");
+function queryCandidateProcesses() {
   const ps = [
     "$ErrorActionPreference = 'SilentlyContinue'",
     "Get-CimInstance Win32_Process -Filter \"Name='AI-Briefing.exe' OR Name='java.exe' OR Name='electron.exe'\" |",
-    `  Where-Object { $_.CommandLine -and $_.CommandLine.IndexOf('${needle}', [System.StringComparison]::OrdinalIgnoreCase) -ge 0 } |`,
-    '  Select-Object ProcessId,Name,CommandLine | ConvertTo-Json -Compress',
+    '  Select-Object ProcessId,ParentProcessId,Name,CommandLine | ConvertTo-Json -Compress',
   ].join('\n');
   const res = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], {
     encoding: 'utf8',
@@ -189,17 +176,41 @@ function findResidualProcesses() {
   }
 }
 
-async function waitForNoResidualProcesses(label) {
+/**
+ * 只检查本次冒烟启动的打包应用（rootPid）及其后代进程，避免把同时运行的其它
+ * AI-Briefing 实例（例如用户/其它测试打开的 dist\win-unpacked\AI-Briefing.exe）误判为残留。
+ */
+function findResidualProcesses(rootPid) {
+  const snapshot = queryCandidateProcesses();
+  if (snapshot.error) return { error: snapshot.error, list: [] };
+  if (!Number.isInteger(rootPid) || rootPid <= 0) return { error: null, list: [] };
+  const descendants = new Set([rootPid]);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const proc of snapshot.list) {
+      if (!descendants.has(proc.ProcessId) && descendants.has(proc.ParentProcessId)) {
+        descendants.add(proc.ProcessId);
+        changed = true;
+      }
+    }
+  }
+  return { error: null, list: snapshot.list.filter((proc) => descendants.has(proc.ProcessId)) };
+}
+
+async function waitForNoResidualProcesses(label, rootPid) {
   let last = { error: null, list: [] };
   for (let attempt = 0; attempt < 8; attempt += 1) {
-    last = findResidualProcesses();
+    last = findResidualProcesses(rootPid);
     if (last.error) return { ok: false, message: `残留进程检查失败：${last.error}`, list: [] };
-    if (last.list.length === 0) return { ok: true, message: '无残留 Java/Electron 进程', list: [] };
+    if (last.list.length === 0) return { ok: true, message: '无残留 Java/Electron 进程（仅检查本次启动的进程树）', list: [] };
     await sleep(400);
   }
   return {
     ok: false,
-    message: `${label} 退出后仍有残留进程：${last.list.map((p) => `${p.Name}#${p.ProcessId}`).join(', ')}`,
+    message: `${label} 退出后仍有残留进程：${last.list
+      .map((p) => `${p.Name}#${p.ProcessId}(parent=${p.ParentProcessId})`)
+      .join(', ')}`,
     list: last.list,
   };
 }
@@ -266,6 +277,8 @@ async function scenarioHappy() {
   Object.assign(env, {
     BRIEFING_SMOKE_TEST: '1',
     BRIEFING_KEEP_OPEN: '1',
+    // 关闭调度器：避免补跑/定点任务引入时间依赖或额外后台生成。
+    BRIEFING_SCHEDULER_ENABLED: 'false',
     BRIEFING_DATA_DIR: dataDir,
     BRIEFING_PORT: String(port),
     BRIEFING_STARTUP_TIMEOUT_MS: '60000',
@@ -283,7 +296,7 @@ async function scenarioHappy() {
   let passed = evaluateResult('packaged/happy', run, result);
 
   const failures = [];
-  const residual = await waitForNoResidualProcesses('packaged/happy');
+  const residual = await waitForNoResidualProcesses('packaged/happy', run.pid);
   if (!residual.ok) failures.push(residual.message);
   else log(`packaged/happy · PASS：${residual.message}`);
 
@@ -342,6 +355,8 @@ async function scenarioOfflineEnv() {
     BRIEFING_SMOKE_TEST: '1',
     BRIEFING_KEEP_OPEN: '1',
     BRIEFING_OFFLINE: 'false',
+    // 显式关闭调度器：避免退出前启动补跑触发默认外网采集/LLM。
+    BRIEFING_SCHEDULER_ENABLED: 'false',
     BRIEFING_DATA_DIR: dataDir,
     BRIEFING_PORT: String(port),
     BRIEFING_STARTUP_TIMEOUT_MS: '30000',
@@ -355,7 +370,7 @@ async function scenarioOfflineEnv() {
   const result = readResult(resultFile);
   let passed = evaluateResult('packaged/env-check', run, result);
   const failures = [];
-  const residual = await waitForNoResidualProcesses('packaged/env-check');
+  const residual = await waitForNoResidualProcesses('packaged/env-check', run.pid);
   if (!residual.ok) failures.push(residual.message);
   else log(`packaged/env-check · PASS：${residual.message}`);
   for (const failure of failures) log(`packaged/env-check · FAIL：${failure}`);
@@ -363,6 +378,49 @@ async function scenarioOfflineEnv() {
   if (passed) cleanupDir(dir);
   else log(`packaged/env-check：保留临时目录 ${dir}`);
   return { name: 'packaged/env-check', ok: passed, dir };
+}
+
+async function scenarioRelativePrompt() {
+  const port = await getFreePort();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'briefing-packaged-prompt-'));
+  const dataDir = path.join(dir, 'data');
+  const resultFile = path.join(dir, 'result.json');
+  fs.mkdirSync(dataDir, { recursive: true });
+  // 相对路径：打包 exe 的 cwd 为 UNPACKED_DIR；主进程 runtime-paths 会解析为绝对路径，
+  // BackendManager 必须直接使用该绝对路径（不能按 Java 子进程 cwd=resources 再次解析）。
+  const relativePrompt = path.join('relative', 'prompts', 'morning.txt');
+  const expectedAbsolute = path.resolve(UNPACKED_DIR, relativePrompt);
+
+  const env = cleanEnv();
+  Object.assign(env, {
+    BRIEFING_SMOKE_TEST: '1',
+    BRIEFING_KEEP_OPEN: '1',
+    BRIEFING_OFFLINE: 'false',
+    BRIEFING_SCHEDULER_ENABLED: 'false',
+    BRIEFING_LLM_PROMPT_PATH: relativePrompt,
+    BRIEFING_DATA_DIR: dataDir,
+    BRIEFING_PORT: String(port),
+    BRIEFING_STARTUP_TIMEOUT_MS: '30000',
+    BRIEFING_SMOKE_RESULT_FILE: resultFile,
+    BRIEFING_SMOKE_SCENARIO: 'packaged-prompt',
+    BRIEFING_SMOKE_EXPECT_PACKAGED: '1',
+  });
+
+  log(
+    `packaged/prompt-path：启动 ${EXE_PATH}（相对 BRIEFING_LLM_PROMPT_PATH=${relativePrompt}，期望绝对路径 ${expectedAbsolute}）`,
+  );
+  const run = await runPackaged('packaged/prompt-path', env, 60000);
+  const result = readResult(resultFile);
+  let passed = evaluateResult('packaged/prompt-path', run, result);
+  const failures = [];
+  const residual = await waitForNoResidualProcesses('packaged/prompt-path', run.pid);
+  if (!residual.ok) failures.push(residual.message);
+  else log(`packaged/prompt-path · PASS：${residual.message}`);
+  for (const failure of failures) log(`packaged/prompt-path · FAIL：${failure}`);
+  passed = passed && failures.length === 0;
+  if (passed) cleanupDir(dir);
+  else log(`packaged/prompt-path：保留临时目录 ${dir}`);
+  return { name: 'packaged/prompt-path', ok: passed, dir };
 }
 
 async function main() {
@@ -377,6 +435,7 @@ async function main() {
   const results = [];
   results.push(await scenarioHappy());
   results.push(await scenarioOfflineEnv());
+  results.push(await scenarioRelativePrompt());
 
   log('========== 打包冒烟汇总 ==========');
   for (const item of results) log(`${item.name}: ${item.ok ? 'SMOKE_PASSED' : 'SMOKE_FAILED'}`);

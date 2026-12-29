@@ -263,7 +263,7 @@ function attach(context) {
   // 打包运行时断言（仅 BRIEFING_SMOKE_EXPECT_PACKAGED=1 时启用）
   // -------------------------------------------------------------------------
 
-  function verifyPackagedRuntime(label, expectedOffline) {
+  function verifyPackagedRuntime(label, expectedOffline, options = {}) {
     const info = typeof context.getRuntimeInfo === 'function' ? context.getRuntimeInfo() : null;
     assert(info && info.isPackaged === true, `打包自测要求 app.isPackaged=true：${JSON.stringify(info)}`);
     const resources = info.resourcesPath;
@@ -271,22 +271,25 @@ function attach(context) {
     const expectedJava = path.join(resources, 'jre', 'bin', 'java.exe');
     const expectedJar = path.join(resources, 'server', 'briefing-server-0.1.0.jar');
     const expectedFixtures = path.join(resources, 'data', 'fixtures');
-    const expectedPrompt = path.join(resources, 'prompts', 'morning.txt');
+    const expectedPrompt = options.expectedPrompt || path.join(resources, 'prompts', 'morning.txt');
+    const promptSource = options.promptLabel || 'bundled resources';
 
     assert(info.serverJar === expectedJar, `serverJar 应来自 bundled resources：${info.serverJar}`);
     assert(info.fixturesDir === expectedFixtures, `fixturesDir 应来自 bundled resources：${info.fixturesDir}`);
-    assert(info.promptPath === expectedPrompt, `promptPath 应来自 bundled resources：${info.promptPath}`);
+    assert(info.promptPath === expectedPrompt, `promptPath 应来自 ${promptSource}：${info.promptPath}`);
+    assert(path.isAbsolute(info.promptPath), `runtimeInfo.promptPath 应为绝对路径：${info.promptPath}`);
     assert(info.javaPath === expectedJava, `javaPath 应为 bundled JRE：${info.javaPath}`);
     assert(info.cwd === resources, `打包期 cwd 应为 resourcesPath：${info.cwd}`);
     assert(!info.cwd.includes('app.asar'), `cwd 不应指向 app.asar：${info.cwd}`);
     assert(!info.serverJar.includes('app.asar'), `serverJar 不应位于 app.asar：${info.serverJar}`);
 
-    for (const [name, file] of [
+    const resourceFiles = [
       ['server jar', expectedJar],
       ['fixture briefing-latest.json', path.join(expectedFixtures, 'briefing-latest.json')],
-      ['prompt morning.txt', expectedPrompt],
       ['bundled java.exe', expectedJava],
-    ]) {
+    ];
+    if (!options.skipPromptExists) resourceFiles.push(['prompt morning.txt', expectedPrompt]);
+    for (const [name, file] of resourceFiles) {
       assert(fs.existsSync(file), `打包资源不存在（${name}）：${file}`);
     }
 
@@ -295,7 +298,8 @@ function attach(context) {
     assert(launch.javaPath === expectedJava, `实际启动未使用 bundled JRE：${launch.javaPath}`);
     assert(launch.serverJar === expectedJar, `实际启动未使用 bundled server jar：${launch.serverJar}`);
     assert(launch.fixturesDir === expectedFixtures, `实际启动未使用 bundled fixtures：${launch.fixturesDir}`);
-    assert(launch.promptPath === expectedPrompt, `传给子进程的 prompt 应指向 bundled prompt：${launch.promptPath}`);
+    assert(launch.promptPath === expectedPrompt, `传给子进程的 prompt 路径不符（应为 ${expectedPrompt}）：${launch.promptPath}`);
+    assert(path.isAbsolute(launch.promptPath), `launchInfo.promptPath 应为绝对路径：${launch.promptPath}`);
     assert(launch.offline === expectedOffline, `子进程 offline 应为 ${expectedOffline}，实际 ${launch.offline}`);
     assert(launch.cwd === resources, `子进程 cwd 应为 resourcesPath：${launch.cwd}`);
     assert(Array.isArray(launch.args) && launch.args[0] === '-jar' && launch.args[1] === expectedJar, `子进程参数应指向 bundled jar：${JSON.stringify(launch.args)}`);
@@ -1006,6 +1010,43 @@ function attach(context) {
     );
   }
 
+  // 相对 BRIEFING_LLM_PROMPT_PATH 解析一致性：runtime-paths.js 解析为绝对路径，BackendManager 不再二次解析。
+  async function runPackagedPromptCheck() {
+    assert(envFlag('BRIEFING_SMOKE_EXPECT_PACKAGED'), 'packaged-prompt 场景需要 BRIEFING_SMOKE_EXPECT_PACKAGED=1');
+    const raw = process.env.BRIEFING_LLM_PROMPT_PATH || '';
+    assert(raw.length > 0 && !path.isAbsolute(raw), `需要相对 BRIEFING_LLM_PROMPT_PATH，实际：${raw}`);
+    const expectedPrompt = path.resolve(raw);
+    await waitFor(
+      'Java 子进程已启动并记录启动信息',
+      async () => {
+        const launch = typeof context.getLastLaunchInfo === 'function' ? context.getLastLaunchInfo() : null;
+        return launch || null;
+      },
+      { timeoutMs: 20000, intervalMs: 100 },
+    );
+    verifyPackagedRuntime(
+      '打包相对 prompt 路径统一解析：runtimeInfo/launchInfo/子进程 env 一致且为绝对路径',
+      false,
+      { expectedPrompt, promptLabel: '解析后的绝对路径', skipPromptExists: true },
+    );
+    const info = context.getRuntimeInfo();
+    const launch = context.getLastLaunchInfo();
+    assert(
+      info.promptPath === launch.promptPath,
+      `runtimeInfo 与 launchInfo 的 promptPath 不一致：${info.promptPath} vs ${launch.promptPath}`,
+    );
+    assert(
+      info.promptPath === expectedPrompt,
+      `promptPath 应为 path.resolve(${JSON.stringify(raw)}) = ${expectedPrompt}，实际 ${info.promptPath}`,
+    );
+    assert(
+      launch.promptPath === expectedPrompt,
+      `子进程 env promptPath 应为 ${expectedPrompt}，实际 ${launch.promptPath}`,
+    );
+    assert(launch.promptPath !== raw, '子进程 env 不应保留原始相对路径');
+    record('相对 BRIEFING_LLM_PROMPT_PATH 在 runtimeInfo/launchInfo/子进程 env 三处一致且为绝对路径');
+  }
+
   app
     .whenReady()
     .then(async () => {
@@ -1017,6 +1058,8 @@ function attach(context) {
           await runStates();
         } else if (scenario === 'packaged-env') {
           await runPackagedEnvCheck();
+        } else if (scenario === 'packaged-prompt') {
+          await runPackagedPromptCheck();
         } else {
           await runHappy();
         }

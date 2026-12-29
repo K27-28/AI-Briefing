@@ -109,6 +109,20 @@ test('runtime-paths: 显式环境变量优先于 bundled 与 dev 默认值', () 
     existsSync: () => true,
   });
   assert.equal(commandJava.javaPath, 'custom-java');
+
+  // 相对 BRIEFING_LLM_PROMPT_PATH 在打包期/开发期都解析为绝对路径（作为唯一来源传给 BackendManager）
+  const relativePromptEnv = path.join('relative', 'prompt.txt');
+  for (const isPackaged of [true, false]) {
+    const rel = resolveRuntimePaths({
+      isPackaged,
+      resourcesPath: RESOURCES,
+      devRoot: DEV_ROOT,
+      env: { BRIEFING_LLM_PROMPT_PATH: relativePromptEnv },
+      existsSync: () => true,
+    });
+    assert.equal(rel.promptPath, path.resolve(relativePromptEnv));
+    assert.equal(path.isAbsolute(rel.promptPath), true);
+  }
 });
 
 test('runtime-paths: 空白环境变量视为未设置，回退默认路径', () => {
