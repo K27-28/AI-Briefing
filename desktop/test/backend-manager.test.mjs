@@ -725,7 +725,63 @@ test('backend-manager: sanitizeLogLine / 端口占用模式识别（纯函数）
   assert.equal(sanitizeLogLine('jar:nested:/D:/secret/app.jar/!BOOT-INF/classes/!/ started'), '<path> started');
   assert.equal(sanitizeLogLine('jar:file:/C:/secret/app.jar!/BOOT-INF'), '<path>');
   assert.equal(sanitizeLogLine('share \\\\server\\share\\file.txt'), 'share <path>');
+  assert.equal(sanitizeLogLine('share \\\\server\\Share (x86)\\My File.txt, end'), 'share <path>, end');
   assert.equal(sanitizeLogLine('C:\\secret\\a.db: permission denied'), '<path>: permission denied');
+
+  // 括号 (x86)、空格、逗号、分号组成的完整路径段必须整段替换，不残留路径片段
+  assert.equal(
+    sanitizeLogLine('jar at C:\\Program Files (x86)\\AI Briefing\\server.jar now'),
+    'jar at <path> now',
+  );
+  assert.equal(sanitizeLogLine('C:\\Program Files (x86)\\AI Briefing\\server.jar'), '<path>');
+  assert.equal(sanitizeLogLine('D:\\data\\a,b;c\\file.jar loaded'), '<path> loaded');
+  assert.equal(sanitizeLogLine('C:\\Program Files (x86)\\Foo, Bar; Baz\\app.jar'), '<path>');
+  assert.equal(sanitizeLogLine('C:\\Program Files\\Java\\bin\\java.exe -jar app.jar'), '<path> -jar app.jar');
+  assert.equal(sanitizeLogLine('load C:\\secret\\a.jar, then retry'), 'load <path>, then retry');
+  assert.equal(sanitizeLogLine('load C:\\secret\\a.jar; permission denied'), 'load <path>; permission denied');
+  assert.equal(sanitizeLogLine('jar:file:/C:/Program%20Files%20(x86)/app.jar!/BOOT-INF'), '<path>');
+  assert.equal(
+    sanitizeLogLine('jar:nested:/D:/Program Files (x86)/AI Briefing/app.jar/!BOOT-INF/classes/!/ started'),
+    '<path> started',
+  );
+  assert.equal(sanitizeLogLine('file:/home/user/.cache/app.jar'), '<path>');
+  assert.equal(sanitizeLogLine('file:///C:/Program Files (x86)/x.jar ok'), '<path> ok');
+
+  // POSIX 绝对路径（含空格/括号，如 macOS/Linux 用户目录、临时目录）
+  assert.equal(sanitizeLogLine('/home/user/.config/app/config.json'), '<path>');
+  assert.equal(sanitizeLogLine('open (see /Users/alice/Library/Application Support/App/file.txt)'), 'open (see <path>)');
+  assert.equal(sanitizeLogLine('at /home/user/app.js:12'), 'at <path>:12');
+  assert.equal(sanitizeLogLine('/opt/app/bin/run --flag'), '<path> --flag');
+  assert.equal(sanitizeLogLine('/tmp/foo, bar.txt done'), '<path> done');
+  assert.equal(sanitizeLogLine('/var/log/briefing/server.log'), '<path>');
+
+  // 已知路径（dataDir/serverJar 等）按完整字面量优先替换，即使不在通用根目录白名单内
+  assert.equal(
+    sanitizeLogLine('open /custom root/secret (x86)/file.bin end', ['/custom root/secret (x86)/file.bin']),
+    'open <path> end',
+  );
+  assert.equal(
+    sanitizeLogLine(
+      'copy C:\\Users\\Alice\\AppData\\Roaming\\briefing-card\\logs\\server.log ok',
+      ['C:\\Users\\Alice\\AppData\\Roaming\\briefing-card', 'C:\\Users\\Alice\\AppData\\Roaming\\briefing-card\\logs\\server.log'],
+    ),
+    'copy <path> ok',
+  );
+
+  // 不误伤普通日志：API 路径、URL（含查询串中的 /home/...）、日期、版本号、Java 栈
+  for (const safe of [
+    'GET /api/briefing/latest 200 OK',
+    'GET /api/todos',
+    'POST /api/briefing/generate',
+    'visit https://example.com/news/a?b=1',
+    'visit https://example.com/home/alice/profile?x=/home/bob',
+    'https://example.com/Users/alice/settings',
+    '2026/12/29 1.2.3 v2.0.0',
+    'at com.aibriefing.server.Foo(Foo.java:12)',
+    'Started BriefingServerApplication in 3.25 seconds (process running for 4.1)',
+  ]) {
+    assert.equal(sanitizeLogLine(safe), safe, `不应误伤：${safe}`);
+  }
 
   assert.equal(sanitizeLogLine('WARNING: A restricted method in java.lang.System has been called'), null);
   assert.equal(sanitizeLogLine('WARNING: Use --enable-native-access=ALL-UNNAMED to avoid a warning'), null);
@@ -785,6 +841,13 @@ test('backend-manager: 日志按行缓冲脱敏本地路径、丢弃 JVM 警告�
           child.stderr.write('jar:nested:/D:/secret/app.jar/!BOOT-INF/classes/!/ started\n');
           child.stderr.write('WARNING: Use --enable-native-access=ALL-UNNAMED to avoid a warning\n');
           child.stderr.write('C:\\Program Files\\Java\\bin\\java.exe -jar app.jar\n');
+          child.stdout.write('root C:\\Program Files (x86)\\AI Briefing\\server.jar done\n');
+          child.stdout.write('csv D:\\data\\a,b;c\\file.jar done\n');
+          child.stderr.write('nested jar:file:/C:/Program%20Files%20(x86)/app.jar!/BOOT-INF\n');
+          child.stderr.write('home /home/alice/.config/app/settings.json loaded\n');
+          child.stdout.write(`known ${path.join(DATA_DIR, 'logs', 'server.log')} ready\n`);
+          child.stdout.write('api GET /api/briefing/latest ok\n');
+          child.stdout.write('url https://example.com/people/profile?x=/docs/guide\n');
           // 末尾无换行：依赖退出/关闭时 flush
           child.stderr.write('partial tail D:/tail/path');
         }, 8);
@@ -823,7 +886,122 @@ test('backend-manager: 日志按行缓冲脱敏本地路径、丢弃 JVM 警告�
   // JVM 受限方法/native-access 警告行被丢弃
   assert.equal(/restricted method|native-access/i.test(log), false);
 
-  // 正常内容保留，令牌不落盘
+  // 加强脱敏：带 (x86)/空格/逗号/分号、编码 URI、POSIX、已知路径全部不残留原路径
+  assert.ok(log.includes('root <path> done'));
+  assert.ok(log.includes('csv <path> done'));
+  assert.ok(log.includes('nested <path>\n'));
+  assert.ok(log.includes('home <path> loaded'));
+  assert.ok(log.includes('known <path> ready'));
+  for (const forbidden of [
+    '(x86)',
+    'AI Briefing',
+    'a,b;c',
+    '/home/alice',
+    'D:/data',
+    'Program%20Files',
+    'briefing-manager-test',
+  ]) {
+    assert.equal(log.includes(forbidden), false, `日志不应残留路径片段：${forbidden}`);
+  }
+
+  // 正常内容保留（含 URL 查询串），令牌不落盘
   assert.ok(log.includes('visit https://example.com/news/a?b=1'));
+  assert.ok(log.includes('api GET /api/briefing/latest ok'));
+  assert.ok(log.includes('url https://example.com/people/profile?x=/docs/guide'));
   assert.equal(log.includes('ab'.repeat(32)), false);
+});
+
+test('backend-manager: exit 不关闭日志，close 前到达的尾部输出仍写入并在 close 时 flush/关闭', async () => {
+  const capture = createCaptureStream();
+  const fakeFs = {
+    existsSync: (p) => p === JAR,
+    mkdirSync: () => {},
+    createWriteStream: () => capture,
+  };
+  const stdout = new PassThrough();
+  const stderr = new PassThrough();
+  const h = createHarness({
+    fs: fakeFs,
+    startupTimeoutMs: 5000,
+    pollIntervalMs: 10,
+    healthCheck: async () => false,
+    spawn: (cmd, args, opts) => {
+      h.spawnCalls.push({ cmd, args, opts });
+      const child = new FakeChild({ stdout, stderr });
+      h.children.push(child);
+      return child;
+    },
+  });
+
+  const startPromise = h.manager.start();
+  await sleep(15);
+  assert.equal(h.children.length, 1);
+  const child = h.children[0];
+
+  stdout.write('before exit line\n');
+  child.exitNow(3, null);
+  const result = await startPromise;
+  assert.equal(result.state, 'failed');
+  assert.match(result.message, /后端进程启动失败（退出码 3）/);
+
+  // exit 后 close 前：日志流保持打开，尾部输出继续按行脱敏写入
+  assert.equal(capture.ended, false);
+  stdout.write('after exit stdout C:\\Program Files (x86)\\tail\\a.log');
+  stderr.write('\nafter exit stderr /home/alice/tail.log\n');
+  await sleep(20);
+  assert.equal(capture.ended, false);
+
+  child.emit('close', 3, null);
+  assert.equal(capture.ended, true);
+  const log = capture.text();
+  assert.ok(log.includes('before exit line'));
+  assert.ok(log.includes('after exit stdout <path>\n'));
+  assert.ok(log.includes('after exit stderr <path>\n'));
+  assert.equal(log.includes('C:\\Program Files'), false);
+  assert.equal(log.includes('/home/alice'), false);
+
+  // close 后诊断缓存与日志状态已清理：迟到输出不再写入
+  stderr.write('too late after close\n');
+  stdout.write('too late stdout\n');
+  await sleep(15);
+  assert.equal(capture.text().includes('too late'), false);
+  assert.equal(capture.ended, true);
+});
+
+test('backend-manager: 启动超时后 close 事件清理日志流与诊断缓存', async () => {
+  const capture = createCaptureStream();
+  const fakeFs = {
+    existsSync: (p) => p === JAR,
+    mkdirSync: () => {},
+    createWriteStream: () => capture,
+  };
+  const stdout = new PassThrough();
+  const stderr = new PassThrough();
+  const h = createHarness({
+    fs: fakeFs,
+    startupTimeoutMs: 40,
+    pollIntervalMs: 10,
+    healthCheck: async () => false,
+    spawn: (cmd, args, opts) => {
+      h.spawnCalls.push({ cmd, args, opts });
+      const child = new FakeChild({ stdout, stderr });
+      h.children.push(child);
+      return child;
+    },
+  });
+
+  const result = await h.manager.start();
+  assert.equal(result.state, 'failed');
+  assert.match(result.message, /本地服务启动超时/);
+  // 超时清理杀死了子进程；exit 后仍等待 close 才关闭日志
+  assert.equal(h.children[0].killed, true);
+  stdout.write('timeout tail line');
+  await sleep(10);
+  h.children[0].emit('close', 0, null);
+  assert.equal(capture.ended, true);
+  const log = capture.text();
+  assert.ok(log.includes('timeout tail line'));
+  assert.equal(h.manager._logStates.size, 0);
+  assert.equal(h.manager._childDiagnostics.size, 0);
+  assert.equal(h.manager._logCloseTimers.size, 0);
 });

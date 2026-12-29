@@ -61,11 +61,12 @@ npm.cmd run test:smoke:mock # Electron 端到端冒烟（内置模拟后端，�
 npm.cmd run test:smoke      # Electron + 真实 Java 后端；jar 不存在时打印 SMOKE_SKIPPED 并退出 0
 ```
 
-- `npm test`（当前 60 项）覆盖：外链白名单（`url-policy`）、API 客户端请求头/无 `Origin`/包络与错误（本地 http 测试 server）、
+- `npm test`（当前 62 项）覆盖：外链白名单（`url-policy`）、API 客户端请求头/无 `Origin`/包络与错误（本地 http 测试 server）、
   后端管理器令牌/启动/超时/退出/重试（注入假进程与默认注入的 `checkPort`）、端口占用预检与 stdout/stderr 端口错误映射、
   健康检查归属确认（仅公开 `/api/health` 成功但受保护探测失败不算就绪、子进程退出不算就绪）、
-  日志行缓冲脱敏与 JVM 警告丢弃、`app:openLogs` IPC 与来源校验、preload 暴露面（vm 沙箱执行）、
-  全部 `contract/fixtures/briefing-latest.*.json` 的展示状态与 AQI/天气格式化规则。
+  日志行缓冲脱敏（含 `(x86)`/空格/逗号/分号路径、编码 URI、POSIX 路径、已知路径优先替换、JVM 警告丢弃）、
+  exit 后 close 前尾部输出仍写入并在 close/stop/启动失败时 flush 清理、`app:openLogs` IPC 与来源校验、
+  preload 暴露面（vm 沙箱执行）、全部 `contract/fixtures/briefing-latest.*.json` 的展示状态与 AQI/天气格式化规则。
 - `npm run test:smoke:mock` 依次运行：`happy`（渲染、桥接、外链拒绝、待办增删改与持久化、409、刷新与轮询）、
   `states`（用契约 fixture 切换 stale/running/evening/manual/empty/first-failed/generating 状态并校验文案）、
   `backend-down`（无后端时的降级界面、“重试”与“查看日志”、日志文件创建且冒烟下不拉起外部编辑器）。
@@ -92,9 +93,15 @@ npm.cmd run test:smoke      # Electron + 真实 Java 后端；jar 不存在时�
     退出时同样映射为上述提示（即使输出晚于 exit 事件到达）；其它退出仍保留“退出码/信号”提示；
   - 就绪检查除公开 `/api/health` 外，还使用本次启动的令牌请求 `GET /api/todos` 并校验返回为数组；
     并且只有本次启动的子进程仍存活时才进入 ready，避免把占用端口的其它服务误判为就绪。
-- **日志脱敏**：子进程 stdout/stderr 按行缓冲写入 `<DATA_DIR>/logs/server.log`（UTF-8 跨 chunk 安全，退出/关闭时 flush 尾部）；
-  写入前将 Windows 盘符绝对路径、`file:` / `jar:file:` / `jar:nested:` 中的本地路径与 UNC 路径替换为 `<path>`，
-  并丢弃包含 `restricted method` / `native-access` 的 JVM 警告行；普通日志与 `https://` URL 不受影响，令牌不会写入日志。
+- **日志脱敏与生命周期**：子进程 stdout/stderr 按行缓冲写入 `<DATA_DIR>/logs/server.log`（UTF-8 跨 chunk 安全）。
+  写入前先按 `dataDir`/`serverJar`/`fixturesDir`/日志路径等已知路径整段替换，再以起点查找 + 边界扫描替换完整路径段：
+  - Windows 盘符绝对路径（支持空格、`(x86)` 等括号、逗号/分号，如 `C:\Program Files (x86)\AI Briefing\server.jar` 整段变为 `<path>`）；
+  - `file:` / `jar:file:` / `jar:nested:` 中的本地路径（含 `%20` 编码与嵌套 `!` 后缀）与 UNC 路径；
+  - 常见本机 POSIX 根目录（`/home`、`/Users`、`/tmp`、`/var`、`/opt`、`/etc`、`/usr` 等）下的绝对路径；
+  - 丢弃包含 `restricted method` / `native-access` 的 JVM 警告行；
+  - `/api/...` 接口路径、`http(s)://` URL（含查询串）、日期、版本号与普通 Java 栈不受影响；令牌不会写入日志。
+  - `exit` 事件只做状态判定与端口冲突映射，不立即关闭日志；`close` 事件（stdio 全部结束）时 flush 剩余行缓冲、关闭日志流并清理诊断缓存，
+    因此退出后到达的管道尾部输出仍会进入 `server.log`。显式 `stop()`、spawn `error`、启动失败/超时会立即清理；另有 1s 兜底定时器防止 `close` 缺失时泄漏。
 - **统一 IPC 返回**：`{ ok: true, data }` 或 `{ ok: false, error: { code, message } }`；主进程校验待办入参、
   ID 与外链协议，并只信任主窗口 `webContents` 的调用。`window.briefing` 方法：`getLatestBriefing`、`refresh`、`getJob`、
   `listTodos`、`createTodo`、`updateTodo`、`deleteTodo`、`openExternal`、`notifyReady`、`getBackendStatus`、`retryBackend`、

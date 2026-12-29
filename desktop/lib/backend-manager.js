@@ -29,6 +29,7 @@ const DEFAULT_HEALTH_TIMEOUT_MS = 1500;
 const PORT_CHECK_HOST = '127.0.0.1';
 const MAX_STDERR_TAIL = 32 * 1024;
 const PATH_PLACEHOLDER = '<path>';
+const LOG_CLOSE_FALLBACK_MS = 1000;
 
 // JVM 24+ 的受限方法/native-access 警告通常带本机路径，整行丢弃。
 const LOG_NOISE_RE = /restricted method|native[- ]access/i;
@@ -41,21 +42,17 @@ const PORT_CONFLICT_PATTERNS = [
 ];
 
 // 路径脱敏（按行应用）：
-// - file:/...、jar:file:/...、jar:nested:/... 形式的本地 URI
-// - Windows 盘符绝对路径（含常见带空格目录，如 C:\Program Files\...）
-// - UNC 路径 \\server\share\...
-// 盘符路径前的负向断言避免把 https:// 这类 URL 误当成本地路径。
-const PATH_CONTINUATION =
-  '(?:[ \\t]+(?=[^\\s"\'<>|()\\[\\],;:]*(?:[\\\\/]|\\.[A-Za-z0-9]{1,8}(?:$|[\\s,;:!?)\\]])))[^\\s"\'<>|()\\[\\],;:]+)*';
-const URI_PATH_RE = new RegExp(
-  `(?<![A-Za-z0-9])(?:jar:nested:|jar:file:|file:)[^\\s"\'<>|()\\[\\],;]+${PATH_CONTINUATION}`,
-  'gi',
-);
-const WIN_PATH_RE = new RegExp(
-  `(?<![A-Za-z0-9])[A-Za-z]:[\\\\/][^\\s"\'<>|()\\[\\],;:]+${PATH_CONTINUATION}`,
-  'g',
-);
-const UNC_PATH_RE = new RegExp(`\\\\\\\\[^\\s"\'<>|()\\[\\],;:]+${PATH_CONTINUATION}`, 'g');
+// 1. 先用 dataDir/serverJar/fixturesDir 等已知路径做整段字面量替换；
+// 2. 再按起点查找 + 边界扫描替换完整路径段（支持空格、括号 (x86)、逗号/分号、百分号编码等）。
+// 查找器只负责定位路径起点；终点由 scanPathEnd 计算，避免像正则片段那样在括号/逗号处截断。
+const URI_PATH_FINDER = /(?<![A-Za-z0-9])(?:jar:nested:|jar:file:|file:)/gi;
+const WINDOWS_PATH_FINDER = /(?<![A-Za-z0-9])[A-Za-z]:[\\/]/g;
+const UNC_PATH_FINDER = /(?<![A-Za-z0-9\\])\\\\/g;
+// POSIX 仅脱敏常见本机根目录（/home、/Users、/tmp 等），避免误伤 /api/...、URL、日期、版本号。
+const POSIX_PATH_FINDER =
+  /(?<![A-Za-z0-9._~:/\\-])\/(?:home|Users|root|tmp|var|opt|etc|usr|mnt|media|srv|private|Volumes|Library|Applications|System|proc|sys|dev)(?=\/)/g;
+const PATH_HARD_STOP = new Set(['"', "'", '<', '>', '|', '\n', '\r']);
+const TRAILING_PATH_PUNCTUATION = new Set([',', ';']);
 
 function delay(ms) {
   return new Promise((resolve) => {
@@ -136,24 +133,207 @@ function stderrIndicatesPortConflict(text) {
   return PORT_CONFLICT_PATTERNS.some((pattern) => pattern.test(text));
 }
 
+function escapeRegExp(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** 已知本机路径（dataDir / serverJar / fixturesDir / 日志路径）优先做字面量整段替换。 */
+function replaceKnownPaths(text, knownPaths) {
+  let out = text;
+  if (!Array.isArray(knownPaths) || knownPaths.length === 0) return out;
+  const flags = process.platform === 'win32' ? 'gi' : 'g';
+  // 长路径优先，避免父目录先替换后把子路径切成 "\logs\server.log" 残留片段。
+  const ordered = [...new Set(knownPaths.filter((p) => typeof p === 'string' && p.length >= 4))].sort(
+    (a, b) => b.length - a.length,
+  );
+  for (const rawPath of ordered) {
+    const variants = new Set([rawPath, rawPath.replace(/\\/g, '/')]);
+    for (const variant of variants) {
+      if (!variant || variant.length < 4) continue;
+      out = out.replace(new RegExp(escapeRegExp(variant), flags), PATH_PLACEHOLDER);
+    }
+  }
+  return out;
+}
+
+/**
+ * 空格/制表符后是否仍属于同一路径：
+ * - 支持 Program Files、(x86) 等多词目录（向前看，在硬边界/冒号前找到路径分隔符即可）；
+ * - 支持文件名内部空格（如 "my file.txt"：当前路径段尚无扩展名，而下一词形如 name.ext）。
+ * - 不吞掉 "-jar" 这类命令行开关或普通英文句子。
+ */
+function looksLikePathContinuation(text, whitespaceIndex, consumed) {
+  const len = text.length;
+  let j = whitespaceIndex;
+  while (j < len && (text[j] === ' ' || text[j] === '\t')) j += 1;
+  if (j >= len) return false;
+  const next = text[j];
+  if (PATH_HARD_STOP.has(next) || next === ')' || next === ']' || next === '-') return false;
+
+  let k = j;
+  let parenDepth = 0;
+  const limit = Math.min(len, j + 160);
+  while (k < limit) {
+    const ch = text[k];
+    if (PATH_HARD_STOP.has(ch) || ch === ':') break;
+    if (ch === '(') {
+      parenDepth += 1;
+      k += 1;
+      continue;
+    }
+    if (ch === ')') {
+      if (parenDepth > 0) {
+        parenDepth -= 1;
+        k += 1;
+        continue;
+      }
+      break;
+    }
+    if (ch === ']') break;
+    if (ch === '\\' || ch === '/') return true;
+    k += 1;
+  }
+
+  let wordEnd = j;
+  while (
+    wordEnd < len &&
+    !/\s/.test(text[wordEnd]) &&
+    !PATH_HARD_STOP.has(text[wordEnd]) &&
+    text[wordEnd] !== ')' &&
+    text[wordEnd] !== ']'
+  ) {
+    wordEnd += 1;
+  }
+  const nextWord = text.slice(j, wordEnd);
+  const lastSep = Math.max(consumed.lastIndexOf('\\'), consumed.lastIndexOf('/'));
+  const lastSegment = consumed.slice(lastSep + 1);
+  if (/\.[A-Za-z0-9]{1,8}$/.test(lastSegment)) return false;
+  return /^[^\s]*\.[A-Za-z0-9]{1,8}[,;:!?]*$/.test(nextWord);
+}
+
+/**
+ * 从 from 开始扫描完整路径段，返回结束下标（不含）。
+ * 括号按配对处理：路径内部的 "(x86)" 会被吞掉，而包裹路径的 ")" / "]" 会保留下来。
+ */
+function scanPathEnd(text, from, options) {
+  const len = text.length;
+  let i = from;
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  while (i < len) {
+    const ch = text[i];
+    if (PATH_HARD_STOP.has(ch)) break;
+    if (!options.allowQuestion && (ch === '?' || ch === '*')) break;
+    if (!options.allowColon && ch === ':') break;
+    if (ch === '(') {
+      parenDepth += 1;
+      i += 1;
+      continue;
+    }
+    if (ch === ')') {
+      if (parenDepth > 0) {
+        parenDepth -= 1;
+        i += 1;
+        continue;
+      }
+      break;
+    }
+    if (ch === '[') {
+      bracketDepth += 1;
+      i += 1;
+      continue;
+    }
+    if (ch === ']') {
+      if (bracketDepth > 0) {
+        bracketDepth -= 1;
+        i += 1;
+        continue;
+      }
+      break;
+    }
+    if (ch === ' ' || ch === '\t') {
+      if (looksLikePathContinuation(text, i, text.slice(from, i))) {
+        i += 1;
+        continue;
+      }
+      break;
+    }
+    i += 1;
+  }
+  let end = i;
+  while (end > from && TRAILING_PATH_PUNCTUATION.has(text[end - 1])) end -= 1;
+  return end;
+}
+
+function collectHttpUrlRanges(text) {
+  const ranges = [];
+  const urlRe = /https?:\/\/[^\s"'<>]+/gi;
+  let match;
+  while ((match = urlRe.exec(text)) !== null) {
+    ranges.push([match.index, match.index + match[0].length]);
+  }
+  return ranges;
+}
+
+function redactWithScanner(text, finder, prefixLength, scanOptions, protectedRanges = []) {
+  if (!text) return text;
+  let out = '';
+  let last = 0;
+  finder.lastIndex = 0;
+  let match;
+  while ((match = finder.exec(text)) !== null) {
+    const start = match.index;
+    if (start < last) {
+      finder.lastIndex = start + 1;
+      continue;
+    }
+    if (protectedRanges.some(([rangeStart, rangeEnd]) => start >= rangeStart && start < rangeEnd)) {
+      finder.lastIndex = start + Math.max(1, match[0].length);
+      continue;
+    }
+    const from = start + prefixLength(match[0]);
+    const end = scanPathEnd(text, from, scanOptions);
+    if (end <= start) {
+      finder.lastIndex = start + Math.max(1, match[0].length);
+      continue;
+    }
+    out += text.slice(last, start) + PATH_PLACEHOLDER;
+    last = end;
+    finder.lastIndex = Math.max(end, start + 1);
+  }
+  if (last === 0) return text;
+  return out + text.slice(last);
+}
+
 /**
  * 日志行脱敏：替换本机路径占位符；JVM 受限方法/native-access 警告行返回 null（丢弃）。
  * @param {string} line
+ * @param {string[]} [knownPaths] 额外优先替换的已知本机路径
  * @returns {string | null}
  */
-function sanitizeLogLine(line) {
+function sanitizeLogLine(line, knownPaths = []) {
   if (typeof line !== 'string') return '';
   if (LOG_NOISE_RE.test(line)) return null;
-  let out = line;
-  if (/jar:nested:|jar:file:|file:/i.test(out)) {
-    out = out.replace(URI_PATH_RE, PATH_PLACEHOLDER);
-  }
-  if (/[A-Za-z]:[\\/]/.test(out)) {
-    out = out.replace(WIN_PATH_RE, PATH_PLACEHOLDER);
-  }
-  if (out.includes('\\\\')) {
-    out = out.replace(UNC_PATH_RE, PATH_PLACEHOLDER);
-  }
+  let out = replaceKnownPaths(line, knownPaths);
+  out = redactWithScanner(out, URI_PATH_FINDER, (m) => m.length, {
+    allowColon: true,
+    allowQuestion: true,
+  });
+  out = redactWithScanner(out, WINDOWS_PATH_FINDER, () => 3, {
+    allowColon: false,
+    allowQuestion: false,
+  });
+  out = redactWithScanner(out, UNC_PATH_FINDER, () => 2, {
+    allowColon: false,
+    allowQuestion: false,
+  });
+  out = redactWithScanner(
+    out,
+    POSIX_PATH_FINDER,
+    (m) => m.length,
+    { allowColon: false, allowQuestion: true },
+    collectHttpUrlRanges(out),
+  );
   return out;
 }
 
@@ -207,7 +387,20 @@ class BackendManager extends EventEmitter {
     this._token = this.external ? (options.externalToken || null) : null;
     this._child = null;
     this._logStates = new Map();
+    this._logCloseTimers = new Map();
     this._childDiagnostics = new Map();
+    // 已知本机路径优先整段替换（脱敏时忽略过短的根路径）。
+    const knownPaths = [];
+    for (const candidate of [
+      options.dataDir,
+      options.dataDir ? path.join(options.dataDir, 'logs') : null,
+      options.dataDir ? path.join(options.dataDir, 'logs', 'server.log') : null,
+      options.serverJar,
+      options.fixturesDir,
+    ]) {
+      if (typeof candidate === 'string' && candidate.length >= 4) knownPaths.push(candidate);
+    }
+    this._knownPaths = [...new Set(knownPaths)].sort((a, b) => b.length - a.length);
     this._lastExitedChild = null;
     this._lastExitWasGeneric = false;
     this._state = 'idle';
@@ -294,8 +487,16 @@ class BackendManager extends EventEmitter {
           /* ignore */
         }
       }
-      this._closeLogsFor(child, false);
-      this._forgetDiagnostics(child);
+      this._finalizeChildLogs(child);
+    }
+    // 兜底清理：也释放已 exit 但尚未等到 close 的旧子进程日志流/诊断缓存/兜底定时器。
+    const pending = new Set([
+      ...this._logStates.keys(),
+      ...this._childDiagnostics.keys(),
+      ...this._logCloseTimers.keys(),
+    ]);
+    for (const pendingChild of pending) {
+      this._finalizeChildLogs(pendingChild);
     }
     this._setState('stopped', '本地服务已停止');
   }
@@ -460,7 +661,8 @@ class BackendManager extends EventEmitter {
       child.once('error', (err) => {
         const portConflict = this._childHasPortConflict(child);
         if (this._child === child) this._child = null;
-        this._closeLogsFor(child, false);
+        // 启动/派生失败：立即 flush 并释放日志流与诊断缓存。
+        this._finalizeChildLogs(child);
         if (this._attempt !== attempt) return;
         const reason =
           err && err.code === 'ENOENT'
@@ -477,7 +679,9 @@ class BackendManager extends EventEmitter {
       child.once('exit', (code, signal) => {
         const portConflict = this._childHasPortConflict(child);
         if (this._child === child) this._child = null;
-        this._closeLogsFor(child, false);
+        // exit 只做状态判定：此时 stdio 管道可能仍有尾部数据未读完，不能立即关闭日志流；
+        // 日志在 close 事件（stdio 全部关闭）时统一 flush 并关闭，另设兜底定时器防止泄漏。
+        this._scheduleLogFallbackClose(child);
         if (this._attempt !== attempt) return;
         if (this._state !== 'starting' && this._state !== 'ready') return;
         if (portConflict) {
@@ -495,10 +699,9 @@ class BackendManager extends EventEmitter {
         );
       });
 
-      // 真实子进程在 stdio 完全关闭后触发 close：此时才释放 stderr 诊断缓冲，
-      // 这样即使端口占用信息晚于 exit 事件到达，也能升级提示文案。
+      // 子进程退出且 stdout/stderr 全部关闭后触发 close：flush 剩余行缓冲、关闭日志流、清理诊断缓存。
       child.once('close', () => {
-        this._forgetDiagnostics(child);
+        this._finalizeChildLogs(child);
       });
     }
     return child;
@@ -575,6 +778,29 @@ class BackendManager extends EventEmitter {
     this._childDiagnostics.delete(child);
   }
 
+  /** 若子进程只触发 exit 而迟迟没有 close（异常/桩进程），兜底释放日志流与诊断缓存。 */
+  _scheduleLogFallbackClose(child) {
+    if (this._logCloseTimers.has(child)) return;
+    if (!this._logStates.has(child) && !this._childDiagnostics.has(child)) return;
+    const timer = setTimeout(() => {
+      this._logCloseTimers.delete(child);
+      this._finalizeChildLogs(child);
+    }, LOG_CLOSE_FALLBACK_MS);
+    if (typeof timer.unref === 'function') timer.unref();
+    this._logCloseTimers.set(child, timer);
+  }
+
+  /** flush 剩余行缓冲并关闭日志流，同时清理诊断缓冲（close / error / stop / 兜底定时器共用）。 */
+  _finalizeChildLogs(child) {
+    const timer = this._logCloseTimers.get(child);
+    if (timer) {
+      clearTimeout(timer);
+      this._logCloseTimers.delete(child);
+    }
+    this._closeLogsFor(child, false);
+    this._forgetDiagnostics(child);
+  }
+
   _pushLogText(state, key, text) {
     if (!state.stream || state.closed) return;
     const part = state[key];
@@ -591,7 +817,7 @@ class BackendManager extends EventEmitter {
     if (!state.stream || state.closed) return;
     let line = rawLine;
     if (line.endsWith('\r')) line = line.slice(0, -1);
-    const sanitized = sanitizeLogLine(line);
+    const sanitized = sanitizeLogLine(line, this._knownPaths);
     if (sanitized === null) return;
     try {
       state.stream.write(`${sanitized}\n`);

@@ -350,6 +350,80 @@ class ApiContractIntegrationTest {
         assertEquals(ContractFixtures.fixture("error.not-found.json"), deleteBody);
     }
 
+    // ------------------------------------------------------------------ TRACE handling
+
+    private static void assertNoTraceReflection(RawHttpResponse response, String probe) {
+        String contentType = response.headers().getOrDefault("content-type", "");
+        assertTrue(contentType.startsWith("application/json"),
+                "TRACE must return JSON, was: " + contentType + " raw: " + response.raw());
+        assertFalse(contentType.contains("message/http"), "TRACE reflection Content-Type detected");
+        String rawLower = response.raw().toLowerCase(Locale.ROOT);
+        assertFalse(rawLower.contains("x-probe"), "response must not echo request headers: " + response.raw());
+        assertFalse(response.body().contains(probe),
+                "response body must not echo injected header: " + response.body());
+        assertFalse(rawLower.contains(TOKEN), "response must not echo the valid token");
+        assertFalse(rawLower.contains("trace /"), "response must not echo the TRACE request line");
+    }
+
+    @Test
+    void traceRequestsReturnJsonErrorEnvelopeWithoutReflection() throws Exception {
+        String probe = "trace-secret-probe-9f3a";
+
+        // TRACE /api/health without Origin or token: 401 (the health exemption is GET-only).
+        RawHttpResponse traceHealth = rawRequest("TRACE /api/health HTTP/1.1\r\nX-Probe: " + probe);
+        JsonNode traceHealthBody = assertContainerJsonError(traceHealth, 401, "UNAUTHORIZED");
+        assertEquals(ContractFixtures.fixture("error.unauthorized.json"), traceHealthBody);
+        assertNoTraceReflection(traceHealth, probe);
+
+        // TRACE /api/todos without token or with a wrong token: 401.
+        RawHttpResponse traceTodosNoToken = rawRequest("TRACE /api/todos HTTP/1.1\r\nX-Probe: " + probe);
+        assertContainerJsonError(traceTodosNoToken, 401, "UNAUTHORIZED");
+        assertNoTraceReflection(traceTodosNoToken, probe);
+        RawHttpResponse traceTodosWrongToken = rawRequest(
+                "TRACE /api/todos HTTP/1.1\r\nX-Briefing-Token: " + OTHER_TOKEN + "\r\nX-Probe: " + probe);
+        assertContainerJsonError(traceTodosWrongToken, 401, "UNAUTHORIZED");
+        assertNoTraceReflection(traceTodosWrongToken, probe);
+
+        // TRACE /api/* with a valid token and no Origin: 404 NOT_FOUND JSON envelope.
+        RawHttpResponse traceTodos = rawRequest(
+                "TRACE /api/todos HTTP/1.1\r\nX-Briefing-Token: " + TOKEN + "\r\nX-Probe: " + probe);
+        JsonNode traceTodosBody = assertContainerJsonError(traceTodos, 404, "NOT_FOUND");
+        assertEquals(ContractFixtures.fixture("error.not-found.json"), traceTodosBody);
+        assertNoTraceReflection(traceTodos, probe);
+        RawHttpResponse traceHealthWithToken = rawRequest(
+                "TRACE /api/health HTTP/1.1\r\nX-Briefing-Token: " + TOKEN + "\r\nX-Probe: " + probe);
+        assertEquals(ContractFixtures.fixture("error.not-found.json"),
+                assertContainerJsonError(traceHealthWithToken, 404, "NOT_FOUND"));
+        assertNoTraceReflection(traceHealthWithToken, probe);
+
+        // Origin wins for TRACE: 403 FORBIDDEN with or without a valid token.
+        RawHttpResponse traceWithOriginNoToken = rawRequest(
+                "TRACE /api/todos HTTP/1.1\r\nOrigin: http://localhost:3000\r\nX-Probe: " + probe);
+        JsonNode traceOriginBody = assertContainerJsonError(traceWithOriginNoToken, 403, "FORBIDDEN");
+        assertEquals(ContractFixtures.fixture("error.forbidden.json"), traceOriginBody);
+        assertNoTraceReflection(traceWithOriginNoToken, probe);
+        RawHttpResponse traceWithOriginAndToken = rawRequest(
+                "TRACE /api/health HTTP/1.1\r\nOrigin: http://localhost:3000\r\nX-Briefing-Token: " + TOKEN
+                        + "\r\nX-Probe: " + probe);
+        assertContainerJsonError(traceWithOriginAndToken, 403, "FORBIDDEN");
+        assertNoTraceReflection(traceWithOriginAndToken, probe);
+
+        // TRACE on non-/api paths is also intercepted and never reaches Servlet TRACE echo.
+        for (String target : new String[] {"/", "/index.html", "/error", "/api"}) {
+            String headers = target.equals("/api")
+                    ? "\r\nX-Briefing-Token: " + TOKEN + "\r\nX-Probe: " + probe
+                    : "\r\nX-Probe: " + probe;
+            RawHttpResponse trace = rawRequest("TRACE " + target + " HTTP/1.1" + headers);
+            JsonNode body = assertContainerJsonError(trace, 404, "NOT_FOUND");
+            assertEquals(ContractFixtures.fixture("error.not-found.json"), body);
+            assertNoTraceReflection(trace, probe);
+        }
+        RawHttpResponse rootWithOrigin = rawRequest(
+                "TRACE / HTTP/1.1\r\nOrigin: http://localhost:3000\r\nX-Probe: " + probe);
+        assertContainerJsonError(rootWithOrigin, 403, "FORBIDDEN");
+        assertNoTraceReflection(rootWithOrigin, probe);
+    }
+
     // ------------------------------------------------------------------ latest seeded behaviour
 
     @Test
