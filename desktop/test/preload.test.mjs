@@ -200,9 +200,16 @@ test('main.js: 安全与启动配置符合要求（静态检查）', () => {
   expectPattern(/BRIEFING_DATA_DIR/, '数据目录覆盖');
   expectPattern(/BRIEFING_EXTERNAL_SERVER/, '外部服务模式');
   expectPattern(/BRIEFING_LOCAL_TOKEN/, '外部服务令牌');
-  expectPattern(/BRIEFING_FIXTURES_DIR/, 'fixtures 目录');
-  expectPattern(/BRIEFING_SERVER_JAR/, 'jar 覆盖');
-  expectPattern(/'briefing-server-0\.1\.0\.jar'/, '默认 jar 文件名');
+  expectPattern(/resolveRuntimePaths\(/, '运行时路径解析（开发/打包）');
+  expectPattern(/isPackaged:\s*app\.isPackaged/, '使用 app.isPackaged 区分开发/打包');
+  expectPattern(/resourcesPath:\s*process\.resourcesPath/, '打包资源根 process.resourcesPath');
+  expectPattern(/fixturesDir:\s*runtime\.fixturesDir/, 'fixtures 使用运行时路径');
+  expectPattern(/serverJar:\s*runtime\.serverJar/, 'serverJar 使用运行时路径');
+  expectPattern(/promptPath:\s*runtime\.promptPath\b/, 'promptPath 传给 BackendManager');
+  expectPattern(/javaPath:\s*runtime\.javaPath/, 'javaPath 使用运行时路径');
+  expectPattern(/cwd:\s*runtime\.cwd/, 'cwd 使用运行时路径');
+  expectPattern(/getRuntimeInfo:/, 'smoke hook 读取运行时路径信息');
+  expectPattern(/getLastLaunchInfo:/, 'smoke hook 读取最近启动诊断');
   expectPattern(/isOfflineMode/, '离线模式解析（默认 true，仅 BRIEFING_OFFLINE=false 启用在线）');
   expectPattern(
     /offline:\s*isOfflineMode\(process\.env\.BRIEFING_OFFLINE\)/,
@@ -229,6 +236,21 @@ test('main.js: 安全与启动配置符合要求（静态检查）', () => {
   // 主进程不得把令牌写进日志/状态
   assert.equal(/console\.(log|error|warn)\([^)]*token/i.test(mainSource), false);
 
+  const runtimePathsSource = fs.readFileSync(path.join(DESKTOP_DIR, 'lib', 'runtime-paths.js'), 'utf8');
+  for (const [pattern, label] of [
+    [/BRIEFING_SERVER_JAR/, 'BRIEFING_SERVER_JAR 覆盖'],
+    [/BRIEFING_FIXTURES_DIR/, 'BRIEFING_FIXTURES_DIR 覆盖'],
+    [/BRIEFING_LLM_PROMPT_PATH/, 'BRIEFING_LLM_PROMPT_PATH 覆盖'],
+    [/BRIEFING_JAVA/, 'BRIEFING_JAVA 覆盖'],
+    [/'server', SERVER_JAR_NAME/, 'bundled server jar 路径'],
+    [/'data', 'fixtures'/, 'bundled fixtures 路径'],
+    [/'prompts', 'morning\.txt'/, 'bundled prompt 路径'],
+    [/'jre', 'bin', 'java\.exe'/, 'bundled JRE 路径'],
+    [/briefing-server-0\.1\.0\.jar/, 'jar 文件名'],
+  ]) {
+    assert.ok(pattern.test(runtimePathsSource), `runtime-paths.js 缺少配置：${label}`);
+  }
+
   const backendSource = fs.readFileSync(path.join(DESKTOP_DIR, 'lib', 'backend-manager.js'), 'utf8');
   for (const name of [
     'BRIEFING_LOCAL_TOKEN',
@@ -236,14 +258,29 @@ test('main.js: 安全与启动配置符合要求（静态检查）', () => {
     'BRIEFING_FIXTURES_DIR',
     'BRIEFING_PORT',
     'BRIEFING_OFFLINE',
+    'BRIEFING_LLM_PROMPT_PATH',
   ]) {
-    assert.ok(backendSource.includes(`${name}:`), `backend-manager 应传递环境变量 ${name}`);
+    assert.ok(backendSource.includes(`${name}:`) || backendSource.includes(name), `backend-manager 应处理环境变量 ${name}`);
   }
   // backend-manager 对 offline=false 必须向子进程传 'false'，默认传 'true'
   assert.ok(
     backendSource.includes("BRIEFING_OFFLINE: this.offline ? 'true' : 'false'"),
     'backend-manager 应按 offline 选项传 BRIEFING_OFFLINE=true/false',
   );
+  assert.ok(
+    backendSource.includes('promptPath = explicitPromptPath || this.promptPath || null'),
+    'backend-manager 应让显式 BRIEFING_LLM_PROMPT_PATH 优先于 promptPath 选项',
+  );
+  // LLM API key 仅由 Java 后端从继承的环境读取；桌面端主进程/preload 不直接读取或打印
+  const preloadSource = fs.readFileSync(path.join(DESKTOP_DIR, 'preload.js'), 'utf8');
+  for (const [source, label] of [
+    [mainSource, 'main.js'],
+    [backendSource, 'backend-manager.js'],
+    [preloadSource, 'preload.js'],
+  ]) {
+    assert.equal(source.includes('BRIEFING_LLM_API_KEY'), false, `${label} 不应直接读取 BRIEFING_LLM_API_KEY`);
+    assert.equal(source.includes('DEEPSEEK_API_KEY'), false, `${label} 不应直接读取 DEEPSEEK_API_KEY`);
+  }
 });
 
 test('渲染进程: 不使用 innerHTML 等危险注入方式，HTML 无内联脚本/事件', () => {

@@ -26,6 +26,7 @@ const {
 const { ApiClient } = require('./lib/api-client');
 const { BackendManager, DEFAULT_STARTUP_TIMEOUT_MS, isOfflineMode } = require('./lib/backend-manager');
 const { CHANNELS, registerIpcHandlers } = require('./lib/ipc-handlers');
+const { resolveRuntimePaths } = require('./lib/runtime-paths');
 
 const APP_NAME = 'briefing-card';
 const APP_USER_MODEL_ID = 'com.aibriefing.briefingcard';
@@ -40,8 +41,7 @@ const RENDERER_INDEX = path.join(__dirname, 'renderer', 'index.html');
 const ASSETS_DIR = path.join(__dirname, 'assets');
 const TRAY_ICON_PATH = path.join(ASSETS_DIR, 'tray.png');
 const APP_ICON_PATH = path.join(ASSETS_DIR, 'icon.png');
-const DEFAULT_SERVER_JAR = path.join(__dirname, '..', 'server', 'target', 'briefing-server-0.1.0.jar');
-const DEFAULT_FIXTURES_DIR = path.join(__dirname, '..', 'data', 'fixtures');
+const DEV_ROOT = path.join(__dirname, '..');
 
 /** @type {BrowserWindow | null} */
 let mainWindow = null;
@@ -75,6 +75,20 @@ function parsePort(value) {
 function parsePositiveNumber(value, fallback) {
   const number = Number(value);
   return Number.isFinite(number) && number > 0 ? number : fallback;
+}
+
+/**
+ * 运行时资源路径：开发期使用仓库内 server/target、data/fixtures、prompts 与 PATH 中的 java；
+ * 打包期默认使用 process.resourcesPath 下的 bundled server/fixtures/prompts/JRE，显式环境变量优先。
+ */
+function getRuntimePaths() {
+  return resolveRuntimePaths({
+    isPackaged: app.isPackaged,
+    resourcesPath: process.resourcesPath,
+    devRoot: DEV_ROOT,
+    env: process.env,
+    existsSync: fs.existsSync,
+  });
 }
 
 function resolveDataDir() {
@@ -293,25 +307,20 @@ function quitApplication() {
 function buildBackendOptions() {
   const external = envFlag('BRIEFING_EXTERNAL_SERVER');
   const port = parsePort(process.env.BRIEFING_PORT) || DEFAULT_PORT;
-  const fixturesOverride = process.env.BRIEFING_FIXTURES_DIR;
-  const jarOverride = process.env.BRIEFING_SERVER_JAR;
+  const runtime = getRuntimePaths();
   return {
     port,
     external,
     externalToken: external ? process.env.BRIEFING_LOCAL_TOKEN || null : null,
     dataDir: DATA_DIR,
-    fixturesDir:
-      typeof fixturesOverride === 'string' && fixturesOverride.trim()
-        ? path.resolve(fixturesOverride.trim())
-        : DEFAULT_FIXTURES_DIR,
-    serverJar:
-      typeof jarOverride === 'string' && jarOverride.trim()
-        ? path.resolve(jarOverride.trim())
-        : DEFAULT_SERVER_JAR,
+    fixturesDir: runtime.fixturesDir,
+    serverJar: runtime.serverJar,
+    // 显式 BRIEFING_LLM_PROMPT_PATH > 打包内置 prompts > 开发期 prompts；由 BackendManager 传给 Java 子进程。
+    promptPath: runtime.promptPath,
     // 默认离线（true，使用离线 fixture）；仅显式 BRIEFING_OFFLINE=false 时启用在线采集。
     offline: isOfflineMode(process.env.BRIEFING_OFFLINE),
-    javaPath: process.env.BRIEFING_JAVA || 'java',
-    cwd: path.join(__dirname, '..'),
+    javaPath: runtime.javaPath,
+    cwd: runtime.cwd,
     startupTimeoutMs: parsePositiveNumber(
       process.env.BRIEFING_STARTUP_TIMEOUT_MS,
       DEFAULT_STARTUP_TIMEOUT_MS,
@@ -423,6 +432,11 @@ async function onReady() {
         app,
         getWindow: () => mainWindow,
         getBackendStatus: () => (backendManager ? backendManager.status : null),
+        getRuntimeInfo: () => ({ ...getRuntimePaths(), dataDir: DATA_DIR, logFilePath: LOG_FILE_PATH }),
+        getLastLaunchInfo: () =>
+          backendManager && typeof backendManager.getLastLaunchInfo === 'function'
+            ? backendManager.getLastLaunchInfo()
+            : null,
         quit: async (code) => {
           // 先结束 Java 子进程再退出，避免冒烟测试留下孤儿进程。
           isQuitting = true;

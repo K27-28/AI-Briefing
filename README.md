@@ -8,7 +8,7 @@
 - [x] 8.2 离线闭环：离线 fixture → Java API（SQLite/Flyway、令牌与 Origin 校验、待办持久化、手动刷新）→ Electron 卡片
 - [x] 8.3 数据采集：Open-Meteo 天气/AQI 与多源 RSS/Atom 并发采集、单源失败隔离、URL/标题去重与清洗管线（离线模式仍为默认）
 - [x] 8.4 生成与调度：LLM 结构化摘要（重试/校验/索引回填）、08:00/18:00 晨晚报、启动与整点补跑、幂等与生成锁、JSONL 运行日志、晚报本地待办提醒
-- [ ] 8.5 演示打包
+- [x] 8.5 演示打包：Windows x64 NSIS 安装包与免安装目录，内置精简 JRE、后端 jar、fixtures 与提示词；打包后 exe 冒烟验证通过
 
 ## 目录
 
@@ -23,7 +23,7 @@
 
 ## 快速体验（默认离线模式）
 
-环境要求：Java 17 及以上、Maven 3.9 及以上、Node.js 20 及以上。
+环境要求：Java 17 及以上、Maven 3.9 及以上、Node.js 22.12 及以上。
 
 ```powershell
 # 1. 构建并测试后端（从仓库根目录执行）
@@ -77,6 +77,24 @@ java -jar server\target\briefing-server-0.1.0.jar
 ```
 
 除 `GET /api/health` 外，所有 `/api/*` 请求需要请求头 `X-Briefing-Token`；任何携带 `Origin` 的请求都会返回 403。
+
+## Windows 打包（8.5）
+
+前提：Windows x64、JDK（含 `jlink`）、Maven、Node.js 22.12+。
+
+```powershell
+cd desktop
+npm.cmd install
+npm.cmd run package:win
+npm.cmd run test:smoke:packaged
+```
+
+- 安装包：`desktop/dist/AI-Briefing-Setup-0.1.0.exe`（NSIS，非一键安装、可选目录、桌面/开始菜单快捷方式）
+- 免安装目录：`desktop/dist/win-unpacked/AI-Briefing.exe`
+- 打包产物内置精简 JRE（约 63 MB）、后端 jar、离线 fixtures 和 `prompts/morning.txt`，目标机器无需预装 Java
+- 运行期资源位于 `resources/server`、`resources/jre`、`resources/data/fixtures`、`resources/prompts`；数据库仍写入 `%APPDATA%\briefing-card\data.db`
+- 打包产物与 `desktop/build/jre` 不提交 git；下载 Electron/NSIS 失败时的镜像配置、静默安装与清理步骤见 [desktop/README.md](desktop/README.md)
+- 安装包未做代码签名，Windows 可能提示未知发布者
 
 ## 测试
 

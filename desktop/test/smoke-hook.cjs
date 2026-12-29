@@ -260,6 +260,50 @@ function attach(context) {
   }
 
   // -------------------------------------------------------------------------
+  // 打包运行时断言（仅 BRIEFING_SMOKE_EXPECT_PACKAGED=1 时启用）
+  // -------------------------------------------------------------------------
+
+  function verifyPackagedRuntime(label, expectedOffline) {
+    const info = typeof context.getRuntimeInfo === 'function' ? context.getRuntimeInfo() : null;
+    assert(info && info.isPackaged === true, `打包自测要求 app.isPackaged=true：${JSON.stringify(info)}`);
+    const resources = info.resourcesPath;
+    assert(typeof resources === 'string' && resources.length > 0, '缺少 process.resourcesPath');
+    const expectedJava = path.join(resources, 'jre', 'bin', 'java.exe');
+    const expectedJar = path.join(resources, 'server', 'briefing-server-0.1.0.jar');
+    const expectedFixtures = path.join(resources, 'data', 'fixtures');
+    const expectedPrompt = path.join(resources, 'prompts', 'morning.txt');
+
+    assert(info.serverJar === expectedJar, `serverJar 应来自 bundled resources：${info.serverJar}`);
+    assert(info.fixturesDir === expectedFixtures, `fixturesDir 应来自 bundled resources：${info.fixturesDir}`);
+    assert(info.promptPath === expectedPrompt, `promptPath 应来自 bundled resources：${info.promptPath}`);
+    assert(info.javaPath === expectedJava, `javaPath 应为 bundled JRE：${info.javaPath}`);
+    assert(info.cwd === resources, `打包期 cwd 应为 resourcesPath：${info.cwd}`);
+    assert(!info.cwd.includes('app.asar'), `cwd 不应指向 app.asar：${info.cwd}`);
+    assert(!info.serverJar.includes('app.asar'), `serverJar 不应位于 app.asar：${info.serverJar}`);
+
+    for (const [name, file] of [
+      ['server jar', expectedJar],
+      ['fixture briefing-latest.json', path.join(expectedFixtures, 'briefing-latest.json')],
+      ['prompt morning.txt', expectedPrompt],
+      ['bundled java.exe', expectedJava],
+    ]) {
+      assert(fs.existsSync(file), `打包资源不存在（${name}）：${file}`);
+    }
+
+    const launch = typeof context.getLastLaunchInfo === 'function' ? context.getLastLaunchInfo() : null;
+    assert(launch, '尚未记录 Java 子进程启动信息');
+    assert(launch.javaPath === expectedJava, `实际启动未使用 bundled JRE：${launch.javaPath}`);
+    assert(launch.serverJar === expectedJar, `实际启动未使用 bundled server jar：${launch.serverJar}`);
+    assert(launch.fixturesDir === expectedFixtures, `实际启动未使用 bundled fixtures：${launch.fixturesDir}`);
+    assert(launch.promptPath === expectedPrompt, `传给子进程的 prompt 应指向 bundled prompt：${launch.promptPath}`);
+    assert(launch.offline === expectedOffline, `子进程 offline 应为 ${expectedOffline}，实际 ${launch.offline}`);
+    assert(launch.cwd === resources, `子进程 cwd 应为 resourcesPath：${launch.cwd}`);
+    assert(Array.isArray(launch.args) && launch.args[0] === '-jar' && launch.args[1] === expectedJar, `子进程参数应指向 bundled jar：${JSON.stringify(launch.args)}`);
+    assert(!Object.keys(launch).some((key) => /token/i.test(key)), '启动诊断信息不得包含令牌字段');
+    record(label);
+  }
+
+  // -------------------------------------------------------------------------
   // 场景一：正常闭环（mock 或真实 Java 后端）
   // -------------------------------------------------------------------------
 
@@ -281,6 +325,10 @@ function attach(context) {
       { timeoutMs: 60000, intervalMs: 150 },
     );
     record('首屏渲染出简报（非白屏）');
+
+    if (envFlag('BRIEFING_SMOKE_EXPECT_PACKAGED')) {
+      verifyPackagedRuntime('打包运行时使用 bundled JRE/server/fixtures/prompts 且 cwd=resources', true);
+    }
 
     assert(ui.bootstrapped === true, '页面应完成引导（dataset.bootstrapped）');
     if (!lenient) {
@@ -941,6 +989,23 @@ function attach(context) {
     record('状态 generating（无快照 queued）：显示“排队中…”，自动轮询后恢复为最新简报');
   }
 
+  // 打包在线开关检查：只验证已传给子进程的启动环境（不等待在线采集/LLM 完成）。
+  async function runPackagedEnvCheck() {
+    assert(envFlag('BRIEFING_SMOKE_EXPECT_PACKAGED'), 'packaged-env 场景需要 BRIEFING_SMOKE_EXPECT_PACKAGED=1');
+    await waitFor(
+      'Java 子进程已启动并记录启动信息',
+      async () => {
+        const launch = typeof context.getLastLaunchInfo === 'function' ? context.getLastLaunchInfo() : null;
+        return launch || null;
+      },
+      { timeoutMs: 20000, intervalMs: 100 },
+    );
+    verifyPackagedRuntime(
+      '打包在线开关：BRIEFING_OFFLINE=false 时向子进程传 bundled prompt/JRE/jar/fixtures',
+      false,
+    );
+  }
+
   app
     .whenReady()
     .then(async () => {
@@ -950,6 +1015,8 @@ function attach(context) {
           await runBackendDown();
         } else if (scenario === 'states') {
           await runStates();
+        } else if (scenario === 'packaged-env') {
+          await runPackagedEnvCheck();
         } else {
           await runHappy();
         }

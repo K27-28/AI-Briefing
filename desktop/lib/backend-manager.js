@@ -358,6 +358,7 @@ class BackendManager extends EventEmitter {
    * @param {boolean} [options.offline]
    * @param {string} [options.javaPath]
    * @param {string} [options.cwd]
+   * @param {string} [options.promptPath]       LLM 提示词路径（作 BRIEFING_LLM_PROMPT_PATH 默认值，显式环境变量优先）
    * @param {number} [options.startupTimeoutMs]
    * @param {number} [options.pollIntervalMs]
    * @param {number} [options.healthTimeoutMs]
@@ -377,6 +378,10 @@ class BackendManager extends EventEmitter {
     this.offline = options.offline !== false;
     this.javaPath = options.javaPath || 'java';
     this.cwd = options.cwd;
+    this.promptPath =
+      typeof options.promptPath === 'string' && options.promptPath.trim().length > 0
+        ? options.promptPath.trim()
+        : null;
     this.startupTimeoutMs = Number.isFinite(options.startupTimeoutMs)
       ? options.startupTimeoutMs
       : DEFAULT_STARTUP_TIMEOUT_MS;
@@ -412,6 +417,7 @@ class BackendManager extends EventEmitter {
     this._knownPaths = [...new Set(knownPaths)].sort((a, b) => b.length - a.length);
     this._lastExitedChild = null;
     this._lastExitWasGeneric = false;
+    this._lastLaunchInfo = null;
     this._state = 'idle';
     this._message = '';
     this._seq = 0;
@@ -435,6 +441,16 @@ class BackendManager extends EventEmitter {
 
   get pid() {
     return this._child ? this._child.pid : null;
+  }
+
+  /**
+   * 最近一次 spawn 给 Java 子进程的非敏感信息（供主进程诊断/打包冒烟断言，不含令牌）。
+   * @returns {null | {javaPath: string, args: string[], cwd: string|null, serverJar: string,
+   *   dataDir: string, fixturesDir: string, port: number, offline: boolean, promptPath: string|null}}
+   */
+  getLastLaunchInfo() {
+    if (!this._lastLaunchInfo) return null;
+    return { ...this._lastLaunchInfo, args: [...this._lastLaunchInfo.args] };
   }
 
   _setState(state, message) {
@@ -514,6 +530,7 @@ class BackendManager extends EventEmitter {
     this._setState('starting', '正在启动本地服务…');
     this._lastExitedChild = null;
     this._lastExitWasGeneric = false;
+    this._lastLaunchInfo = null;
 
     try {
       this._fs.mkdirSync(this.dataDir, { recursive: true });
@@ -646,9 +663,33 @@ class BackendManager extends EventEmitter {
       BRIEFING_OFFLINE: this.offline ? 'true' : 'false',
     };
 
+    // 提示词路径优先级：显式环境变量 > 调用方提供的 bundled/dev 默认路径（promptPath）。
+    // 其它 BRIEFING_LLM_*（API key/base URL/model 等）通过 ...process.env 原样继承给 Java。
+    const explicitPromptPath =
+      typeof process.env.BRIEFING_LLM_PROMPT_PATH === 'string' &&
+      process.env.BRIEFING_LLM_PROMPT_PATH.trim().length > 0
+        ? process.env.BRIEFING_LLM_PROMPT_PATH.trim()
+        : null;
+    const promptPath = explicitPromptPath || this.promptPath || null;
+    if (promptPath) env.BRIEFING_LLM_PROMPT_PATH = promptPath;
+    else delete env.BRIEFING_LLM_PROMPT_PATH;
+
+    const args = ['-jar', this.serverJar];
+    this._lastLaunchInfo = {
+      javaPath: this.javaPath,
+      args: [...args],
+      cwd: this.cwd || null,
+      serverJar: this.serverJar,
+      dataDir: this.dataDir,
+      fixturesDir: this.fixturesDir,
+      port: this.port,
+      offline: this.offline,
+      promptPath,
+    };
+
     let child;
     try {
-      child = this._spawn(this.javaPath, ['-jar', this.serverJar], {
+      child = this._spawn(this.javaPath, args, {
         cwd: this.cwd,
         env,
         stdio: ['ignore', 'pipe', 'pipe'],

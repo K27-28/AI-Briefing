@@ -714,10 +714,68 @@ test('backend-manager: offline=false 时传递 BRIEFING_OFFLINE=false，默认 t
   assert.equal(h.spawnCalls[0].opts.env.BRIEFING_OFFLINE, 'false');
   await h.manager.stop();
 
+  assert.equal(h.manager.getLastLaunchInfo().offline, false);
+
   const defaultHarness = createHarness();
+  assert.equal(defaultHarness.manager.getLastLaunchInfo(), null);
   await defaultHarness.manager.start();
   assert.equal(defaultHarness.spawnCalls[0].opts.env.BRIEFING_OFFLINE, 'true');
+  assert.equal(defaultHarness.manager.getLastLaunchInfo().offline, true);
   await defaultHarness.manager.stop();
+});
+
+test('backend-manager: promptPath 作为 BRIEFING_LLM_PROMPT_PATH 传给子进程，显式环境变量优先', async () => {
+  const previousPrompt = process.env.BRIEFING_LLM_PROMPT_PATH;
+  const previousApiKey = process.env.BRIEFING_LLM_API_KEY;
+  try {
+    delete process.env.BRIEFING_LLM_PROMPT_PATH;
+    const bundledPrompt = path.join('C:', 'Program Files', 'AI Briefing', 'resources', 'prompts', 'morning.txt');
+    const h = createHarness({
+      promptPath: bundledPrompt,
+      offline: true,
+    });
+    assert.equal(h.manager.getLastLaunchInfo(), null);
+    await h.manager.start();
+    assert.equal(h.spawnCalls[0].opts.env.BRIEFING_LLM_PROMPT_PATH, bundledPrompt);
+    const launch = h.manager.getLastLaunchInfo();
+    assert.equal(launch.promptPath, bundledPrompt);
+    assert.equal(launch.javaPath, 'java');
+    assert.deepEqual(launch.args, ['-jar', JAR]);
+    assert.equal(launch.cwd, path.join('C:', 'repo'));
+    assert.equal(launch.serverJar, JAR);
+    assert.equal(launch.dataDir, DATA_DIR);
+    assert.equal(launch.fixturesDir, FIXTURES_DIR);
+    assert.equal(launch.port, 19001);
+    assert.equal(launch.offline, true);
+    // 诊断信息绝不能包含令牌
+    assert.equal(JSON.stringify(launch).includes('ab'.repeat(32)), false);
+    assert.equal(Object.keys(launch).includes('token'), false);
+    await h.manager.stop();
+
+    // 显式环境变量覆盖 bundled/dev 的 promptPath
+    const customPrompt = path.join('D:', 'custom', 'my prompt.txt');
+    process.env.BRIEFING_LLM_PROMPT_PATH = customPrompt;
+    const h2 = createHarness({ promptPath: bundledPrompt });
+    await h2.manager.start();
+    assert.equal(h2.spawnCalls[0].opts.env.BRIEFING_LLM_PROMPT_PATH, customPrompt);
+    assert.equal(h2.manager.getLastLaunchInfo().promptPath, customPrompt);
+    await h2.manager.stop();
+
+    // 其它 LLM 环境变量（API key/base URL/model）原样继承给子进程
+    process.env.BRIEFING_LLM_API_KEY = 'test-key-not-logged';
+    delete process.env.BRIEFING_LLM_PROMPT_PATH;
+    const h3 = createHarness();
+    await h3.manager.start();
+    assert.equal(h3.spawnCalls[0].opts.env.BRIEFING_LLM_API_KEY, 'test-key-not-logged');
+    assert.equal('BRIEFING_LLM_PROMPT_PATH' in h3.spawnCalls[0].opts.env, false);
+    assert.equal(h3.manager.getLastLaunchInfo().promptPath, null);
+    await h3.manager.stop();
+  } finally {
+    if (previousPrompt === undefined) delete process.env.BRIEFING_LLM_PROMPT_PATH;
+    else process.env.BRIEFING_LLM_PROMPT_PATH = previousPrompt;
+    if (previousApiKey === undefined) delete process.env.BRIEFING_LLM_API_KEY;
+    else process.env.BRIEFING_LLM_API_KEY = previousApiKey;
+  }
 });
 
 test('backend-manager: isOfflineMode 默认离线，仅显式 false 启用在线采集', () => {

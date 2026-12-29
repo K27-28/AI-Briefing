@@ -29,6 +29,7 @@ node_modules/
 # Build outputs
 target/
 dist/
+desktop/build/jre/
 
 # Local runtime data and logs
 logs/*
