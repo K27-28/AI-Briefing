@@ -52,7 +52,9 @@ npm start
 
 在线模式下，手动“立即刷新”或 `POST /api/briefing/generate` 会并发请求 Open-Meteo 预报/空气质量接口与配置的 RSS/Atom 源。单个 RSS 源失败或天气失败不会阻断其他来源；全部来源都不可用时本次生成失败并保留旧快照。默认采集源与超时见 `server/src/main/resources/application.yml`，可用环境变量覆盖：
 
-- `BRIEFING_COLLECTOR_TIMEOUT_MS`：单源超时，默认 8000
+- `BRIEFING_COLLECTOR_TIMEOUT_MS`：单源总超时（含重定向与响应体读取），默认 8000
+- `BRIEFING_COLLECTOR_MAX_BODY_BYTES`：单个响应体大小上限，默认 4194304（4 MB）
+- `BRIEFING_COLLECTOR_MAX_REDIRECTS`：最大重定向跳数，默认 5
 - `BRIEFING_WEATHER_FORECAST_URL` / `BRIEFING_WEATHER_AIR_QUALITY_URL`
 - `BRIEFING_RSS_HN_URL` / `BRIEFING_RSS_SSPAI_URL` / `BRIEFING_RSS_TECHCRUNCH_URL`
 

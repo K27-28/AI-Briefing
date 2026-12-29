@@ -25,6 +25,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 import org.junit.jupiter.api.AfterEach;
@@ -420,6 +421,140 @@ class HttpFetcherTest {
             assertFalse(HttpFetcher.isBlockedAddress(InetAddress.getByName(literal)), "should allow " + literal);
         }
         assertTrue(HttpFetcher.isBlockedAddress(null));
+    }
+
+    // ------------------------------------------------------------------ shared deadline / body timeouts
+
+    @Test
+    void stalledBodyAfterHeadersTimesOutNearDeadlineAndClosesStream() throws Exception {
+        CountDownLatch releaseServer = new CountDownLatch(1);
+        CountDownLatch serverDisconnected = new CountDownLatch(1);
+        routes.put("/stalled-body", exchange -> {
+            exchange.getResponseHeaders().set("Content-Type", "text/plain");
+            exchange.sendResponseHeaders(200, 0); // headers sent, then the body stalls
+            try (OutputStream out = exchange.getResponseBody()) {
+                out.write("first".getBytes(StandardCharsets.UTF_8));
+                out.flush();
+                releaseServer.await(5, TimeUnit.SECONDS);
+                // By now the client has timed out and closed the stream; writes must fail.
+                byte[] chunk = new byte[32 * 1024];
+                Arrays.fill(chunk, (byte) 'x');
+                for (int i = 0; i < 20; i++) {
+                    out.write(chunk);
+                    out.flush();
+                    Thread.sleep(10);
+                }
+            } catch (IOException e) {
+                serverDisconnected.countDown();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        HttpFetcher fetcher = new HttpFetcher(300, BODY_LIMIT, MAX_REDIRECTS, null);
+
+        long started = System.nanoTime();
+        CollectorResult<FetchedResource> result = fetcher.get(url("/stalled-body"), "*/*");
+        long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+        releaseServer.countDown();
+
+        assertFalse(result.success());
+        assertEquals(HttpFetcher.ERROR_TIMEOUT, result.error());
+        assertTrue(elapsedMs >= 200 && elapsedMs < 1500,
+                "stalled body should time out near 300 ms, took " + elapsedMs + " ms");
+        assertTrue(serverDisconnected.await(3, TimeUnit.SECONDS),
+                "client must close the stalled response stream on timeout");
+    }
+
+    @Test
+    void slowTricklingBodyIsStoppedAtDeadlineAndClassifiedAsTimeout() throws Exception {
+        CountDownLatch serverDisconnected = new CountDownLatch(1);
+        routes.put("/trickle-body", exchange -> {
+            exchange.getResponseHeaders().set("Content-Type", "text/plain");
+            exchange.sendResponseHeaders(200, 0);
+            try (OutputStream out = exchange.getResponseBody()) {
+                out.write("start".getBytes(StandardCharsets.UTF_8));
+                out.flush();
+                byte[] one = {'x'};
+                for (int i = 0; i < 100; i++) {
+                    Thread.sleep(30);
+                    out.write(one);
+                    out.flush();
+                }
+            } catch (IOException e) {
+                serverDisconnected.countDown();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        HttpFetcher fetcher = new HttpFetcher(300, BODY_LIMIT, MAX_REDIRECTS, null);
+
+        long started = System.nanoTime();
+        CollectorResult<FetchedResource> result = fetcher.get(url("/trickle-body"), "*/*");
+        long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+
+        assertFalse(result.success());
+        assertEquals(HttpFetcher.ERROR_TIMEOUT, result.error());
+        assertTrue(elapsedMs >= 200 && elapsedMs < 1500,
+                "trickling body should time out near 300 ms, took " + elapsedMs + " ms");
+        assertTrue(serverDisconnected.await(3, TimeUnit.SECONDS),
+                "client must close the trickling response stream on timeout");
+    }
+
+    private static void sleepQuietly(long millis) {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private void registerBudgetChain(int redirects, int delayPerRedirectMs, AtomicInteger finalHits) {
+        for (int i = 0; i < redirects; i++) {
+            int next = i + 1;
+            routes.put("/budget/" + i, exchange -> {
+                sleepQuietly(delayPerRedirectMs);
+                redirect(exchange, 302, "/budget/" + next);
+            });
+        }
+        routes.put("/budget/" + redirects, exchange -> {
+            finalHits.incrementAndGet();
+            respond(exchange, 200, "text/plain", "done");
+        });
+    }
+
+    @Test
+    void redirectChainSharesSingleTimeoutBudget() {
+        AtomicInteger finalHits = new AtomicInteger();
+        registerBudgetChain(4, 100, finalHits);
+        HttpFetcher fetcher = new HttpFetcher(250, BODY_LIMIT, MAX_REDIRECTS, null);
+
+        long started = System.nanoTime();
+        CollectorResult<FetchedResource> result = fetcher.get(url("/budget/0"), "*/*");
+        long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+
+        assertFalse(result.success(), "4 x 100 ms redirects must not succeed within a 250 ms budget");
+        assertEquals(HttpFetcher.ERROR_TIMEOUT, result.error());
+        assertEquals(0, finalHits.get(), "the redirect chain must not reach the final URL");
+        assertTrue(elapsedMs >= 200 && elapsedMs < 700,
+                "redirect chain must be bounded by the shared 250 ms budget, took " + elapsedMs + " ms");
+    }
+
+    @Test
+    void redirectChainSucceedsWhenTotalBudgetIsSufficient() {
+        AtomicInteger finalHits = new AtomicInteger();
+        registerBudgetChain(4, 100, finalHits);
+        HttpFetcher fetcher = new HttpFetcher(1500, BODY_LIMIT, MAX_REDIRECTS, null);
+
+        long started = System.nanoTime();
+        CollectorResult<FetchedResource> result = fetcher.get(url("/budget/0"), "*/*");
+        long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+
+        assertTrue(result.success(), "error: " + result.error());
+        assertEquals("done", text(result.value().body()));
+        assertEquals(url("/budget/4"), result.value().uri().toString());
+        assertEquals(1, finalHits.get());
+        assertTrue(elapsedMs >= 350 && elapsedMs < 1300,
+                "4 delayed redirects should take roughly 400-600 ms, took " + elapsedMs + " ms");
     }
 
     @Test

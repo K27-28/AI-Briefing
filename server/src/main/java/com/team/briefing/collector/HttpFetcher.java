@@ -1,10 +1,12 @@
 package com.team.briefing.collector;
 
 import com.team.briefing.config.BriefingProperties;
+import jakarta.annotation.PreDestroy;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.InetAddress;
+import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -15,6 +17,13 @@ import java.util.HashSet;
 import java.util.Locale;
 import java.util.OptionalLong;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.Function;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
@@ -23,21 +32,25 @@ import org.springframework.stereotype.Component;
  * Shared JDK {@link HttpClient} wrapper for collectors.
  *
  * <ul>
- *   <li>Per-request connect and request timeout from {@code briefing.collector.timeout-ms}
- *       (default 8000 ms), so one slow source cannot stall others.</li>
- *   <li>Response bodies are read as streams and capped at
+ *   <li><b>Single total timeout budget per source:</b> {@link #get(String, String)} computes
+ *       one deadline ({@code timeout-ms}, default 8000 ms) before the first request. Every
+ *       redirect hop and the body-reading phase share that same deadline, so multiple slow
+ *       redirects or a slow/stalled response body cannot multiply the timeout.</li>
+ *   <li><b>Streaming body cap:</b> bodies are read as streams and capped at
  *       {@code briefing.collector.max-body-bytes} (default 4 MB): a larger
- *       {@code Content-Length} is rejected immediately after the headers, and a body
- *       without {@code Content-Length} is cut off as soon as more than the limit arrives.
- *       The stream is always closed; oversized bodies are never buffered in full.</li>
- *   <li>Redirects are followed manually ({@code Redirect.NEVER}, at most
- *       {@code briefing.collector.max-redirects}, default 5) with a security check on
- *       every hop: only {@code http}/{@code https}, no HTTPS to HTTP downgrade, relative
- *       or same-origin redirects allowed (so local mock sources keep working), any
- *       cross-origin target must resolve exclusively to public addresses (loopback,
- *       private, CGNAT, link-local, multicast, documentation and other reserved ranges
- *       are rejected). Loops, missing {@code Location} and excessive hops fail safely.</li>
- *   <li>Failures are mapped to safe categories without URLs or local paths:
+ *       {@code Content-Length} is rejected right after the headers, and a body without
+ *       {@code Content-Length} is cut off as soon as more than the limit arrives. The
+ *       stream is always closed.</li>
+ *   <li><b>Body reads cannot hang past the deadline:</b> the read loop runs on a daemon
+ *       worker and the caller waits only for the remaining budget; on expiry the stream is
+ *       closed (aborting the connection) so a blocked read unblocks, and the result is
+ *       classified as {@code timeout}.</li>
+ *   <li><b>Manual redirects:</b> {@code Redirect.NEVER}, at most
+ *       {@code briefing.collector.max-redirects} (default 5) hops; every hop is validated
+ *       (http/https only, no HTTPS to HTTP downgrade, relative or same-origin allowed,
+ *       cross-origin targets must resolve exclusively to public addresses; loops and
+ *       missing {@code Location} are rejected).</li>
+ *   <li>Failures map to safe categories without URLs or local paths:
  *       {@code timeout}, {@code http <status>}, {@code network error},
  *       {@code parse error}, {@code response too large}, {@code redirect blocked},
  *       {@code redirect loop}, {@code too many redirects}.</li>
@@ -61,12 +74,14 @@ public class HttpFetcher {
 
     private static final int READ_BUFFER_SIZE = 8192;
     private static final int MAX_SUPPORTED_BODY_BYTES = Integer.MAX_VALUE - 8;
+    private static final long NANOS_PER_MILLI = 1_000_000L;
 
     private final HttpClient client;
     private final long timeoutMs;
     private final long maxBodyBytes;
     private final int maxRedirects;
     private final Function<String, InetAddress[]> hostResolver;
+    private final ExecutorService bodyReaderPool;
 
     @Autowired
     public HttpFetcher(BriefingProperties properties) {
@@ -92,6 +107,16 @@ public class HttpFetcher {
                 .followRedirects(HttpClient.Redirect.NEVER)
                 .version(HttpClient.Version.HTTP_1_1)
                 .build();
+        this.bodyReaderPool = Executors.newCachedThreadPool(runnable -> {
+            Thread thread = new Thread(runnable, "briefing-fetch-body");
+            thread.setDaemon(true);
+            return thread;
+        });
+    }
+
+    @PreDestroy
+    public void shutdown() {
+        bodyReaderPool.shutdownNow();
     }
 
     private static InetAddress[] resolveAll(String host) {
@@ -120,14 +145,21 @@ public class HttpFetcher {
         if (current == null) {
             return CollectorResult.error(ERROR_NETWORK);
         }
+        // One deadline shared by all redirect hops and the body read.
+        long deadlineNanos = System.nanoTime() + timeoutMs * NANOS_PER_MILLI;
 
         Set<String> visited = new HashSet<>();
         visited.add(uriKey(current));
         for (int hop = 0; hop <= maxRedirects; hop++) {
+            long remainingNanos = deadlineNanos - System.nanoTime();
+            if (remainingNanos <= 0) {
+                return CollectorResult.error(ERROR_TIMEOUT);
+            }
+
             HttpRequest request;
             try {
                 request = HttpRequest.newBuilder(current)
-                        .timeout(Duration.ofMillis(timeoutMs))
+                        .timeout(Duration.ofNanos(remainingNanos))
                         .header("Accept", accept)
                         .header("User-Agent", USER_AGENT)
                         .GET()
@@ -146,13 +178,18 @@ public class HttpFetcher {
                 return CollectorResult.error(ERROR_TIMEOUT);
             } catch (IOException | RuntimeException e) {
                 // Privacy: never surface raw exception messages.
-                return CollectorResult.error(ERROR_NETWORK);
+                return CollectorResult.error(deadlineNanos - System.nanoTime() <= 0
+                        ? ERROR_TIMEOUT : ERROR_NETWORK);
             }
 
             int status = response.statusCode();
             if (isRedirectStatus(status)) {
                 String location = response.headers().firstValue("Location").orElse(null);
                 closeQuietly(response.body());
+                if (deadlineNanos - System.nanoTime() <= 0) {
+                    // Budget exhausted: do not follow another hop.
+                    return CollectorResult.error(ERROR_TIMEOUT);
+                }
                 if (location == null || location.isBlank()) {
                     return CollectorResult.error("http " + status);
                 }
@@ -179,7 +216,12 @@ public class HttpFetcher {
                 closeQuietly(response.body());
                 return CollectorResult.error("http " + status);
             }
-            return readLimitedBody(response, current);
+            if (deadlineNanos - System.nanoTime() <= 0) {
+                // Budget exhausted before reading the body.
+                closeQuietly(response.body());
+                return CollectorResult.error(ERROR_TIMEOUT);
+            }
+            return readLimitedBody(response, current, deadlineNanos);
         }
         return CollectorResult.error(ERROR_TOO_MANY_REDIRECTS);
     }
@@ -208,11 +250,14 @@ public class HttpFetcher {
     }
 
     /**
-     * Streams the response body with a hard cap. A declared Content-Length above the cap is
-     * rejected before reading anything; otherwise at most {@code maxBodyBytes + 1} bytes
-     * are read. The InputStream is closed on every path.
+     * Reads the response body on a worker thread while the caller waits only until the
+     * shared deadline. On expiry (or a stalled read) the stream is closed to abort the
+     * connection and the result is {@code timeout}. A declared {@code Content-Length}
+     * above the cap is rejected before any body byte is read; otherwise at most
+     * {@code maxBodyBytes + 1} bytes are read.
      */
-    private CollectorResult<FetchedResource> readLimitedBody(HttpResponse<InputStream> response, URI finalUri) {
+    private CollectorResult<FetchedResource> readLimitedBody(HttpResponse<InputStream> response, URI finalUri,
+            long deadlineNanos) {
         InputStream body = response.body();
         if (body == null) {
             return CollectorResult.error(ERROR_PARSE);
@@ -231,15 +276,63 @@ public class HttpFetcher {
             closeQuietly(body);
             return CollectorResult.error(ERROR_TOO_LARGE);
         }
+        if (deadlineNanos - System.nanoTime() <= 0) {
+            closeQuietly(body);
+            return CollectorResult.error(ERROR_TIMEOUT);
+        }
+        String contentType = response.headers().firstValue("Content-Type").orElse("");
+        Future<CollectorResult<FetchedResource>> future;
+        try {
+            future = bodyReaderPool.submit(() -> readBody(body, contentType, finalUri, deadlineNanos));
+        } catch (RuntimeException e) {
+            closeQuietly(body);
+            return CollectorResult.error(ERROR_NETWORK);
+        }
+        try {
+            long remainingNanos = deadlineNanos - System.nanoTime();
+            if (remainingNanos <= 0) {
+                future.cancel(true);
+                closeQuietly(body);
+                return CollectorResult.error(ERROR_TIMEOUT);
+            }
+            return future.get(remainingNanos, TimeUnit.NANOSECONDS);
+        } catch (TimeoutException e) {
+            // Deadline reached while the body was still arriving: abort the read.
+            future.cancel(true);
+            closeQuietly(body);
+            return CollectorResult.error(ERROR_TIMEOUT);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            future.cancel(true);
+            closeQuietly(body);
+            return CollectorResult.error(ERROR_TIMEOUT);
+        } catch (CancellationException e) {
+            closeQuietly(body);
+            return CollectorResult.error(ERROR_TIMEOUT);
+        } catch (ExecutionException e) {
+            closeQuietly(body);
+            Throwable cause = e.getCause();
+            if (isTimeout(cause) || deadlineNanos - System.nanoTime() <= 0) {
+                return CollectorResult.error(ERROR_TIMEOUT);
+            }
+            return CollectorResult.error(ERROR_NETWORK);
+        }
+    }
+
+    /** Runs on a body-reader worker; always closes the stream. */
+    private CollectorResult<FetchedResource> readBody(InputStream body, String contentType, URI finalUri,
+            long deadlineNanos) {
         try (InputStream in = body) {
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             byte[] buffer = new byte[READ_BUFFER_SIZE];
             long total = 0;
             while (total <= maxBodyBytes) {
+                if (deadlineNanos - System.nanoTime() <= 0) {
+                    return CollectorResult.error(ERROR_TIMEOUT);
+                }
                 int remaining = (int) Math.min(buffer.length, maxBodyBytes + 1 - total);
                 int read = in.read(buffer, 0, remaining);
                 if (read == -1) {
-                    String contentType = response.headers().firstValue("Content-Type").orElse("");
                     return CollectorResult.ok(new FetchedResource(out.toByteArray(), contentType, finalUri));
                 }
                 if (read == 0) {
@@ -254,8 +347,27 @@ public class HttpFetcher {
             }
             return CollectorResult.error(ERROR_TOO_LARGE);
         } catch (IOException e) {
+            if (isTimeout(e) || deadlineNanos - System.nanoTime() <= 0) {
+                return CollectorResult.error(ERROR_TIMEOUT);
+            }
+            return CollectorResult.error(ERROR_NETWORK);
+        } catch (RuntimeException e) {
             return CollectorResult.error(ERROR_NETWORK);
         }
+    }
+
+    private static boolean isTimeout(Throwable error) {
+        Throwable current = error;
+        int depth = 0;
+        while (current != null && depth++ < 8) {
+            if (current instanceof HttpTimeoutException
+                    || current instanceof SocketTimeoutException
+                    || current instanceof TimeoutException) {
+                return true;
+            }
+            current = current.getCause();
+        }
+        return false;
     }
 
     private static void closeQuietly(InputStream in) {
