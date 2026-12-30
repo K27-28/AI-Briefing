@@ -132,9 +132,10 @@ npm.cmd run test:smoke           # Electron + 真实 Java 后端；jar 不存在
 npm.cmd run test:smoke:packaged  # 打包产物 dist/win-unpacked 端到端冒烟（需先打包）
 ```
 
-- `npm test`（当前 72 项）覆盖：外链白名单（`url-policy`）、API 客户端请求头/无 `Origin`/包络与错误（本地 http 测试 server）、
+- `npm test`（当前 75 项）覆盖：外链白名单（`url-policy`）、API 客户端请求头/无 `Origin`/包络与错误（本地 http 测试 server）、
   界面设计静态检查（本地 WOFF2 `@font-face`/`font-display: swap`/`unicode-range`/许可文件/无远程 URL/无字体 npm 依赖、
-  Anthropic editorial tokens 与字体角色/语义色/暗色 tokens/无渐变旧配色/`focus-visible`/`prefers-reduced-motion`、`main.js` 暖象牙背景与 `roundedCorners: true`）、
+  Anthropic editorial tokens 与字体角色/语义色/暗色 tokens/无渐变旧配色/`focus-visible`/`prefers-reduced-motion`、`main.js` 窗口背景跟随系统亮暗与 `roundedCorners: true`）、
+  `test/ui.test.mjs`（亮/暗主题按钮与禁用态对比度计算 ≥ 4.5:1、摘要无行数截断、小标签字号 ≥ 11px、未使用 italic 字体已清理）、
   后端管理器令牌/启动/超时/退出/重试（注入假进程与默认注入的 `checkPort`）、离线/在线开关解析（默认离线、仅 `BRIEFING_OFFLINE=false` 在线）与子进程环境传递、`BRIEFING_LLM_PROMPT_PATH` 传递与显式 env 优先级、启动诊断信息不含令牌、端口占用预检与 stdout/stderr 端口错误映射、
   健康检查归属确认（仅公开 `/api/health` 成功但受保护探测失败不算就绪、子进程退出不算就绪）、
   日志行缓冲脱敏（含 `(x86)`/空格/逗号/分号路径、编码 URI、POSIX 路径、已知路径优先替换、JVM 警告丢弃）、
@@ -142,8 +143,9 @@ npm.cmd run test:smoke:packaged  # 打包产物 dist/win-unpacked 端到端冒�
   晚报待办提醒纯函数（晚报未完成数/全部完成/非晚报/待办未加载或失败隐藏）、
   运行时路径解析（`lib/runtime-paths.js`：开发期/bundled 路径、JRE 存在才启用、显式 env 优先、空白值回退）、
   preload 暴露面（vm 沙箱执行）、全部 `contract/fixtures/briefing-latest.*.json` 的展示状态与 AQI/天气格式化规则。
-- `npm run test:smoke:mock` 依次运行：`happy`（渲染、桥接、外链拒绝、待办增删改与持久化、409、刷新与轮询）、
+- `npm run test:smoke:mock` 依次运行：`happy`（渲染、桥接、外链拒绝、长摘要完整显示不被行数截断、待办增删改与持久化、409、刷新与轮询）、
   `states`（用契约 fixture 切换 stale/running/evening/manual/empty/first-failed/generating 状态并校验文案；
+  空状态 kicker 保留英文主标签 + 中文 `<span>` 结构；
   evening 预置 2 条待办断言“今日还有 1 项未完成”，勾选完成后变为“今日待办已全部完成”，晨报/手动刷新隐藏提醒）、
   `backend-down`（无后端时的降级界面、“重试”与“查看日志”、日志文件创建且冒烟下不拉起外部编辑器）。
   设置 `BRIEFING_SMOKE_SCREENSHOT_DIR=<目录>` 可保存各状态截图（含 happy 首屏 `00-happy-initial.png`、stale/evening/empty/first-failed/generating 等状态及 `09-backend-down.png`）。
