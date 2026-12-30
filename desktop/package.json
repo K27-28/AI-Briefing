@@ -1,7 +1,7 @@
 {
   "name": "ai-briefing-desktop",
   "productName": "AI Briefing",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "AI 简报桌面卡片（Electron）：无边框置顶卡片、本地 Java 后端代理与离线待办。",
   "author": "AI Briefing",
