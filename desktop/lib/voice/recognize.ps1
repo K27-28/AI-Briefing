@@ -164,6 +164,7 @@ public static class BriefingVoiceRecorder
         IntPtr header = Marshal.AllocHGlobal(headerSize);
         IntPtr data = Marshal.AllocHGlobal(maxBytes);
         bool prepared = false;
+        bool queued = false;
         bool started = false;
         try
         {
@@ -174,6 +175,7 @@ public static class BriefingVoiceRecorder
             if (waveInPrepareHeader(hwi, header, (uint)headerSize) != 0) throw new InvalidOperationException("NO_AUDIO_DEVICE");
             prepared = true;
             if (waveInAddBuffer(hwi, header, (uint)headerSize) != 0) throw new InvalidOperationException("NO_AUDIO_DEVICE");
+            queued = true;
             if (waveInStart(hwi) != 0) throw new InvalidOperationException("NO_AUDIO_DEVICE");
             started = true;
 
@@ -295,6 +297,10 @@ public static class BriefingVoiceRecorder
             if (started)
             {
                 try { waveInStop(hwi); } catch { }
+            }
+            if (queued)
+            {
+                // Reset even when waveInStart failed: a queued buffer must be returned before unprepare/free.
                 try { waveInReset(hwi); } catch { }
             }
             if (prepared)

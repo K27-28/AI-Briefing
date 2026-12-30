@@ -109,6 +109,14 @@ function cleanupStaleVoiceTempDirs(options = {}) {
   return removed;
 }
 
+function hasVoiceTempEntries(tmpDir) {
+  try {
+    return fs.readdirSync(tmpDir).some((name) => typeof name === 'string' && name.startsWith(TEMP_PREFIX));
+  } catch {
+    return false;
+  }
+}
+
 // 传给识别子进程的最小环境变量白名单：不继承任何 API key、BRIEFING_* 或用户自定义密钥。
 const CHILD_ENV_WHITELIST = new Set([
   'systemroot',
@@ -310,7 +318,7 @@ class VoiceInputManager {
         this._spawnSync(this.taskkillPath, ['/PID', String(child.pid), '/T', '/F'], {
           windowsHide: true,
           stdio: 'ignore',
-          timeout: 5000,
+          timeout: 2000,
         });
       }
     } catch {
@@ -326,6 +334,7 @@ class VoiceInputManager {
   /**
    * 尝试清理一次性临时目录，同时兜底清理引擎目录中脚本非 ASCII 回退创建的同前缀文件
    * （同一时间只允许一个会话，会话结束/关闭时引擎目录中的 briefing-voice-* 均属遗留）。
+   * 只有临时目录与引擎目录都无残留时才返回 true，否则由调用方安排 close/退避重试。
    */
   _cleanupTemp(tempDir) {
     let removed = true;
@@ -336,12 +345,16 @@ class VoiceInputManager {
         removed = false;
       }
     }
+    let engineClean = true;
     try {
-      if (this.engineDir) cleanupStaleVoiceTempDirs({ tmpDir: this.engineDir, maxAgeMs: 0 });
+      if (this.engineDir) {
+        cleanupStaleVoiceTempDirs({ tmpDir: this.engineDir, maxAgeMs: 0 });
+        engineClean = !hasVoiceTempEntries(this.engineDir);
+      }
     } catch {
-      /* ignore */
+      engineClean = false;
     }
-    return removed;
+    return removed && engineClean;
   }
 
   _clearTempRetries(active) {

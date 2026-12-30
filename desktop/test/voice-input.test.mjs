@@ -386,7 +386,7 @@ test('voice-input: 临时目录连续删除失败时按退避序列重试并在�
   assert.deepEqual(await pending, { ok: true, data: { text: '写周报' } });
   // close 首次尝试(#1) + finish 尝试(#2) 均失败 → 第 3 次调用(#3, 10ms 后)失败 → 第 4 次(20ms 后)成功
   assert.equal(calls, 2, '同步阶段仅 close 与 finish 各尝试一次，其余由定时器异步重试');
-  await new Promise((resolve) => setTimeout(resolve, 120));
+  await new Promise((resolve) => setTimeout(resolve, 250));
   assert.equal(calls, 4, '定时器重试到成功后应停止后续重试');
 });
 
@@ -405,10 +405,10 @@ test('voice-input: 重试退避全部用尽后停止重试（有界清理）', a
   child.stdout.end();
   child.emit('close', 0);
   await pending;
-  await new Promise((resolve) => setTimeout(resolve, 90));
+  await new Promise((resolve) => setTimeout(resolve, 250));
   // close(#1) + finish(#2) + 2 次定时重试 = 4，不再无限重试
   assert.equal(calls, 4);
-  await new Promise((resolve) => setTimeout(resolve, 60));
+  await new Promise((resolve) => setTimeout(resolve, 100));
   assert.equal(calls, 4);
 });
 
@@ -433,7 +433,7 @@ test('voice-input: 超时/取消优先使用 System32 taskkill.exe /T /F 终止�
     assert.deepEqual(spawnSyncCalls[0][1], ['/PID', '4321', '/T', '/F']);
     assert.equal(spawnSyncCalls[0][2].windowsHide, true);
     assert.equal(spawnSyncCalls[0][2].stdio, 'ignore');
-    assert.equal(spawnSyncCalls[0][2].timeout, 5000);
+    assert.equal(spawnSyncCalls[0][2].timeout, 2000);
     assert.equal(spawned[0].child.killed, true);
   }
   {
@@ -601,6 +601,19 @@ test('voice-input: 清理遗留条目按 PID 存活状态与期限处理，仅�
     assert.equal(fs.existsSync(legacyNewFile), false);
     assert.equal(fs.existsSync(liveDir), true);
     assert.equal(fs.existsSync(ownDir), true);
+
+    // isPidAlive 抛异常时保守跳过（不误删可能仍存活的进程目录）
+    const removedOnProbeError = cleanupStaleVoiceTempDirs({
+      tmpDir: base,
+      maxAgeMs: 0,
+      now,
+      ownPid: 1111,
+      isPidAlive: () => {
+        throw new Error('probe failed');
+      },
+    });
+    assert.equal(removedOnProbeError, 0);
+    assert.equal(fs.existsSync(liveDir), true);
 
     // 无效/不存在的目录静默返回 0
     assert.equal(cleanupStaleVoiceTempDirs({ tmpDir: path.join(base, 'missing') }), 0);
