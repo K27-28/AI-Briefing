@@ -25,17 +25,6 @@
     U+1ED0-1ED9, U+2013-2014, U+2018-201A, U+201C-201E, U+2022, U+2026, U+2032-2033, U+2039-203A,
     U+2044, U+20AC, U+2122, U+2212, U+2215;
 }
-@font-face {
-  font-family: 'Newsreader';
-  font-style: italic;
-  font-weight: 200 800;
-  font-display: swap;
-  src: url('fonts/newsreader-latin-standard-italic.woff2') format('woff2-variations');
-  unicode-range: U+20-7E, U+A0-FF, U+131, U+152-153, U+1FA-1FB, U+22A-22D, U+2BC, U+2C6, U+2DA, U+2DC,
-    U+300-304, U+308-30A, U+323, U+1EA0-1EA1, U+1EA4-1EAD, U+1EB8-1EB9, U+1EBE-1EC7, U+1ECC-1ECD,
-    U+1ED0-1ED9, U+2013-2014, U+2018-201A, U+201C-201E, U+2022, U+2026, U+2032-2033, U+2039-203A,
-    U+2044, U+20AC, U+2122, U+2212, U+2215;
-}
 
 /* Instrument Sans — 可变字体（wght 400–700），latin 子集 */
 @font-face {
@@ -44,16 +33,6 @@
   font-weight: 400 700;
   font-display: swap;
   src: url('fonts/instrument-sans-latin-wght-normal.woff2') format('woff2-variations');
-  unicode-range: U+20-7E, U+A0-A3, U+A5, U+A7-AB, U+AE-B0, U+B4, U+B6-B8, U+BA-BB, U+BF-FF, U+131,
-    U+152-153, U+2C6, U+2DA, U+2DC, U+300-301, U+303-304, U+308, U+2013-2014, U+2018-201A, U+201C-201E,
-    U+2022, U+2026, U+2039-203A, U+20AC, U+2122, U+2191, U+2193, U+2212;
-}
-@font-face {
-  font-family: 'Instrument Sans';
-  font-style: italic;
-  font-weight: 400 700;
-  font-display: swap;
-  src: url('fonts/instrument-sans-latin-wght-italic.woff2') format('woff2-variations');
   unicode-range: U+20-7E, U+A0-A3, U+A5, U+A7-AB, U+AE-B0, U+B4, U+B6-B8, U+BA-BB, U+BF-FF, U+131,
     U+152-153, U+2C6, U+2DA, U+2DC, U+300-301, U+303-304, U+308, U+2013-2014, U+2018-201A, U+201C-201E,
     U+2022, U+2026, U+2039-203A, U+20AC, U+2122, U+2191, U+2193, U+2212;
@@ -100,9 +79,9 @@
   --weight-medium: 500;
   --weight-semibold: 600;
 
-  --text-2xs: 10px;
-  --text-xs: 10.5px;
-  --text-sm: 11.5px;
+  --text-2xs: 11px;
+  --text-xs: 11px;
+  --text-sm: 12px;
   --text-base: 12.5px;
   --text-md: 13.5px;
   --text-lg: 15px;
@@ -506,16 +485,21 @@ button {
 }
 
 .button:disabled {
-  opacity: 0.55;
+  /* 不使用整体 opacity：显式不透明 token 保证禁用/忙碌态文字仍可读 */
+  opacity: 1;
+  color: var(--color-text-muted);
+  background: var(--color-surface-2);
+  border-color: var(--color-border);
   cursor: default;
 }
 
-/* 生成中/刷新中的禁用按钮仍需清晰可读，不做过度淡化 */
-.button.busy:disabled {
-  opacity: 0.8;
+.button.primary {
+  color: var(--color-on-clay);
+  background: var(--color-clay-strong);
+  border-color: var(--color-clay-strong);
 }
 
-.button.primary {
+.button.primary:disabled {
   color: var(--color-on-clay);
   background: var(--color-clay-strong);
   border-color: var(--color-clay-strong);
@@ -963,7 +947,7 @@ button {
 }
 
 .weather-head .eyebrow {
-  font-size: 9.5px;
+  font-size: var(--text-2xs);
   letter-spacing: 0.13em;
 }
 
@@ -1056,7 +1040,7 @@ button {
 
 .aqi-key {
   color: var(--color-text-faint);
-  font-size: 9px;
+  font-size: var(--text-2xs);
   letter-spacing: 0.08em;
 }
 
@@ -1197,7 +1181,7 @@ button {
 .evening-reminder-label {
   color: var(--color-clay-text);
   font-family: var(--font-mono);
-  font-size: 9.5px;
+  font-size: var(--text-2xs);
   font-weight: var(--weight-medium);
   line-height: 1.5;
   letter-spacing: 0.1em;
@@ -1367,17 +1351,12 @@ button {
 }
 
 .news-summary {
-  display: -webkit-box;
   margin: 0 0 9px;
-  overflow: hidden;
   color: var(--color-text-muted);
   font-family: var(--font-sans);
   font-size: var(--text-base);
   line-height: var(--leading-normal);
   overflow-wrap: anywhere;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 4;
-  line-clamp: 4;
 }
 
 .news-footer {
@@ -1794,7 +1773,8 @@ button {
 }
 
 .icon-button:disabled {
-  opacity: 0.45;
+  opacity: 1;
+  color: var(--color-text-faint);
   cursor: default;
 }
 

@@ -9,10 +9,10 @@
 | 角色 | CSS `font-family` | 本地文件 | 来源 npm 包（版本） | 字重 / 轴 | 样式 | 许可 |
 |---|---|---|---|---|---|---|
 | Serif：主标题、节标题、关键结论、新闻标题、待办标题 | `Newsreader` | `newsreader-latin-standard-normal.woff2` | `@fontsource-variable/newsreader@6.0.2` | `wght 200–800` + `opsz`（standard 轴束） | normal | OFL-1.1（`LICENSE-Newsreader.txt`） |
-| Serif 斜体 | `Newsreader` | `newsreader-latin-standard-italic.woff2` | 同上 | 同上 | italic | 同上 |
 | Sans：UI、正文、按钮、标签、输入框、辅助说明 | `Instrument Sans` | `instrument-sans-latin-wght-normal.woff2` | `@fontsource-variable/instrument-sans@6.0.0` | `wght 400–700` | normal | OFL-1.1（`LICENSE-InstrumentSans.txt`） |
-| Sans 斜体 | `Instrument Sans` | `instrument-sans-latin-wght-italic.woff2` | 同上 | 同上 | italic | 同上 |
 | Mono：KPI、温度/降水/AQI、时间、计数、来源/方法/证据标签、数据数值（`tabular-nums`） | `IBM Plex Mono` | `ibm-plex-mono-latin-400-normal.woff2`、`ibm-plex-mono-latin-500-normal.woff2` | `@fontsource/ibm-plex-mono@6.0.1` | 400 / 500 | normal | OFL-1.1（`LICENSE-IBMPlexMono.txt`） |
+
+当前界面只使用常规体（normal）；未使用的 italic 字体与 `@font-face` 已移除。
 
 - 仅取 **latin** 子集（含拉丁字母、数字、常用标点与货币符号）；`unicode-range` 写在 `style.css` 的 `@font-face` 中。
 - 三套字体均不含中日韩字形。中文由 `style.css` 中各字体栈声明的系统 CJK 回退字体渲染：

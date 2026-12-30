@@ -705,6 +705,20 @@
     els.sourcesList.append(fragment);
   }
 
+  /** 保留空状态 kicker 的“英文主标签 + 中文辅助 span”结构（与初始模板一致）。 */
+  function setKickerText(element, text) {
+    const value = String(text || '');
+    const separator = value.indexOf(' / ');
+    if (separator < 0) {
+      element.textContent = value;
+      return;
+    }
+    element.replaceChildren(
+      document.createTextNode(`${value.slice(0, separator)} `),
+      createEl('span', '', value.slice(separator + 1)),
+    );
+  }
+
   function renderEmptyView(latest, mode) {
     show(els.briefingView, false);
     show(els.emptyView, true);
@@ -740,7 +754,7 @@
 
     els.emptyIcon.replaceChildren(createIcon(iconName));
     els.emptyIcon.classList.toggle('danger', dangerIcon);
-    els.emptyKicker.textContent = kickerText;
+    setKickerText(els.emptyKicker, kickerText);
     els.emptyTitle.textContent = title;
     els.emptyDetail.textContent = detail;
 

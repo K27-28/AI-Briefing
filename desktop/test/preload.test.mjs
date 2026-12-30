@@ -335,7 +335,10 @@ test('界面设计（Anthropic editorial）: 三套字体完全本地自托管�
     );
   }
   const faces = [...css.matchAll(/@font-face\s*\{([^}]*)\}/g)].map((m) => m[1]);
-  assert.ok(faces.length >= 6, '应声明 Newsreader/Instrument Sans 常规+斜体与 IBM Plex Mono 400/500');
+  assert.equal(faces.length, 4, '仅声明实际使用的 Newsreader/Instrument Sans 常规与 IBM Plex Mono 400/500');
+  assert.equal(/font-style:\s*italic/.test(css), false, '不应声明未使用的 italic 字体');
+  assert.equal(fs.existsSync(path.join(fontsDir, 'newsreader-latin-standard-italic.woff2')), false);
+  assert.equal(fs.existsSync(path.join(fontsDir, 'instrument-sans-latin-wght-italic.woff2')), false);
   for (const face of faces) {
     assert.match(face, /font-display:\s*swap/, '@font-face 必须使用 font-display: swap');
     const urls = [...face.matchAll(/url\(['"]?([^'")]+)['"]?\)/g)].map((m) => m[1]);
@@ -442,8 +445,22 @@ test('界面设计（Anthropic editorial）: tokens、字体角色、色彩语�
   assert.match(css, /--radius-lg:\s*14px/);
   assert.ok((css.match(/box-shadow:/g) || []).length <= 4, '仅允许极轻的 toast/边缘阴影');
 
-  // 窗口背景与渲染层一致，并保持 Windows 11 柔和圆角
-  assert.match(mainSource, /backgroundColor:\s*'#F7F5EF'/);
+  // F1/F2/F3 回归防护：摘要不得静默截断；禁用/忙碌按钮不使用整体 opacity；小标签至少 11px
+  assert.equal(/-webkit-line-clamp|line-clamp\s*:/.test(css), false, '新闻摘要不得被 line-clamp 截断');
+  assert.match(rule('.news-summary'), /overflow-wrap:\s*anywhere/);
+  const disabledButtonRule = rule('.button:disabled');
+  assert.match(disabledButtonRule, /opacity:\s*1\s*;/, '禁用按钮不得整体淡化');
+  assert.equal(/opacity:\s*0\.\d/.test(disabledButtonRule), false);
+  assert.match(css, /--text-2xs:\s*11px/);
+  assert.match(css, /--text-xs:\s*11px/);
+  assert.equal(/font-size:\s*(9|9\.5|10)px/.test(css), false, '不应再使用 9–10px 标签字号');
+
+  // 窗口背景跟随系统亮暗，并保持 Windows 11 柔和圆角
+  assert.match(mainSource, /WINDOW_BG_LIGHT = '#F7F5EF'/);
+  assert.match(mainSource, /WINDOW_BG_DARK = '#1B1A18'/);
+  assert.match(mainSource, /nativeTheme\.shouldUseDarkColors/);
+  assert.match(mainSource, /backgroundColor:\s*windowBackgroundColor\(\)/);
+  assert.match(mainSource, /nativeTheme\.on\('updated'/);
   assert.match(mainSource, /roundedCorners:\s*true/);
   assert.equal(mainSource.includes('#F3F5F9'), false, 'main.js 不应保留旧蓝灰背景');
 });

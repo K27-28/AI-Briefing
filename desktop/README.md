@@ -34,11 +34,12 @@ node node_modules/electron/install.js
 - **状态与语义**：旧快照（warn 琥珀色）与刷新中（sky 信息色）提示条、首次失败/加载失败/后端不可用（独立红棕错误色，绝不复用 clay）、
   empty/loading/stale/refreshing/generating/fatal 状态全部保留；toast 浮于底栏上方，轻量但可读；主操作 clay 只用于“立即刷新 / 添加 / 保存 / 重试”等小面积按钮。
 - **字体声明（完全本地自托管 WOFF2，`font-display: swap`，CSP `font-src 'self'`，不使用 Google Fonts / 外部网络）**：
-  - **Newsreader**（serif）：主标题、节标题、关键结论、新闻标题、待办/空状态/错误面板标题（可变字体，`opsz` + `wght 200–800`，常规 + 斜体）；
-  - **Instrument Sans**（sans）：UI、正文、按钮、标签、输入框、辅助说明（可变字体 `wght 400–700`，常规 + 斜体）；
+  - **Newsreader**（serif）：主标题、节标题、关键结论、新闻标题、待办/空状态/错误面板标题（可变字体，`opsz` + `wght 200–800`，当前仅使用常规体）；
+  - **Instrument Sans**（sans）：UI、正文、按钮、标签、输入框、辅助说明（可变字体 `wght 400–700`，当前仅使用常规体）；
   - **IBM Plex Mono**（mono）：KPI、温度/降水/AQI、时间、计数、序号、来源/方法/证据标签与数据数值（400/500），统一启用 `tabular-nums`；
-  - 文件位于 `renderer/fonts/`：`newsreader-latin-standard-{normal,italic}.woff2`、`instrument-sans-latin-wght-{normal,italic}.woff2`、
-    `ibm-plex-mono-latin-{400,500}-normal.woff2`、`LICENSE-Newsreader.txt` / `LICENSE-InstrumentSans.txt` / `LICENSE-IBMPlexMono.txt`（均为 OFL-1.1）与来源说明 `fonts/README.md`。
+  - 文件位于 `renderer/fonts/`：`newsreader-latin-standard-normal.woff2`、`instrument-sans-latin-wght-normal.woff2`、
+    `ibm-plex-mono-latin-{400,500}-normal.woff2`、`LICENSE-Newsreader.txt` / `LICENSE-InstrumentSans.txt` / `LICENSE-IBMPlexMono.txt`（均为 OFL-1.1）与来源说明 `fonts/README.md`；
+    安装包另在 `resources/THIRD-PARTY-NOTICES.txt` 放置可浏览的字体许可汇总（源文件 `desktop/THIRD-PARTY-NOTICES.txt`）；未使用的 italic 字体已移除。
     文件取自 npm `@fontsource-variable/newsreader@6.0.2`、`@fontsource-variable/instrument-sans@6.0.0`、`@fontsource/ibm-plex-mono@6.0.1` 的 latin 子集，
     复制后不保留任何字体 npm 运行时依赖。三套字体均不含 CJK：中文按字体栈回退到系统 `Noto Serif SC` / `Source Han Serif SC` / `Songti SC` / `SimSun`（serif）与
     `Noto Sans SC` / `PingFang SC` / `Microsoft YaHei`（sans 及 mono 元素中的中文）；字体缺失或加载失败时按栈优雅回退到系统 serif / sans-serif / monospace。
@@ -53,13 +54,13 @@ node node_modules/electron/install.js
   - 语义色：`--color-danger #9E3B2D`（错误态，独立红棕）、`--color-warn #8A5A2B`（旧快照）、`--color-ok #4C6B4F`（正常/完成）及各自 `-soft/-border`；
     `--color-focus #B4552F`；`--shadow-toast` 为唯一投影（极轻）。
 - **暗色模式**：`@media (prefers-color-scheme: dark)` 定义 warm-black desk tokens（`--color-bg #1B1A18`、`--color-surface #22211E`、`--color-text #EDE9E0`、
-  `--color-clay-strong #E08A6B` 配深色文字 `--color-on-clay #1B1A18`，danger/warn/ok/sky 同步提亮）。亮/暗两套配色的正文、次要文字、按钮文字与状态色均按 WCAG AA（≥ 4.5:1）核算；
-  已用 `nativeTheme.themeSource = 'dark'` 截图核对 tokens 与层级。`main.js` 的窗口背景固定为亮色 `--color-bg`（`#F7F5EF`），暗色下首帧可能短暂显示亮色背景（已知小限制）。
+  `--color-clay-strong #E08A6B` 配深色文字 `--color-on-clay #1B1A18`，danger/warn/ok/sky 同步提亮）。亮/暗两套配色的正文、次要文字、可用按钮与状态色均按 WCAG AA（≥ 4.5:1）核算；禁用/忙碌按钮使用不透明 token（不再整体叠加 opacity），状态文字同样保持 ≥ 4.5:1（WCAG 对禁用控件另有豁免）。
+  已用 `nativeTheme.themeSource = 'dark'` 截图核对 tokens 与层级。`main.js` 按 `nativeTheme.shouldUseDarkColors` 设置窗口首帧背景并监听系统主题变化，避免暗色下首帧亮底。
 - **Windows 11 卡片适配**：无边框窗口保持 `roundedCorners: true` 与暖象牙底色，与系统圆角窗口协调；1px 内描边 + 10–14px 组件圆角；
   报头/底栏贴边、内容区独立纵向滚动（克制的 8px 细滚动条）。不改变窗口尺寸、置顶、失焦隐藏、托盘、IPC 与路径逻辑。
 - **可访问性**：`:focus-visible` 统一为 clay 描边 2px + `outline-offset: 2px`（按钮、隐藏按钮、新闻条目、输入框、图标按钮）；
   新闻条目支持点击与 Enter/Space 打开原文（仍经 preload → 主进程外链白名单校验）；`prefers-reduced-motion: reduce` 下取消过渡/动画；
-  错误/空/加载/禁用态完整；长文本使用 `overflow-wrap: anywhere`、来源状态合理省略、摘要最多 4 行截断，避免溢出。
+  错误/空/加载/禁用态完整；长文本使用 `overflow-wrap: anywhere`、来源状态合理省略；新闻摘要不截断（完整显示后端允许的 300 码点摘要），由内容区纵向滚动承载；中文/数据标签最小字号 11px。
 
 **截图与验证**：
 
@@ -71,7 +72,7 @@ npm.cmd run test:smoke:mock   # happy 首屏 00-happy-initial + states 01–08 +
 npm.cmd run test:smoke        # Electron + 真实 Java 后端，同样支持首屏截图
 ```
 
-- 截图前等待 220ms 让 CSS 过渡（按钮 disabled → enabled 的透明度）稳定；`BRIEFING_SMOKE_SCREENSHOT_DIR` 对 `mock/happy`、`mock/states`、`mock/backend-down` 与真实 `real/happy` 均生效。
+- 截图前等待 220ms 让 CSS 颜色过渡稳定；`BRIEFING_SMOKE_SCREENSHOT_DIR` 对 `mock/happy`、`mock/states`、`mock/backend-down` 与真实 `real/happy` 均生效。
 - 暗色与交互态（键盘 focus-visible、编辑态、toast）可用临时 Electron 脚本以 mock preload 加载 `renderer/index.html` 并设置 `nativeTheme.themeSource = 'dark'` 截图核对；`window.briefing` 正式接口不变。
 
 ## 目录
