@@ -10,9 +10,9 @@
 # NOTE: ASCII-only on purpose. Windows PowerShell 5.1 reads BOM-less scripts as
 # ANSI, so non-ASCII literals here would be garbled on non-UTF-8 code pages.
 param(
-  [int]$InitialSilenceTimeoutMs = 6000,
-  [int]$BabbleTimeoutMs = 6000,
-  [int]$EndSilenceTimeoutMs = 800
+  [int]$InitialSilenceTimeoutMs = 5000,
+  [int]$BabbleTimeoutMs = 4000,
+  [int]$EndSilenceTimeoutMs = 700
 )
 
 $ErrorActionPreference = 'Stop'

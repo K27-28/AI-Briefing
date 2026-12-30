@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 
@@ -15,6 +16,7 @@ const {
   ERROR_MESSAGES,
   sanitizeTranscript,
   parseEngineOutput,
+  buildChildEnv,
 } = require('../lib/voice-input.js');
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -112,6 +114,11 @@ test('voice-input: 禁用/非 Windows/脚本缺失时直接返回错误且不 sp
 
   const emptyPath = makeManager({ scriptPath: '' });
   assert.equal((await emptyPath.manager.listen()).error.code, 'VOICE_UNAVAILABLE');
+
+  // 找不到可信 System32 PowerShell 时失败关闭，不回退 PATH 查找
+  const noPowerShell = makeManager({ powershellPath: null });
+  assert.equal((await noPowerShell.manager.listen()).error.code, 'VOICE_UNAVAILABLE');
+  assert.equal(noPowerShell.spawned.length, 0);
 });
 
 test('voice-input: 成功路径启动 PowerShell 识别脚本并返回清洗后的文本', async () => {
@@ -127,6 +134,9 @@ test('voice-input: 成功路径启动 PowerShell 识别脚本并返回清洗后�
   assert.ok(args.includes('Bypass'));
   assert.equal(args[args.indexOf('-File') + 1], SCRIPT_PATH);
   assert.equal(options.windowsHide, true);
+  assert.equal(typeof options.env, 'object');
+  assert.equal(Object.prototype.hasOwnProperty.call(options.env, 'DEEPSEEK_API_KEY'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(options.env, 'BRIEFING_LLM_API_KEY'), false);
   assert.equal(manager.child, child);
 
   child.stdout.write('{"ok":true,"text":"  写周报\\n明天交  ","confidence":0.75}');
@@ -269,7 +279,28 @@ test('voice-input: 同一时间只允许一个会话，超时杀进程并返回 
   }
 });
 
-test('voice-input: 真实 PowerShell 测试脚本端到端识别（不依赖麦克风）', async () => {
+test('voice-input: 子进程环境白名单不继承 API key 或 BRIEFING_* 变量', () => {
+  const env = buildChildEnv({
+    SystemRoot: 'C:\\Windows',
+    PATH: 'C:\\Windows\\System32',
+    TEMP: 'C:\\Temp',
+    DEEPSEEK_API_KEY: 'secret-deepseek',
+    BRIEFING_LLM_API_KEY: 'secret-llm',
+    BRIEFING_VOICE_SCRIPT: 'C:\\evil.ps1',
+    BRIEFING_DISABLE_VOICE: '0',
+    RANDOM_USER_VAR: 'x',
+  });
+  assert.equal(env.SystemRoot, 'C:\\Windows');
+  assert.equal(env.PATH, 'C:\\Windows\\System32');
+  assert.equal(env.TEMP, 'C:\\Temp');
+  for (const key of ['DEEPSEEK_API_KEY', 'BRIEFING_LLM_API_KEY', 'BRIEFING_VOICE_SCRIPT', 'BRIEFING_DISABLE_VOICE', 'RANDOM_USER_VAR']) {
+    assert.equal(Object.prototype.hasOwnProperty.call(env, key), false, `${key} 不应传给识别子进程`);
+  }
+  assert.deepEqual(buildChildEnv(null), {});
+  assert.deepEqual(buildChildEnv({ A: 1, SystemRoot: 'C:\\Windows' }), { SystemRoot: 'C:\\Windows' });
+});
+
+test('voice-input: 真实 PowerShell 测试脚本端到端识别（不依赖麦克风，仅 Windows）', { skip: process.platform !== 'win32' }, async () => {
   assert.equal(fs.existsSync(FIXTURE_SCRIPT), true);
   const manager = new VoiceInputManager({
     scriptPath: FIXTURE_SCRIPT,
@@ -283,20 +314,48 @@ test('voice-input: 真实 PowerShell 测试脚本端到端识别（不依赖麦�
   assert.equal(res.data.confidence, 0.9);
 });
 
+test('voice-input: SAPI 脚本通过 PowerShell AST 语法解析（仅 Windows）', { skip: process.platform !== 'win32' }, () => {
+  const ps = path.join(
+    process.env.SystemRoot || 'C:\\Windows',
+    'System32',
+    'WindowsPowerShell',
+    'v1.0',
+    'powershell.exe',
+  );
+  const escaped = SCRIPT_PATH.replace(/'/g, "''");
+  const command =
+    `$t=$null;$e=$null;[void][System.Management.Automation.Language.Parser]::ParseFile('${escaped}',[ref]$t,[ref]$e);` +
+    `if($e.Count -gt 0){ $e | ForEach-Object { [Console]::Error.WriteLine($_.Message) }; exit 1 }`;
+  const res = spawnSync(
+    ps,
+    ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', command],
+    { encoding: 'utf8', timeout: 15000, windowsHide: true },
+  );
+  assert.equal(res.status, 0, `PowerShell 语法解析失败：${res.stderr || (res.error && res.error.message)}`);
+});
+
 test('voice-input: SAPI 脚本为纯 ASCII、仅调用本地 System.Speech、无网络/落盘调用', () => {
   const script = fs.readFileSync(SCRIPT_PATH, 'utf8');
   assert.equal(/^[\x00-\x7f]*$/.test(script), true, '脚本必须为 ASCII，避免 Windows PowerShell 5.1 编码问题');
   assert.match(script, /Add-Type -AssemblyName System\.Speech/);
   assert.match(script, /SetInputToDefaultAudioDevice/);
   assert.match(script, /DictationGrammar/);
-  assert.match(script, /InitialSilenceTimeout/);
+  assert.match(script, /InitialSilenceTimeoutMs = 5000/);
+  assert.match(script, /BabbleTimeoutMs = 4000/);
   for (const forbidden of [
     'Invoke-WebRequest',
     'Invoke-RestMethod',
+    'Invoke-Expression',
     'System.Net',
     'WebClient',
+    'DownloadFile',
     'SetOutputToWaveFile',
     'Start-Process',
+    'Start-BitsTransfer',
+    'Out-File',
+    'Set-Content',
+    'Add-Content',
+    'System.IO.File',
     'http://',
     'https://',
   ]) {
@@ -305,7 +364,7 @@ test('voice-input: SAPI 脚本为纯 ASCII、仅调用本地 System.Speech、无
 });
 
 test('voice-input: 默认超时常量与错误文案表完整', () => {
-  assert.equal(DEFAULT_TIMEOUT_MS, 20000);
+  assert.equal(DEFAULT_TIMEOUT_MS, 12000);
   assert.equal(MAX_TRANSCRIPT_LENGTH, 500);
   assert.equal(Object.keys(ERROR_MESSAGES).length, 10);
   for (const message of Object.values(ERROR_MESSAGES)) {

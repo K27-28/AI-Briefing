@@ -1907,6 +1907,10 @@ button {
   border-color: var(--color-border);
 }
 
+.icon-button.todo-voice[aria-disabled="true"] {
+  cursor: default;
+}
+
 .voice-status {
   margin: 6px 0 0;
   color: var(--color-text-muted);

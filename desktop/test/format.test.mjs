@@ -306,3 +306,17 @@ test('eveningTodoReminder: 晚报按未完成数量拼接本地提醒，非晚�
     '今日还有 1 项未完成',
   );
 });
+
+test('voiceResultNotice: 正常/追加/截断/满 500 字/低置信度提示准确', () => {
+  assert.equal(F.voiceResultNotice({ appended: false, addedChars: 6, truncated: false, full: false, confidence: 0.9 }), '已填入语音内容，请确认后添加');
+  assert.equal(F.voiceResultNotice({ appended: true, addedChars: 4, truncated: false, full: false, confidence: 0.9 }), '已追加语音内容，请确认后添加');
+  assert.equal(F.voiceResultNotice({ appended: false, addedChars: 5, truncated: true, full: false, confidence: 0.9 }), '仅追加前 5 字，请确认后添加');
+  assert.equal(F.voiceResultNotice({ appended: true, addedChars: 5, truncated: true, full: false, confidence: 0.2 }), '识别置信度较低，仅追加前 5 字，请核对后添加');
+  assert.equal(F.voiceResultNotice({ appended: false, addedChars: 0, truncated: false, full: true, confidence: 0.02 }), '输入框已达 500 字上限，语音内容未追加');
+  assert.equal(F.voiceResultNotice({ appended: false, addedChars: 8, truncated: false, full: false, confidence: 0.01 }), '识别置信度较低，语音内容已填入，请核对后添加');
+  assert.equal(F.voiceResultNotice({ appended: true, addedChars: 4, truncated: false, full: false, confidence: 0.017 }), '识别置信度较低，语音内容已追加，请核对后添加');
+  // 0.25 及以上视为正常；缺失/非法 confidence 不误报低置信度
+  assert.equal(F.voiceResultNotice({ appended: false, addedChars: 2, truncated: false, full: false, confidence: 0.25 }), '已填入语音内容，请确认后添加');
+  assert.equal(F.voiceResultNotice({ appended: false }), '已填入语音内容，请确认后添加');
+  assert.equal(F.voiceResultNotice(), '已填入语音内容，请确认后添加');
+});

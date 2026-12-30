@@ -14,7 +14,7 @@
  * - server jar：BRIEFING_SERVER_JAR > bundled > dev
  * - fixtures：BRIEFING_FIXTURES_DIR > bundled > dev
  * - prompt：BRIEFING_LLM_PROMPT_PATH > bundled > dev
- * - voice：BRIEFING_VOICE_SCRIPT > bundled > dev
+ * - voice：BRIEFING_VOICE_SCRIPT（仅开发/冒烟）> bundled > dev
  * - java：BRIEFING_JAVA > bundled JRE（仅打包期且存在）> PATH 中的 `java`
  * - cwd：打包期 resourcesPath（绝不指向 app.asar）；开发期仓库根
  */
@@ -51,7 +51,9 @@ function resolveRuntimePaths(options = {}) {
   const explicitFixtures = nonEmpty(env.BRIEFING_FIXTURES_DIR);
   const explicitPrompt = nonEmpty(env.BRIEFING_LLM_PROMPT_PATH);
   const explicitJava = nonEmpty(env.BRIEFING_JAVA);
-  const explicitVoice = nonEmpty(env.BRIEFING_VOICE_SCRIPT);
+  // BRIEFING_VOICE_SCRIPT 仅用于开发/冒烟覆盖；打包后的生产应用忽略该变量，始终使用 bundled 脚本。
+  const smokeTest = env.BRIEFING_SMOKE_TEST === '1' || env.BRIEFING_SMOKE_TEST === 'true';
+  const explicitVoice = isPackaged && !smokeTest ? null : nonEmpty(env.BRIEFING_VOICE_SCRIPT);
 
   const serverJar = explicitJar
     ? path.resolve(explicitJar)

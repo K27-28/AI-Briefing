@@ -368,6 +368,32 @@
     return { visible: true, text: '今日待办已全部完成', tone: 'done', count: 0 };
   }
 
+  /**
+   * 语音键入结果提示文案（纯展示逻辑，便于单测）。
+   * 低置信度（< 0.25）不会丢弃文本，但会明确提示用户核对；输入框满 500 字时绝不假装已追加。
+   * @param {{appended?: boolean, addedChars?: number, truncated?: boolean, full?: boolean, confidence?: number}} input
+   */
+  function voiceResultNotice(input) {
+    const opts = input && typeof input === 'object' ? input : {};
+    const low =
+      typeof opts.confidence === 'number' &&
+      Number.isFinite(opts.confidence) &&
+      opts.confidence < 0.25;
+    if (opts.full) return '输入框已达 500 字上限，语音内容未追加';
+    if (opts.truncated) {
+      const added = Number.isInteger(opts.addedChars) && opts.addedChars > 0 ? opts.addedChars : 0;
+      return low
+        ? `识别置信度较低，仅追加前 ${added} 字，请核对后添加`
+        : `仅追加前 ${added} 字，请确认后添加`;
+    }
+    if (low) {
+      return opts.appended
+        ? '识别置信度较低，语音内容已追加，请核对后添加'
+        : '识别置信度较低，语音内容已填入，请核对后添加';
+    }
+    return opts.appended ? '已追加语音内容，请确认后添加' : '已填入语音内容，请确认后添加';
+  }
+
   return {
     slotLabel,
     parseIsoParts,
@@ -388,5 +414,6 @@
     generationStatusText,
     countUnfinished,
     eveningTodoReminder,
+    voiceResultNotice,
   };
 });

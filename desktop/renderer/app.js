@@ -274,6 +274,8 @@
 
   function openPreferencesModal(required) {
     if (state.preferences.catalog.length === 0 || state.preferences.open) return;
+    // 偏好弹窗会把主界面设为 inert，先取消在途语音识别，避免结果写入被遮住的输入框。
+    cancelVoiceIfListening();
     state.preferences.open = true;
     state.preferences.required = Boolean(required);
     clearPreferencesError();
@@ -1188,16 +1190,24 @@
     const label = listening ? '停止语音输入' : '语音输入待办';
     els.todoVoice.setAttribute('aria-label', label);
     els.todoVoice.title = listening ? '停止语音输入' : '语音输入（Windows 本地识别）';
-    els.todoVoice.disabled = state.creatingTodo || state.voiceStopping;
+    els.todoVoice.disabled = state.creatingTodo;
+    if (state.voiceStopping) els.todoVoice.setAttribute('aria-disabled', 'true');
+    else els.todoVoice.removeAttribute('aria-disabled');
   }
 
   function setVoiceStatus(message, ttlMs) {
     clearTimeout(voiceStatusTimer);
     voiceStatusTimer = null;
     const text = typeof message === 'string' ? message.trim() : '';
+    if (!text) {
+      els.voiceStatus.textContent = '';
+      show(els.voiceStatus, false);
+      return;
+    }
+    // 先显示 live region 再更新文本，确保辅助技术播报状态变化。
+    show(els.voiceStatus, true);
     els.voiceStatus.textContent = text;
-    show(els.voiceStatus, text.length > 0);
-    if (text && Number.isFinite(ttlMs)) {
+    if (Number.isFinite(ttlMs)) {
       voiceStatusTimer = setTimeout(() => {
         show(els.voiceStatus, false);
         els.voiceStatus.textContent = '';
@@ -1205,15 +1215,25 @@
     }
   }
 
-  /** 把识别文本填入待办输入框（不自动提交）；返回是否追加到已有文本后。 */
+  /**
+   * 把识别文本填入待办输入框（不自动提交），按剩余容量截断并返回真实写入结果，
+   * 防止输入框已满时静默丢弃却提示“已追加”。
+   */
   function applyVoiceTranscript(text) {
     const max = Number(els.todoInput.getAttribute('maxlength')) || 500;
     const current = els.todoInput.value;
+    const currentChars = Array.from(current);
     const hasCurrent = current.trim().length > 0;
-    let combined = hasCurrent ? `${current.trimEnd()} ${text}` : text;
-    const chars = Array.from(combined);
-    if (chars.length > max) combined = chars.slice(0, max).join('');
-    els.todoInput.value = combined;
+    const needsSeparator = hasCurrent && !/\s$/.test(current);
+    const budget = Math.max(0, max - currentChars.length - (needsSeparator ? 1 : 0));
+    if (budget <= 0) {
+      return { appended: hasCurrent, addedChars: 0, truncated: false, full: true };
+    }
+    const transcriptChars = Array.from(text);
+    const toAdd = transcriptChars.slice(0, Math.min(transcriptChars.length, budget));
+    const truncated = toAdd.length < transcriptChars.length;
+    const prefix = hasCurrent ? `${current.replace(/\s+$/, '')}${needsSeparator ? ' ' : ''}` : '';
+    els.todoInput.value = `${prefix}${toAdd.join('')}`;
     clearFormError();
     els.todoInput.focus();
     try {
@@ -1222,7 +1242,7 @@
     } catch {
       /* 某些输入类型不支持选区时忽略 */
     }
-    return hasCurrent;
+    return { appended: hasCurrent, addedChars: toAdd.length, truncated, full: false };
   }
 
   function cancelVoiceIfListening() {
@@ -1280,8 +1300,12 @@
       showToast('没有听到清楚的内容，请重试', 'warn');
       return;
     }
-    const appended = applyVoiceTranscript(text);
-    setVoiceStatus(appended ? '已追加语音内容，请确认后添加' : '已填入语音内容，请确认后添加', 3000);
+    const applied = applyVoiceTranscript(text);
+    const confidence = res.data && res.data.confidence;
+    setVoiceStatus(F.voiceResultNotice({ ...applied, confidence }), 4000);
+    if (applied.full) {
+      showToast('输入框已达 500 字上限，语音内容未追加', 'warn');
+    }
   }
 
   async function handleAddTodo(event) {
@@ -1764,17 +1788,17 @@
     els.preferencesSave.addEventListener('click', handleSavePreferences);
     els.preferencesCancel.addEventListener('click', handlePreferencesCancel);
     document.addEventListener('keydown', (event) => {
-      if (state.preferences.open) {
-        if (event.key === 'Escape' && !state.preferences.required) {
-          event.preventDefault();
-          closePreferencesModal();
-        }
-        return;
-      }
       if (event.key !== 'Escape') return;
       if (state.voiceListening) {
         event.preventDefault();
         cancelVoiceIfListening();
+        return;
+      }
+      if (state.preferences.open) {
+        if (!state.preferences.required) {
+          event.preventDefault();
+          closePreferencesModal();
+        }
         return;
       }
       if (state.editingTodoId !== null) {

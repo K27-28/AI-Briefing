@@ -266,6 +266,7 @@ test('main.js: 安全与启动配置符合要求（静态检查）', () => {
   expectPattern(/require\('\.\/lib\/voice-input'\)/, '集成 VoiceInputManager');
   expectPattern(/new VoiceInputManager\(\{/, '实例化 VoiceInputManager');
   expectPattern(/scriptPath:\s*runtime\.voiceScriptPath/, '语音脚本使用运行时路径');
+  expectPattern(/powershellPath:\s*resolvePowerShellPath\(\)/, 'PowerShell 使用 System32 绝对路径解析');
   expectPattern(/disabled:\s*envFlag\('BRIEFING_DISABLE_VOICE'\)/, '支持 BRIEFING_DISABLE_VOICE 禁用语音');
   expectPattern(/voice:\s*voiceInput/, 'IPC 注入 voice');
   expectPattern(/function cancelVoiceInput\(\)/, '可取消进行中的语音识别');

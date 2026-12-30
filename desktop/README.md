@@ -128,7 +128,7 @@ npm.cmd run test:smoke        # Electron + 真实 Java 后端，同样支持首�
 | `BRIEFING_SERVER_JAR` | 开发期 `..\server\target\briefing-server-0.1.0.jar`；打包期 `resources\server\briefing-server-0.1.0.jar` | Java 后端 jar（显式 env 优先） |
 | `BRIEFING_FIXTURES_DIR` | 开发期 `..\data\fixtures`；打包期 `resources\data\fixtures` | 传给后端的离线演示 fixture 目录（显式 env 优先） |
 | `BRIEFING_LLM_PROMPT_PATH` | 开发期 `..\prompts\morning.txt`；打包期 `resources\prompts\morning.txt` | 在线模式 LLM 提示词路径；显式 env 优先于 bundled/dev 路径，由主进程传给 Java 子进程 |
-| `BRIEFING_VOICE_SCRIPT` | 开发期 `lib\voice\sapi-recognize.ps1`；打包期 `resources\voice\sapi-recognize.ps1` | 语音键入 PowerShell 脚本路径（显式 env 优先；主进程只以参数数组传给 `powershell.exe -File`） |
+| `BRIEFING_VOICE_SCRIPT` | 开发期 `lib\voice\sapi-recognize.ps1`；打包期 `resources\voice\sapi-recognize.ps1` | 语音键入 PowerShell 脚本路径；仅开发/冒烟（`BRIEFING_SMOKE_TEST=1`）可覆盖，打包后的生产应用忽略该变量并固定使用 bundled 脚本；主进程只以参数数组传给 `powershell.exe -File` |
 | `BRIEFING_DISABLE_VOICE=1` | 未设置 | 禁用语音键入（`voice:start` 返回 `VOICE_DISABLED`；冒烟测试默认设置，happy/real 场景改用测试脚本） |
 | `BRIEFING_PORT` | `18080` | 本地后端端口；托管模式下启动前会预检占用，被占用时提示改用其它端口 |
 | `BRIEFING_OFFLINE` | `true` | 传给 Java 后端的离线开关：默认 `true` 使用离线 fixture；设为 `false` 时以在线模式启动（启用在线采集 8.3+ 与 LLM 摘要生成 8.4） |
@@ -177,11 +177,11 @@ Electron 启动 Java 子进程时会继承当前环境，因此 `BRIEFING_LLM_AP
 
 ### 语音键入（只做识别录入）
 
-- 待办输入框旁的麦克风按钮（`#todo-voice`，`aria-pressed`/动态 `aria-label`）点击后进入聆听态，再点一次或按 `Esc` 可取消；识别完成后文字填入待办输入框并聚焦，由用户确认后手动按 Enter/“添加”保存，**不自动创建待办、不解析截止时间、不修改后端契约**。
-- 主进程 `lib/voice-input.js` 的 `VoiceInputManager` 调用 `powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File <script>` 运行 `lib/voice/sapi-recognize.ps1`：使用 Windows 自带 `System.Speech`（SAPI）中文听写引擎读取默认麦克风并返回一行 JSON；`voice:start` 返回统一包络，`voice:cancel` 取消当前会话并终止子进程。同一时间仅允许一个会话，默认超时 20s，脚本缺失/无中文识别器/无麦克风/无语音/超时均映射为固定中文提示（`VOICE_NO_RECOGNIZER`、`VOICE_NO_AUDIO`、`VOICE_NO_SPEECH`、`VOICE_TIMEOUT` 等）。
-- 隐私与安全：音频由操作系统在内存中识别，本应用不落盘音频、不记录识别文本/原始 stderr、不联网；脚本为纯 ASCII（避免 Windows PowerShell 5.1 编码问题），打包时通过 `extraResources` 放到真实文件系统 `resources/voice/sapi-recognize.ps1`（PowerShell 无法读取 `app.asar` 内路径）。不新增渲染进程麦克风权限或 HTTP 请求/接口；`main.js` 在隐藏窗口、失焦隐藏、关闭到托盘、`before-quit`/`will-quit` 与冒烟退出前取消语音会话。
-- 识别文本清洗后按码点截断到输入框 `maxlength=500`，控制字符替换为空格、折叠空白；追加到已有文本时以空格分隔。`BRIEFING_DISABLE_VOICE=1` 可整体禁用。
-- 测试：`voice-input.test.mjs` 覆盖清洗/解析/错误映射/取消/超时/防重入/日志脱敏/真实 PowerShell 测试脚本端到端（不依赖麦克风）与 SAPI 脚本纯 ASCII/无网络/无落盘静态检查；`ipc-handlers.test.mjs` 覆盖语音通道来源校验与包络；`smoke-hook.cjs` 在 `happy`/`real/happy` 中通过 `BRIEFING_VOICE_SCRIPT` 指向 `test/fixtures/voice-ok.ps1` 走通“点击麦克风 → 聆听态 → 文本填入输入框且不自动创建待办 → 截图 `12-voice-input.png`”；`states`/`backend-down` 与打包冒烟设置 `BRIEFING_DISABLE_VOICE=1`（打包冒烟仅断言按钮存在）。
+- 待办输入框旁的麦克风按钮（`#todo-voice`，`aria-pressed`/动态 `aria-label`）点击后进入聆听态，再点一次、按 `Esc` 或打开偏好弹窗时立即取消；识别完成后文字填入待办输入框并聚焦，由用户确认后手动按 Enter/“添加”保存，**不自动创建待办、不解析截止时间、不修改后端契约**。
+- 主进程 `lib/voice-input.js` 的 `VoiceInputManager` 仅使用 System32 绝对路径 `powershell.exe`（找不到时失败关闭，不回退 PATH），以参数数组启动 `-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File <script>` 运行 `lib/voice/sapi-recognize.ps1`，并只向子进程传递最小环境变量白名单（`SystemRoot`/`PATH`/`TEMP` 等系统字段，不继承 `DEEPSEEK_API_KEY`、`BRIEFING_*` 等）。脚本使用 Windows 自带 `System.Speech`（SAPI）中文听写引擎读取默认麦克风并返回一行 JSON；`voice:start` 返回统一包络，`voice:cancel` 取消当前会话并终止子进程。同一时间仅允许一个会话，主进程硬超时 12s（脚本 SAPI 初始静音 5s / babble 4s / 结束静音 0.7s）；脚本缺失/无中文识别器/无麦克风/无语音/超时均映射为固定中文提示（`VOICE_NO_RECOGNIZER`、`VOICE_NO_AUDIO`、`VOICE_NO_SPEECH`、`VOICE_TIMEOUT` 等）。
+- 隐私与安全：音频由操作系统在内存中识别，本应用不落盘音频、不记录识别文本/原始 stderr、不联网；脚本为纯 ASCII（避免 Windows PowerShell 5.1 编码问题），打包时通过 `extraResources` 放到真实文件系统 `resources/voice/sapi-recognize.ps1`（PowerShell 无法读取 `app.asar` 内路径）。不新增渲染进程麦克风权限或 HTTP 请求/接口；`main.js` 在隐藏窗口、失焦隐藏、关闭到托盘、`before-quit`/`will-quit` 与冒烟退出前取消语音会话；语音取消中保留按钮焦点（`aria-disabled` 而非禁用丢焦）。
+- 识别文本清洗后按码点截断到输入框 `maxlength=500`：按剩余容量精确追加；输入框已满时提示“输入框已达 500 字上限，语音内容未追加”且不修改输入框；部分截断提示“仅追加前 N 字”。`confidence < 0.25` 的低置信度结果仍填入（保留用户确认），但状态明确提示“识别置信度较低，请核对后添加”，不再静默当作正常结果。`BRIEFING_DISABLE_VOICE=1` 可整体禁用。
+- 测试：`voice-input.test.mjs` 覆盖清洗/解析/错误映射/取消/超时/防重入/日志脱敏/子进程环境白名单/真实 PowerShell 测试脚本端到端（仅 Windows）/SAPI 脚本 PowerShell AST 语法解析、纯 ASCII/无网络/无落盘静态检查；`format.test.mjs` 覆盖正常/追加/部分截断/满 500 字/低置信度提示文案；`ipc-handlers.test.mjs` 覆盖语音通道来源校验与包络；`smoke-hook.cjs` 在 `happy`/`real/happy` 中通过 `BRIEFING_VOICE_SCRIPT` 指向 `test/fixtures/voice-ok.ps1` 走通“点击麦克风 → 聆听态 → 文本填入输入框且不自动创建待办 → 截图 `12-voice-input.png` → 偏好弹窗取消在途语音且不写入 → 输入框满 500 字明确提示未追加”；`states`/`backend-down` 与打包冒烟设置 `BRIEFING_DISABLE_VOICE=1`（打包冒烟/`verifyBundledLayout` 均校验 `resources/voice/sapi-recognize.ps1` 存在）。
 
 ## 测试
 
@@ -193,11 +193,11 @@ npm.cmd run test:smoke           # Electron + 真实 Java 后端；jar 不存在
 npm.cmd run test:smoke:packaged  # 打包产物 dist/win-unpacked 端到端冒烟（需先打包）
 ```
 
-- `npm test`（当前 121 项）覆盖：外链白名单（`url-policy`）、API 客户端请求头/无 `Origin`/包络与错误（本地 http 测试 server）、
+- `npm test`（当前 124 项）覆盖：外链白名单（`url-policy`）、API 客户端请求头/无 `Origin`/包络与错误（本地 http 测试 server）、
   `test/autostart.test.mjs`（打包/开发期登录项参数、Windows `launchItems` 状态匹配与错误回退；开发模式 `launchItems.args` 为空时仍能识别并关闭）、
   `test/preferences.test.mjs`（本地偏好文件、话题过滤、点击记录字段与输入校验、版本校验、emoji 安全截断、点击日志轮转）与内容偏好/点击 IPC 通道、
   到期提醒接口 `GET /api/todos/reminders/due`（带 token/无 Origin）与 `POST /api/todos/{id}/reminder-ack`（校验 ID、无 body、404 包络）、
-  语音键入（`voice-input.test.mjs`：文本清洗/按码点截断/引擎 JSON 解析与错误映射/取消/超时/防重入/日志与 stderr 脱敏/真实 PowerShell 测试脚本端到端、SAPI 脚本纯 ASCII 且不含网络/落盘调用）、
+  语音键入（`voice-input.test.mjs`：文本清洗/按码点截断/引擎 JSON 解析与错误映射/取消/超时/防重入/日志与 stderr 脱敏/子进程环境白名单/真实 PowerShell 测试脚本端到端（仅 Windows）/SAPI 脚本 AST 语法解析、纯 ASCII 且不含网络/落盘调用；`format.test.mjs` 覆盖正常/追加/截断/满 500 字/低置信度提示文案）、
   界面设计静态检查（本地 WOFF2 `@font-face`/`font-display: swap`/`unicode-range`/许可文件/无远程 URL/无字体 npm 依赖、
   Anthropic editorial tokens 与字体角色/语义色/暗色 tokens/无渐变旧配色/`focus-visible`/`prefers-reduced-motion`、`main.js` 窗口背景跟随系统亮暗与 `roundedCorners: true`）、
   `test/ui.test.mjs`（亮/暗主题按钮与禁用态对比度计算 ≥ 4.5:1、摘要无行数截断、小标签字号 ≥ 11px、未使用 italic 字体已清理）、
@@ -214,7 +214,7 @@ npm.cmd run test:smoke:packaged  # 打包产物 dist/win-unpacked 端到端冒�
   限时待办时间纯函数（`datetime-local` ↔ `+08:00` API 转换、编辑预填、非法输入、旧 `due_date` 回退、`reminder_at` 跨日显示、`Asia/Shanghai` 字面量不随系统时区漂移）、
   运行时路径解析（`lib/runtime-paths.js`：开发期/bundled 路径、JRE 存在才启用、显式 env 优先、空白值回退）、
   preload 暴露面（vm 沙箱执行）、全部 `contract/fixtures/briefing-latest.*.json` 的展示状态与 AQI/天气格式化规则。
-- `npm run test:smoke:mock` 依次运行：`happy`（渲染、桥接、外链拒绝、长摘要完整显示不被行数截断、语音键入聆听/填入且不自动创建、待办增删改与持久化、409、刷新与轮询；
+- `npm run test:smoke:mock` 依次运行：`happy`（渲染、桥接、外链拒绝、长摘要完整显示不被行数截断、语音键入聆听/填入且不自动创建、偏好弹窗取消语音、满 500 字提示未追加、待办增删改与持久化、409、刷新与轮询；
   限时待办用例覆盖过去截止本地校验并聚焦、创建 `2030-01-01T09:00` 提交 `due_at`（+08:00）并显示“截止/提醒”、编辑预填当前截止并清空保存 `due_at: null`、删除清理；
   模拟后端支持 `due_at`/`reminder_at` 与提醒查询/ack 接口，但冒烟环境设置 `BRIEFING_DISABLE_REMINDERS=1` 不触发提醒轮询/真实系统通知）、
   `states`（用契约 fixture 切换 stale/running/evening/manual/empty/first-failed/generating 状态并校验文案；
@@ -298,7 +298,7 @@ resources/
 
 | 资源 | 显式 env | 打包默认（`process.resourcesPath` 下） | 开发默认 |
 |---|---|---|---|
-| 语音脚本 | `BRIEFING_VOICE_SCRIPT` | `voice\sapi-recognize.ps1` | `desktop\lib\voice\sapi-recognize.ps1` |
+| 语音脚本 | `BRIEFING_VOICE_SCRIPT`（仅开发/冒烟生效；打包生产忽略） | `voice\sapi-recognize.ps1` | `desktop\lib\voice\sapi-recognize.ps1` |
 | 后端 jar | `BRIEFING_SERVER_JAR` | `server\briefing-server-0.1.0.jar` | `..\server\target\briefing-server-0.1.0.jar` |
 | fixtures | `BRIEFING_FIXTURES_DIR` | `data\fixtures` | `..\data\fixtures` |
 | LLM prompt | `BRIEFING_LLM_PROMPT_PATH` | `prompts\morning.txt` | `..\prompts\morning.txt` |
@@ -375,7 +375,7 @@ resources/
 
 ## 已知边界
 
-- 语音键入依赖 Windows 已安装中文 `System.Speech` 识别器（Microsoft Speech Recognizer 8.0）与默认麦克风，识别准确率与延迟取决于系统语音组件和麦克风环境；未安装或缺少设备时会给出明确错误提示并回退到手动输入，不影响其它功能。该功能只做“语音→文本填入输入框”，不解析截止时间、不自动保存。
+- 语音键入依赖 Windows 已安装中文 `System.Speech` 识别器（Microsoft Speech Recognizer 8.0）与默认麦克风，识别准确率与延迟取决于系统语音组件和麦克风环境；在持续噪声环境下 SAPI 可能直到主进程 12s 硬超时才结束（返回 `VOICE_TIMEOUT`），低置信度结果（`confidence < 0.25`）可能包含噪声但会填入并明确提示“请核对”，由用户确认后才保存；未安装识别器/缺少设备时给出明确错误提示并回退手动输入，不影响其它功能。该功能只做“语音→文本填入输入框”，不解析截止时间、不自动保存。
 - Electron 45 不再在 `npm install` 时自动下载二进制（首次运行时懒下载）；失败时按上方镜像命令手动安装。
 - 托盘左键切换依赖窗口失焦事件与点击事件的先后顺序（250ms 保护窗口）；在极端缓慢的输入设备上行为可能表现为“总是显示”。
 - 通知在未安装开始菜单快捷方式的开发环境可能被 Windows 静默丢弃（`Notification.isSupported()` 为 true 但系统不展示），

@@ -15,9 +15,43 @@
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
 
-const DEFAULT_TIMEOUT_MS = 20000;
+const DEFAULT_TIMEOUT_MS = 12000;
 const MAX_TRANSCRIPT_LENGTH = 500;
 const MAX_STDOUT_CHARS = 64 * 1024;
+
+// 传给识别子进程的最小环境变量白名单：不继承任何 API key、BRIEFING_* 或用户自定义密钥。
+const CHILD_ENV_WHITELIST = new Set([
+  'systemroot',
+  'windir',
+  'systemdrive',
+  'path',
+  'temp',
+  'tmp',
+  'userprofile',
+  'appdata',
+  'localappdata',
+  'programfiles',
+  'programfiles(x86)',
+  'commonprogramfiles',
+  'commonprogramfiles(x86)',
+  'comspec',
+  'pathext',
+  'os',
+  'number_of_processors',
+  'processor_architecture',
+  'homedrive',
+  'homepath',
+]);
+
+function buildChildEnv(sourceEnv) {
+  const source = sourceEnv && typeof sourceEnv === 'object' ? sourceEnv : {};
+  const env = {};
+  for (const [key, value] of Object.entries(source)) {
+    if (typeof value !== 'string') continue;
+    if (CHILD_ENV_WHITELIST.has(key.toLowerCase())) env[key] = value;
+  }
+  return env;
+}
 
 const ERROR_MESSAGES = Object.freeze({
   VOICE_DISABLED: '语音输入已禁用',
@@ -128,10 +162,13 @@ class VoiceInputManager {
   constructor(options = {}) {
     const opts = options && typeof options === 'object' ? options : {};
     this.scriptPath = typeof opts.scriptPath === 'string' ? opts.scriptPath : '';
+    // 主进程传入 System32 绝对路径；显式 null/空值表示找不到可信 PowerShell，需失败关闭。
     this.powershellPath =
-      typeof opts.powershellPath === 'string' && opts.powershellPath.trim().length > 0
-        ? opts.powershellPath.trim()
-        : 'powershell.exe';
+      opts.powershellPath === undefined
+        ? 'powershell.exe'
+        : typeof opts.powershellPath === 'string' && opts.powershellPath.trim().length > 0
+          ? opts.powershellPath.trim()
+          : null;
     this.platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
     this.disabled = Boolean(opts.disabled);
     this.timeoutMs =
@@ -139,6 +176,8 @@ class VoiceInputManager {
     this.spawn = typeof opts.spawn === 'function' ? opts.spawn : spawn;
     this.fs = opts.fs || fs;
     this.logger = opts.logger || null;
+    this.childEnv =
+      opts.childEnv && typeof opts.childEnv === 'object' ? opts.childEnv : buildChildEnv(process.env);
     this.child = null;
     this._active = null;
   }
@@ -173,6 +212,7 @@ class VoiceInputManager {
       exists = false;
     }
     if (!exists) return Promise.resolve(failure('VOICE_UNAVAILABLE'));
+    if (!this.powershellPath) return Promise.resolve(failure('VOICE_UNAVAILABLE'));
     if (this._active) return Promise.resolve(failure('VOICE_BUSY'));
 
     return new Promise((resolve) => {
@@ -189,7 +229,7 @@ class VoiceInputManager {
             '-File',
             this.scriptPath,
           ],
-          { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] },
+          { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: this.childEnv },
         );
       } catch {
         resolve(failure('VOICE_FAILED'));
@@ -312,4 +352,5 @@ module.exports = {
   sanitizeTranscript,
   parseEngineOutput,
   engineFailureToEnvelope,
+  buildChildEnv,
 };

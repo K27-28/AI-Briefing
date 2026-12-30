@@ -565,11 +565,11 @@ async function openServerLog() {
   return true;
 }
 
-/** 优先使用 System32 下绝对路径的 Windows PowerShell 5.1，避免 PATH 劫持；缺失时回退 PATH 查找。 */
+/** 仅使用 System32 下绝对路径的 Windows PowerShell 5.1；缺失时返回 null（失败关闭，不回退 PATH）。 */
 function resolvePowerShellPath() {
   const root = process.env.SystemRoot || process.env.windir || 'C:\\Windows';
   const candidate = path.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  return fs.existsSync(candidate) ? candidate : 'powershell.exe';
+  return fs.existsSync(candidate) ? candidate : null;
 }
 
 function setupVoiceInput() {
