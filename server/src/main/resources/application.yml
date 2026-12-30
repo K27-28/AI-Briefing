@@ -91,3 +91,6 @@ briefing:
   scheduler:
     # true (default): 08:00/18:00 schedule, hourly catch-up and startup catch-up check.
     enabled: ${BRIEFING_SCHEDULER_ENABLED:true}
+  todo:
+    # Minutes before due_at when a timed todo reminder becomes due (range 0-1440).
+    reminder-lead-minutes: ${BRIEFING_TODO_REMINDER_LEAD_MINUTES:15}

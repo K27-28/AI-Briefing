@@ -47,6 +47,8 @@ class BriefingPropertiesTest {
         org.junit.jupiter.api.Assertions.assertEquals("prompts/morning.txt",
                 properties.getLlm().getPromptPath());
         assertTrue(properties.getScheduler().isEnabled());
+        org.junit.jupiter.api.Assertions.assertEquals(15,
+                properties.getTodo().getReminderLeadMinutes());
         org.junit.jupiter.api.Assertions.assertEquals(
                 properties.resolveDataDir().resolve("logs"), properties.resolveLogsDir());
 
@@ -73,6 +75,22 @@ class BriefingPropertiesTest {
         assertEquals(0.0, llm.getTemperature(), 1e-9);
         llm.setTemperature(Double.NaN);
         assertEquals(0.2, llm.getTemperature(), 1e-9);
+    }
+
+    @Test
+    void todoReminderLeadMinutesDefaultsAndIsClampedToValidRange() {
+        BriefingProperties.Todo todo = new BriefingProperties().getTodo();
+        assertEquals(15, todo.getReminderLeadMinutes());
+        todo.setReminderLeadMinutes(30);
+        assertEquals(30, todo.getReminderLeadMinutes());
+        todo.setReminderLeadMinutes(0);
+        assertEquals(0, todo.getReminderLeadMinutes());
+        todo.setReminderLeadMinutes(1440);
+        assertEquals(1440, todo.getReminderLeadMinutes());
+        todo.setReminderLeadMinutes(-1);
+        assertEquals(0, todo.getReminderLeadMinutes());
+        todo.setReminderLeadMinutes(5000);
+        assertEquals(1440, todo.getReminderLeadMinutes());
     }
 
     @Test

@@ -509,6 +509,8 @@ class ApiContractIntegrationTest {
         assertEquals("写周报", todo1.get("text").asText());
         assertFalse(todo1.get("done").asBoolean());
         assertEquals("2026-12-29", todo1.get("due_date").asText());
+        assertTrue(todo1.get("due_at").isNull(), "legacy due_date-only todo has null due_at");
+        assertTrue(todo1.get("reminder_at").isNull(), "legacy due_date-only todo has null reminder_at");
         assertTrue(ContractFixtures.isOffsetTimestamp(todo1.get("created_at").asText()));
         assertEquals(todo1.get("created_at").asText(), todo1.get("updated_at").asText());
         String createdAt1 = todo1.get("created_at").asText();

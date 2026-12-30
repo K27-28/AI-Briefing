@@ -63,6 +63,166 @@
     return `${match[1]}年${Number(match[2])}月${Number(match[3])}日`;
   }
 
+  function pad2(value) {
+    return String(value).padStart(2, '0');
+  }
+
+  function pad4(value) {
+    return String(value).padStart(4, '0');
+  }
+
+  function isValidCalendarDate(year, month, day) {
+    if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) return false;
+    if (year < 1 || month < 1 || month > 12 || day < 1 || day > 31) return false;
+    const date = new Date(0);
+    date.setUTCHours(0, 0, 0, 0);
+    date.setUTCFullYear(year, month - 1, day);
+    return (
+      date.getUTCFullYear() === year &&
+      date.getUTCMonth() === month - 1 &&
+      date.getUTCDate() === day
+    );
+  }
+
+  /**
+   * 解析 <input type="datetime-local"> 的值（按北京时间字面量，不依赖系统时区）。
+   * 支持 YYYY-MM-DDTHH:mm 或带秒的 YYYY-MM-DDTHH:mm:ss。
+   */
+  function parseLocalDueInput(value) {
+    if (typeof value !== 'string') return null;
+    const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(value);
+    if (!match) return null;
+    const year = Number(match[1]);
+    const month = Number(match[2]);
+    const day = Number(match[3]);
+    const hour = Number(match[4]);
+    const minute = Number(match[5]);
+    const second = match[6] === undefined ? 0 : Number(match[6]);
+    if (!isValidCalendarDate(year, month, day)) return null;
+    if (hour > 23 || minute > 59 || second > 59) return null;
+    return { year, month, day, hour, minute, second };
+  }
+
+  function isValidLocalDueInput(value) {
+    return parseLocalDueInput(value) !== null;
+  }
+
+  /** datetime-local 输入值（北京时间）→ API due_at（+08:00）；空值/非法返回 null。 */
+  function localDueInputToApi(value) {
+    const parts = parseLocalDueInput(value);
+    if (!parts) return null;
+    return `${pad4(parts.year)}-${pad2(parts.month)}-${pad2(parts.day)}T${pad2(parts.hour)}:${pad2(
+      parts.minute,
+    )}:${pad2(parts.second)}.000+08:00`;
+  }
+
+  /** datetime-local 输入值（北京时间）→ epoch 毫秒；用于与当前时间比较，避免本地时区漂移。 */
+  function localDueInputToEpochMs(value) {
+    const parts = parseLocalDueInput(value);
+    if (!parts) return null;
+    const date = new Date(0);
+    date.setUTCFullYear(parts.year, parts.month - 1, parts.day);
+    date.setUTCHours(parts.hour, parts.minute, parts.second, 0);
+    const ms = date.getTime() - 8 * 60 * 60 * 1000;
+    return Number.isFinite(ms) ? ms : null;
+  }
+
+  /**
+   * 解析 API 的 ISO-8601 时间戳并换算为 Asia/Shanghai 墙钟字段。
+   * 对 +08:00 字面量直接取字段（不经过系统时区）；其它显式时区用 UTC 毫秒 + 8h 换算。
+   */
+  function parseApiDueAtShanghaiParts(value) {
+    if (typeof value !== 'string') return null;
+    const raw = value.trim();
+    if (!raw) return null;
+    const literal =
+      /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?\+08:00$/.exec(raw);
+    if (literal) {
+      const year = Number(literal[1]);
+      const month = Number(literal[2]);
+      const day = Number(literal[3]);
+      const hour = Number(literal[4]);
+      const minute = Number(literal[5]);
+      const second = Number(literal[6]);
+      if (!isValidCalendarDate(year, month, day) || hour > 23 || minute > 59 || second > 59) {
+        return null;
+      }
+      return { year, month, day, hour, minute, second };
+    }
+    const zoned =
+      /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/.exec(raw);
+    if (!zoned) return null;
+    const year = Number(zoned[1]);
+    const month = Number(zoned[2]);
+    const day = Number(zoned[3]);
+    const hour = Number(zoned[4]);
+    const minute = Number(zoned[5]);
+    const second = Number(zoned[6]);
+    if (!isValidCalendarDate(year, month, day) || hour > 23 || minute > 59 || second > 59) {
+      return null;
+    }
+    const zone = zoned[7];
+    if (zone !== 'Z') {
+      const offsetHour = Number(zone.slice(1, 3));
+      const offsetMinute = Number(zone.slice(4, 6));
+      if (offsetHour > 23 || offsetMinute > 59) return null;
+    }
+    const ms = Date.parse(raw);
+    if (!Number.isFinite(ms)) return null;
+    // Asia/Shanghai 固定 UTC+8（无夏令时）：用 UTC getter 读取换算后的墙钟字段。
+    const shanghai = new Date(ms + 8 * 60 * 60 * 1000);
+    return {
+      year: shanghai.getUTCFullYear(),
+      month: shanghai.getUTCMonth() + 1,
+      day: shanghai.getUTCDate(),
+      hour: shanghai.getUTCHours(),
+      minute: shanghai.getUTCMinutes(),
+      second: shanghai.getUTCSeconds(),
+    };
+  }
+
+  /** API due_at → datetime-local 输入值（YYYY-MM-DDTHH:mm，北京时间）；空/非法返回 ''。 */
+  function apiDueAtToLocalInput(value) {
+    const parts = parseApiDueAtShanghaiParts(value);
+    if (!parts) return '';
+    return `${pad4(parts.year)}-${pad2(parts.month)}-${pad2(parts.day)}T${pad2(parts.hour)}:${pad2(
+      parts.minute,
+    )}`;
+  }
+
+  /**
+   * 待办展示的截止/提醒文案：
+   * - 有 due_at：显示“截止 MM-DD HH:mm”，存在 reminder_at 时追加“ · 提醒 HH:mm”（跨日带 MM-DD）；
+   * - 仅旧 due_date：显示“截止 YYYY-MM-DD”；
+   * - 都没有：返回 ''。
+   */
+  function formatTodoDue(todo) {
+    if (!todo || typeof todo !== 'object') return '';
+    const dueParts = parseApiDueAtShanghaiParts(todo.due_at);
+    if (dueParts) {
+      let text = `截止 ${pad2(dueParts.month)}-${pad2(dueParts.day)} ${pad2(dueParts.hour)}:${pad2(
+        dueParts.minute,
+      )}`;
+      const reminderParts = parseApiDueAtShanghaiParts(todo.reminder_at);
+      if (reminderParts) {
+        const sameDay =
+          reminderParts.year === dueParts.year &&
+          reminderParts.month === dueParts.month &&
+          reminderParts.day === dueParts.day;
+        text += sameDay
+          ? ` · 提醒 ${pad2(reminderParts.hour)}:${pad2(reminderParts.minute)}`
+          : ` · 提醒 ${pad2(reminderParts.month)}-${pad2(reminderParts.day)} ${pad2(
+              reminderParts.hour,
+            )}:${pad2(reminderParts.minute)}`;
+      }
+      return text;
+    }
+    if (typeof todo.due_date === 'string' && todo.due_date.trim()) {
+      return `截止 ${todo.due_date.trim()}`;
+    }
+    return '';
+  }
+
   function formatNumber(value) {
     if (typeof value !== 'number' || !Number.isFinite(value)) return '—';
     return Number.isInteger(value) ? String(value) : String(Math.round(value * 10) / 10);
@@ -215,6 +375,11 @@
     formatTime,
     formatShortDate,
     formatDateCn,
+    isValidLocalDueInput,
+    localDueInputToApi,
+    localDueInputToEpochMs,
+    apiDueAtToLocalInput,
+    formatTodoDue,
     formatNumber,
     aqiLevel,
     weatherView,

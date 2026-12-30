@@ -57,6 +57,8 @@ function cleanEnv() {
     if (key === 'DEEPSEEK_API_KEY') continue;
     env[key] = value;
   }
+  // 打包冒烟同样禁用限时待办系统提醒轮询，避免额外接口请求与真实通知。
+  env.BRIEFING_DISABLE_REMINDERS = '1';
   return env;
 }
 

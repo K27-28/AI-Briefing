@@ -23,6 +23,7 @@ public class BriefingProperties {
     private Collector collector = new Collector();
     private Llm llm = new Llm();
     private Scheduler scheduler = new Scheduler();
+    private Todo todo = new Todo();
 
     /**
      * Data directory holding {@code data.db}. Empty means {@code %APPDATA%/briefing-card}
@@ -111,6 +112,37 @@ public class BriefingProperties {
 
     public void setScheduler(Scheduler scheduler) {
         this.scheduler = scheduler;
+    }
+
+    public Todo getTodo() {
+        return todo;
+    }
+
+    public void setTodo(Todo todo) {
+        this.todo = todo;
+    }
+
+    /** Timed-todo settings ({@code briefing.todo.*}). */
+    public static class Todo {
+
+        public static final int MIN_REMINDER_LEAD_MINUTES = 0;
+        public static final int MAX_REMINDER_LEAD_MINUTES = 1440;
+        public static final int DEFAULT_REMINDER_LEAD_MINUTES = 15;
+
+        private int reminderLeadMinutes = DEFAULT_REMINDER_LEAD_MINUTES;
+
+        /**
+         * Minutes before {@code due_at} when the reminder becomes due. Default 15, valid
+         * range 0-1440; out-of-range values are clamped to the nearest bound.
+         */
+        public int getReminderLeadMinutes() {
+            return reminderLeadMinutes;
+        }
+
+        public void setReminderLeadMinutes(int reminderLeadMinutes) {
+            this.reminderLeadMinutes = Math.max(MIN_REMINDER_LEAD_MINUTES,
+                    Math.min(MAX_REMINDER_LEAD_MINUTES, reminderLeadMinutes));
+        }
     }
 
     /**

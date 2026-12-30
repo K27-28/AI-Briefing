@@ -75,6 +75,16 @@ npm start
 点击记录不保存结构化 URL 字段，但摘要原文中的链接文本可能随摘要保留；点击日志超过 1MB 时会轮转，只保留最近 1000 条。
 偏好文件缺失但点击记录仍存在时，点击权重仍会参与排序。
 
+### 限时待办与到期提醒
+
+待办支持可选的截止日期时间（`due_at`，业务时区固定 `Asia/Shanghai`，接口时间戳必须带 `+08:00` 偏移），后端据此计算提醒时间 `reminder_at = due_at - 提前分钟数`；旧字段 `due_date` 保持兼容。
+
+- **提前量配置**：`BRIEFING_TODO_REMINDER_LEAD_MINUTES`（默认 `15` 分钟，可设 `0–1440`，越界值截断到边界）。
+- **桌面端提醒**：Electron 主进程在后端就绪期间每 20 秒轮询 `GET /api/todos/reminders/due`（可用 `BRIEFING_REMINDER_POLL_MS` 覆盖间隔），对未完成且已到提醒时间的待办弹出系统通知，并在通知展示后调用 `POST /api/todos/{id}/reminder-ack` 避免重复提醒；通知未能展示时不确认，下次轮询重试。
+- **提醒语义**：修改 `due_at` 会重新计算提醒并重置已确认状态；仅修改文本或完成状态不会重置；标记完成或确认后不再提醒。提醒依赖桌面应用常驻运行（窗口可隐藏到托盘），应用退出期间不发送提醒，下次启动后的首次轮询会补发尚未确认的到期提醒。
+- **开发/测试**：设置 `BRIEFING_DISABLE_REMINDERS=1` 可禁用桌面端提醒轮询（冒烟测试默认禁用）。
+- 详细接口契约见 [contract/README.md](contract/README.md) 第 5.3 节，桌面端配置与界面说明见 [desktop/README.md](desktop/README.md)。
+
 ### 单独启动后端（可选）
 
 ```powershell

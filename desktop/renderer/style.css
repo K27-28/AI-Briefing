@@ -1592,6 +1592,12 @@ button {
 
 .todo-form {
   display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.todo-form-main {
+  display: flex;
   align-items: stretch;
   gap: 8px;
 }
@@ -1634,6 +1640,69 @@ button {
 
 .todo-input.invalid {
   border-color: var(--color-danger);
+}
+
+.todo-due-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.todo-due-label {
+  flex: none;
+  color: var(--color-text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+
+.todo-due-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 200px;
+  height: 32px;
+  padding: 0 8px;
+  color: var(--color-text);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+  transition:
+    border-color 140ms ease,
+    background-color 140ms ease;
+}
+
+.todo-due-input:hover {
+  border-color: var(--color-border-strong);
+}
+
+.todo-due-input:focus {
+  background: var(--color-surface-hover);
+  border-color: var(--color-clay-strong);
+}
+
+.todo-due-input:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+.todo-due-input.invalid {
+  border-color: var(--color-danger);
+}
+
+.todo-due-hint {
+  margin: -1px 0 0;
+  color: var(--color-text-faint);
+  font-family: var(--font-sans);
+  font-size: var(--text-2xs);
+  line-height: 1.5;
 }
 
 .todo-add {
@@ -1732,13 +1801,16 @@ button {
 .todo-due {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 4px;
+  min-width: 0;
   color: var(--color-text-faint);
   font-family: var(--font-mono);
   font-size: var(--text-2xs);
   font-variant-numeric: tabular-nums;
   line-height: 1.5;
   letter-spacing: 0.01em;
+  overflow-wrap: anywhere;
 }
 
 .todo-due .icon {
@@ -1800,12 +1872,20 @@ button {
   flex: 1;
   min-width: 0;
   display: flex;
-  align-items: center;
-  gap: 8px;
+  flex-direction: column;
+  gap: 7px;
 }
 
-.todo-edit-input {
-  flex: 1;
+.todo-edit-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.todo-edit-input,
+.todo-edit-due-input {
+  width: 100%;
   min-width: 0;
   height: 32px;
   padding: 0 10px;
@@ -1817,7 +1897,36 @@ button {
   font-size: var(--text-base);
 }
 
-.todo-edit-input:focus-visible {
+.todo-edit-due-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.todo-edit-due-label {
+  flex: none;
+  color: var(--color-text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+
+.todo-edit-due-input {
+  flex: 1 1 auto;
+  width: auto;
+  height: 30px;
+  padding: 0 8px;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.todo-edit-input:focus-visible,
+.todo-edit-due-input:focus-visible {
   outline: 2px solid var(--color-focus);
   outline-offset: 2px;
 }
@@ -1825,6 +1934,7 @@ button {
 .todo-edit-actions {
   flex: none;
   display: flex;
+  justify-content: flex-end;
   gap: 6px;
 }
 

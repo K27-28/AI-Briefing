@@ -244,9 +244,42 @@ test('main.js: 安全与启动配置符合要求（静态检查）', () => {
   expectPattern(/getPreferences: \(\) => getPreferencesForRenderer\(\)/, 'IPC 注入内容偏好读取');
   expectPattern(/savePreferences: \(input\) => preferencesStore\.save\(input\)/, 'IPC 注入内容偏好保存');
   expectPattern(/recordNewsClick: \(input\) => preferencesStore\.recordClick\(input\)/, 'IPC 注入新闻点击记录');
+  expectPattern(/require\('\.\/lib\/reminder-manager'\)/, '集成 ReminderManager');
+  expectPattern(/new ReminderManager\(\{/, '实例化 ReminderManager');
+  expectPattern(/notify: \(todo\) => showTodoReminder\(todo\)/, 'ReminderManager 使用 showTodoReminder 通知');
+  expectPattern(/envFlag\('BRIEFING_DISABLE_REMINDERS'\)/, '支持 BRIEFING_DISABLE_REMINDERS 禁用开关');
+  expectPattern(/process\.env\.BRIEFING_REMINDER_POLL_MS/, '支持 BRIEFING_REMINDER_POLL_MS 覆盖轮询间隔');
+  expectPattern(/DEFAULT_REMINDER_POLL_MS/, '默认提醒轮询间隔常量');
+  expectPattern(/status && status\.state === 'ready'/, '仅后端 ready 时启动提醒轮询');
+  expectPattern(/reminderManager\.stop\(\)/, '后端非 ready 与退出时停止提醒轮询');
+  expectPattern(/function showTodoReminder\(todo\)/, '限时待办系统通知函数');
+  expectPattern(/title: dueMs <= Date\.now\(\) \? '待办已到期' : '待办即将到期'/, '到期/即将到期通知标题');
+  expectPattern(/timeZone: 'Asia\/Shanghai'/, '通知正文按 Asia/Shanghai 格式化截止时间');
+  expectPattern(/body: `\$\{text\} · 截止 \$\{dueText\}`/, '通知正文仅包含待办文本与截止时间');
+  expectPattern(/notification\.on\('click', \(\) => \{\s*showMainWindow\(\);/, '点击通知显示主窗口');
+  expectPattern(/app\.on\('before-quit', \(\) => \{[\s\S]*?stopReminderManager\(\);/, 'before-quit 停止提醒轮询');
+  expectPattern(/stopReminderManager\(\);[\s\S]*?app\.exit\(code\);/, 'app.exit 前停止提醒轮询');
 
-  // 主进程不得把令牌写进日志/状态
+  // 主进程不得把令牌写进日志/状态；系统通知配置不包含令牌
   assert.equal(/console\.(log|error|warn)\([^)]*token/i.test(mainSource), false);
+  assert.equal(
+    /new Notification\(\{[\s\S]*?\}\)/.test(mainSource) &&
+      /token/i.test(/new Notification\(\{[\s\S]*?\}\)/.exec(mainSource)[0]),
+    false,
+    '系统通知标题/正文/图标配置不应包含 token',
+  );
+
+  // ReminderManager 不读取/打印 LLM key，不记录待办全文或后端错误消息
+  const reminderSource = fs.readFileSync(path.join(DESKTOP_DIR, 'lib', 'reminder-manager.js'), 'utf8');
+  assert.equal(reminderSource.includes('BRIEFING_LLM_API_KEY'), false);
+  assert.equal(reminderSource.includes('DEEPSEEK_API_KEY'), false);
+  assert.equal(reminderSource.includes('todo.text'), false);
+  assert.equal(/console\.(log|error|warn)\(/.test(reminderSource), false, 'ReminderManager 日志必须走统一安全 logger');
+  const logCalls = [...reminderSource.matchAll(/this\._log\(([^)]*)\)/g)].map((match) => match[1].trim());
+  assert.ok(logCalls.length >= 1);
+  for (const arg of logCalls) {
+    assert.match(arg, /^'\[reminders\][^']*'$/, '提醒日志只允许固定文案，不拼接待办/错误/message/token');
+  }
 
   const runtimePathsSource = fs.readFileSync(path.join(DESKTOP_DIR, 'lib', 'runtime-paths.js'), 'utf8');
   for (const [pattern, label] of [
@@ -298,6 +331,7 @@ test('main.js: 安全与启动配置符合要求（静态检查）', () => {
     [mainSource, 'main.js'],
     [backendSource, 'backend-manager.js'],
     [preloadSource, 'preload.js'],
+    [reminderSource, 'reminder-manager.js'],
   ]) {
     assert.equal(source.includes('BRIEFING_LLM_API_KEY'), false, `${label} 不应直接读取 BRIEFING_LLM_API_KEY`);
     assert.equal(source.includes('DEEPSEEK_API_KEY'), false, `${label} 不应直接读取 DEEPSEEK_API_KEY`);
@@ -327,6 +361,15 @@ test('渲染进程: 不使用 innerHTML 等危险注入方式，HTML 无内联�
   assert.match(html, /id="evening-todo-reminder-text"/);
   assert.ok(appSource.includes('eveningTodoReminder('), 'app.js 应调用本地模板计算晚报待办提醒');
   assert.ok(appSource.includes('const POLL_TIMEOUT_MS = 90000'), '手动刷新 job 轮询上限应为 90s');
+  // 限时待办 UI：可选的北京时间 datetime-local 输入与提示
+  assert.match(html, /id="todo-due-input"/);
+  assert.match(html, /type="datetime-local"/);
+  assert.match(html, /step="60"/);
+  assert.match(html, /截止时间（北京时间，可选）/);
+  assert.match(html, /临近截止时发送系统提醒/);
+  assert.ok(appSource.includes('localDueInputToApi('), 'app.js 应通过 format.js 转换截止时间');
+  assert.ok(appSource.includes('apiDueAtToLocalInput('), 'app.js 编辑模式应预填截止时间');
+  assert.ok(appSource.includes('formatTodoDue('), 'app.js 应展示 due_at / due_date');
 
   const css = fs.readFileSync(path.join(DESKTOP_DIR, 'renderer', 'style.css'), 'utf8');
   assert.match(css, /-webkit-app-region:\s*drag/);
