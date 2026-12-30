@@ -57,8 +57,9 @@ function cleanEnv() {
     if (key === 'DEEPSEEK_API_KEY') continue;
     env[key] = value;
   }
-  // 打包冒烟同样禁用限时待办系统提醒轮询，避免额外接口请求与真实通知。
+  // 打包冒烟同时禁用限时待办系统提醒轮询与语音键入，避免额外接口请求、真实通知与麦克风访问。
   env.BRIEFING_DISABLE_REMINDERS = '1';
+  env.BRIEFING_DISABLE_VOICE = '1';
   return env;
 }
 
@@ -258,6 +259,7 @@ function verifyBundledLayout() {
     'resources/server/briefing-server-0.1.0.jar',
     'resources/data/fixtures/briefing-latest.json',
     'resources/prompts/morning.txt',
+    'resources/voice/sapi-recognize.ps1',
     'resources/jre/bin/java.exe',
   ];
   const missing = required.filter((rel) => !fs.existsSync(path.join(UNPACKED_DIR, rel)));

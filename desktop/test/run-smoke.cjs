@@ -88,8 +88,11 @@ function cleanBaseEnv() {
   delete env.BRIEFING_REMINDER_POLL_MS;
   delete env.BRIEFING_DISABLE_REMINDERS;
   delete env.BRIEFING_TODO_REMINDER_LEAD_MINUTES;
-  // 冒烟测试禁用桌面端提醒轮询，避免额外请求提醒接口或触发真实系统通知。
+  delete env.BRIEFING_VOICE_SCRIPT;
+  delete env.BRIEFING_DISABLE_VOICE;
+  // 冒烟测试禁用桌面端提醒与语音键入，避免额外接口请求/真实系统通知/麦克风访问。
   env.BRIEFING_DISABLE_REMINDERS = '1';
+  env.BRIEFING_DISABLE_VOICE = '1';
   return env;
 }
 
@@ -337,6 +340,9 @@ async function scenarioMockHappy() {
     BRIEFING_SMOKE_EXPECT: JSON.stringify(expectedFromFixture(fixture)),
     BRIEFING_SMOKE_REFRESHED_HEADLINE: refreshedHeadline,
     BRIEFING_SMOKE_REQUIRE_REFRESH_SUCCESS: '1',
+    BRIEFING_DISABLE_VOICE: '0',
+    BRIEFING_VOICE_SCRIPT: path.join(__dirname, 'fixtures', 'voice-ok.ps1'),
+    BRIEFING_SMOKE_VOICE_TEXT: '语音录入测试待办',
   });
   if (process.env.BRIEFING_SMOKE_SCREENSHOT_DIR) {
     env.BRIEFING_SMOKE_SCREENSHOT_DIR = process.env.BRIEFING_SMOKE_SCREENSHOT_DIR;
@@ -474,6 +480,9 @@ async function scenarioReal() {
     BRIEFING_SMOKE_LENIENT_INITIAL: '1',
     BRIEFING_SMOKE_REQUIRE_REFRESH_SUCCESS:
       process.env.BRIEFING_SMOKE_ALLOW_REFRESH_FAILURE === '1' ? '0' : '1',
+    BRIEFING_DISABLE_VOICE: '0',
+    BRIEFING_VOICE_SCRIPT: path.join(__dirname, 'fixtures', 'voice-ok.ps1'),
+    BRIEFING_SMOKE_VOICE_TEXT: '语音录入测试待办',
   });
   if (process.env.BRIEFING_SMOKE_SCREENSHOT_DIR) {
     env.BRIEFING_SMOKE_SCREENSHOT_DIR = process.env.BRIEFING_SMOKE_SCREENSHOT_DIR;

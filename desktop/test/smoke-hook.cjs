@@ -134,6 +134,12 @@ const READ_UI_SCRIPT = `(() => {
     formErrorText: text('todo-form-error'),
     todoInputValue: q('todo-input').value,
     todoDueInputValue: q('todo-due-input') ? q('todo-due-input').value : '',
+    todoVoicePresent: Boolean(q('todo-voice')),
+    todoVoicePressed: q('todo-voice') ? (q('todo-voice').getAttribute('aria-pressed') || '') : '',
+    todoVoiceDisabled: q('todo-voice') ? q('todo-voice').disabled : null,
+    voiceStatusHidden: q('voice-status') ? q('voice-status').hidden : true,
+    voiceStatusText: text('voice-status'),
+    preferencesModalHidden: q('preferences-modal') ? q('preferences-modal').hidden : true,
     todoAddDisabled: q('todo-add').disabled,
     todoCountText: text('todos-count'),
     footer: text('footer-status-text'),
@@ -280,11 +286,13 @@ function attach(context) {
     const expectedJar = path.join(resources, 'server', 'briefing-server-0.1.0.jar');
     const expectedFixtures = path.join(resources, 'data', 'fixtures');
     const expectedPrompt = options.expectedPrompt || path.join(resources, 'prompts', 'morning.txt');
+    const expectedVoiceScript = path.join(resources, 'voice', 'sapi-recognize.ps1');
     const promptSource = options.promptLabel || 'bundled resources';
 
     assert(info.serverJar === expectedJar, `serverJar 应来自 bundled resources：${info.serverJar}`);
     assert(info.fixturesDir === expectedFixtures, `fixturesDir 应来自 bundled resources：${info.fixturesDir}`);
     assert(info.promptPath === expectedPrompt, `promptPath 应来自 ${promptSource}：${info.promptPath}`);
+    assert(info.voiceScriptPath === expectedVoiceScript, `voiceScriptPath 应来自 bundled resources：${info.voiceScriptPath}`);
     assert(path.isAbsolute(info.promptPath), `runtimeInfo.promptPath 应为绝对路径：${info.promptPath}`);
     assert(info.javaPath === expectedJava, `javaPath 应为 bundled JRE：${info.javaPath}`);
     assert(info.cwd === resources, `打包期 cwd 应为 resourcesPath：${info.cwd}`);
@@ -295,6 +303,7 @@ function attach(context) {
       ['server jar', expectedJar],
       ['fixture briefing-latest.json', path.join(expectedFixtures, 'briefing-latest.json')],
       ['bundled java.exe', expectedJava],
+      ['bundled voice script', expectedVoiceScript],
     ];
     if (!options.skipPromptExists) resourceFiles.push(['prompt morning.txt', expectedPrompt]);
     for (const [name, file] of resourceFiles) {
@@ -426,6 +435,7 @@ function attach(context) {
       };
     })()`);
     const expectedKeys = [
+      'cancelVoiceInput',
       'createTodo',
       'deleteTodo',
       'getBackendStatus',
@@ -443,6 +453,7 @@ function attach(context) {
       'refresh',
       'retryBackend',
       'savePreferences',
+      'startVoiceInput',
       'updateTodo',
     ].sort();
     assert(JSON.stringify(bridge.keys) === JSON.stringify(expectedKeys), `window.briefing 暴露键不符：${JSON.stringify(bridge.keys)}`);
@@ -501,6 +512,152 @@ function attach(context) {
     );
     await sleep(250);
     record('app:notifyReady 经主进程触发系统通知');
+
+    // 2.5 语音键入：点击麦克风 → 聆听 → 识别文本填入输入框（不自动创建待办）
+    const voiceText = process.env.BRIEFING_SMOKE_VOICE_TEXT || '';
+    const withVoice = await readUi();
+    assert(withVoice.todoVoicePresent === true, '待办表单缺少语音键入按钮');
+    if (voiceText) {
+      await exec(`(() => {
+        const input = document.getElementById('todo-input');
+        input.value = '';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        document.getElementById('todo-voice').click();
+      })()`);
+      await waitFor(
+        '语音键入进入聆听态',
+        async () => {
+          const snap = await readUi();
+          return snap.todoVoicePressed === 'true' && !snap.voiceStatusHidden && snap.voiceStatusText.includes('正在聆听')
+            ? snap
+            : null;
+        },
+        { timeoutMs: 5000, intervalMs: 50 },
+      );
+      record('语音键入：点击麦克风后进入聆听态');
+      const voiceSnap = await waitFor(
+        '语音识别结果填入待办输入框',
+        async () => {
+          const snap = await readUi();
+          return snap.todoInputValue === voiceText &&
+            snap.todoVoicePressed === 'false' &&
+            snap.voiceStatusText.includes('已填入')
+            ? snap
+            : null;
+        },
+        { timeoutMs: 15000, intervalMs: 100 },
+      );
+      assert(voiceSnap.todoItems.length === 0, `语音键入不应自动创建待办：${JSON.stringify(voiceSnap.todoItems)}`);
+      assert(voiceSnap.todoVoiceDisabled === false, '语音结束后按钮应恢复可用');
+      record('语音键入：识别文本填入输入框但不自动创建待办');
+      await capture('12-voice-input');
+      await exec(`(() => {
+        const input = document.getElementById('todo-input');
+        input.value = '';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`);
+
+      // 2.6 聆听中打开偏好弹窗：必须先取消语音，避免结果写入被 inert 的输入框
+      await exec("document.getElementById('todo-voice').click()");
+      await waitFor(
+        '语音键入再次进入聆听态',
+        async () => {
+          const snap = await readUi();
+          return snap.todoVoicePressed === 'true' && snap.voiceStatusText.includes('正在聆听') ? snap : null;
+        },
+        { timeoutMs: 5000, intervalMs: 50 },
+      );
+      await exec("document.getElementById('preferences-button').click()");
+      await waitFor(
+        '偏好弹窗打开并取消在途语音',
+        async () => {
+          const snap = await readUi();
+          return snap.preferencesModalHidden === false &&
+            snap.todoVoicePressed === 'false' &&
+            !snap.voiceStatusHidden &&
+            snap.voiceStatusText.includes('已取消')
+            ? snap
+            : null;
+        },
+        { timeoutMs: 5000, intervalMs: 50 },
+      );
+      const afterModalCancel = await readUi();
+      assert(afterModalCancel.todoInputValue === '', '偏好弹窗取消语音后不应写入输入框');
+      await exec("document.getElementById('preferences-cancel').click()");
+      await waitFor(
+        '偏好弹窗关闭',
+        async () => ((await readUi()).preferencesModalHidden === true ? true : null),
+        { timeoutMs: 5000, intervalMs: 80 },
+      );
+      record('语音键入：打开偏好弹窗时取消在途识别且不写入输入框');
+
+      // 2.7 Esc 取消：保留按钮焦点（aria-disabled 而非 disabled），不写入输入框
+      await exec(`(() => {
+        const input = document.getElementById('todo-input');
+        input.value = '';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        const button = document.getElementById('todo-voice');
+        button.focus();
+        button.click();
+      })()`);
+      await waitFor(
+        '语音键入进入聆听态（Esc 测试）',
+        async () => {
+          const snap = await readUi();
+          return snap.todoVoicePressed === 'true' && snap.voiceStatusText.includes('正在聆听') ? snap : null;
+        },
+        { timeoutMs: 5000, intervalMs: 50 },
+      );
+      await exec(
+        "document.getElementById('todo-voice').focus(); document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));",
+      );
+      await waitFor(
+        'Esc 取消在途语音',
+        async () => {
+          const snap = await readUi();
+          return snap.todoVoicePressed === 'false' &&
+            !snap.voiceStatusHidden &&
+            snap.voiceStatusText.includes('已取消')
+            ? snap
+            : null;
+        },
+        { timeoutMs: 5000, intervalMs: 50 },
+      );
+      const afterEsc = await readUi();
+      assert(afterEsc.todoInputValue === '', 'Esc 取消语音不应写入输入框');
+      const activeAfterEsc = await exec('document.activeElement && document.activeElement.id');
+      assert(activeAfterEsc === 'todo-voice', `取消后应保留语音按钮焦点，实际：${activeAfterEsc}`);
+      record('语音键入：Esc 取消并保留按钮焦点');
+
+      // 2.8 输入框已满 500 字：明确提示上限，不能假装已追加
+      const fullText = '测'.repeat(500);
+      await exec(`(() => {
+        const input = document.getElementById('todo-input');
+        input.value = ${JSON.stringify(fullText)};
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        document.getElementById('todo-voice').click();
+      })()`);
+      const fullSnap = await waitFor(
+        '语音键入在输入框已满时提示上限',
+        async () => {
+          const snap = await readUi();
+          return snap.todoVoicePressed === 'false' &&
+            !snap.voiceStatusHidden &&
+            snap.voiceStatusText.includes('已达 500 字上限')
+            ? snap
+            : null;
+        },
+        { timeoutMs: 15000, intervalMs: 100 },
+      );
+      assert(fullSnap.todoInputValue === fullText, `输入框满 500 字时内容不应改变：length=${fullSnap.todoInputValue.length}`);
+      assert(fullSnap.todoItems.length === 0, '输入框满时不应创建待办');
+      record('语音键入：输入框已满 500 字时提示未追加');
+      await exec(`(() => {
+        const input = document.getElementById('todo-input');
+        input.value = '';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`);
+    }
 
     // 3. 待办：空校验 → 新增 → 勾选完成 → 内联编辑
     await exec(`(() => {

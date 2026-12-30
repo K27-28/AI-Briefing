@@ -131,6 +131,7 @@ $requiredOutputs = @(
   'resources\server\briefing-server-0.1.0.jar',
   'resources\data\fixtures\briefing-latest.json',
   'resources\prompts\morning.txt',
+  'resources\voice\sapi-recognize.ps1',
   'resources\jre\bin\java.exe'
 )
 foreach ($rel in $requiredOutputs) {

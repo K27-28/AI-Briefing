@@ -37,6 +37,8 @@
     todosLoading: false,
     todosError: null,
     creatingTodo: false,
+    voiceListening: false,
+    voiceStopping: false,
     pendingTodoIds: new Set(),
     editingTodoId: null,
     editingDraft: null,
@@ -62,6 +64,7 @@
   const els = {};
   let formErrorTimer = null;
   let todoErrorTimer = null;
+  let voiceStatusTimer = null;
 
   // -------------------------------------------------------------------------
   // 基础工具
@@ -271,6 +274,8 @@
 
   function openPreferencesModal(required) {
     if (state.preferences.catalog.length === 0 || state.preferences.open) return;
+    // 偏好弹窗会把主界面设为 inert，先取消在途语音识别，避免结果写入被遮住的输入框。
+    cancelVoiceIfListening();
     state.preferences.open = true;
     state.preferences.required = Boolean(required);
     clearPreferencesError();
@@ -1174,12 +1179,130 @@
   function updateAddButton() {
     els.todoAdd.disabled = state.creatingTodo;
     els.todoAddLabel.textContent = state.creatingTodo ? '添加中…' : '添加';
+    renderVoiceButton();
+  }
+
+  function renderVoiceButton() {
+    if (!els.todoVoice) return;
+    const listening = Boolean(state.voiceListening);
+    els.todoVoice.classList.toggle('listening', listening);
+    els.todoVoice.setAttribute('aria-pressed', listening ? 'true' : 'false');
+    const label = listening ? '停止语音输入' : '语音输入待办';
+    els.todoVoice.setAttribute('aria-label', label);
+    els.todoVoice.title = listening ? '停止语音输入' : '语音输入（Windows 本地识别）';
+    els.todoVoice.disabled = state.creatingTodo;
+    if (state.voiceStopping) els.todoVoice.setAttribute('aria-disabled', 'true');
+    else els.todoVoice.removeAttribute('aria-disabled');
+  }
+
+  function setVoiceStatus(message, ttlMs) {
+    clearTimeout(voiceStatusTimer);
+    voiceStatusTimer = null;
+    const text = typeof message === 'string' ? message.trim() : '';
+    if (!text) {
+      els.voiceStatus.textContent = '';
+      show(els.voiceStatus, false);
+      return;
+    }
+    // 先显示 live region 再更新文本，确保辅助技术播报状态变化。
+    show(els.voiceStatus, true);
+    els.voiceStatus.textContent = text;
+    if (Number.isFinite(ttlMs)) {
+      voiceStatusTimer = setTimeout(() => {
+        show(els.voiceStatus, false);
+        els.voiceStatus.textContent = '';
+      }, ttlMs);
+    }
+  }
+
+  /**
+   * 把识别文本填入待办输入框（不自动提交）。拼接/容量逻辑在 format.js 的纯函数
+   * mergeVoiceTranscript 中实现并单测；满 500 字时不修改输入框且返回 full=true。
+   */
+  function applyVoiceTranscript(text) {
+    const max = Number(els.todoInput.getAttribute('maxlength')) || 500;
+    const applied = F.mergeVoiceTranscript({ current: els.todoInput.value, text, maxLength: max });
+    if (applied.full || applied.addedChars <= 0) return applied;
+    els.todoInput.value = applied.value;
+    clearFormError();
+    els.todoInput.focus();
+    try {
+      const end = els.todoInput.value.length;
+      els.todoInput.setSelectionRange(end, end);
+    } catch {
+      /* 某些输入类型不支持选区时忽略 */
+    }
+    return applied;
+  }
+
+  function cancelVoiceIfListening() {
+    if (!state.voiceListening || state.voiceStopping) return;
+    state.voiceStopping = true;
+    renderVoiceButton();
+    setVoiceStatus('正在停止语音输入…');
+    safeCall(() => api.cancelVoiceInput()).then((res) => {
+      if (!res.ok) {
+        state.voiceStopping = false;
+        renderVoiceButton();
+        showToast('无法取消语音输入，请稍候', 'warn');
+      }
+    });
+  }
+
+  async function handleVoiceClick() {
+    if (state.voiceStopping) return;
+    if (state.voiceListening) {
+      cancelVoiceIfListening();
+      return;
+    }
+    if (state.creatingTodo) return;
+    if (typeof api.startVoiceInput !== 'function') {
+      showToast('语音输入暂不可用，请手动输入', 'error');
+      return;
+    }
+
+    clearFormError();
+    clearTodoError();
+    state.voiceListening = true;
+    state.voiceStopping = false;
+    renderVoiceButton();
+    setVoiceStatus('正在聆听，请说话…（再点一次麦克风停止）');
+
+    const res = await safeCall(() => api.startVoiceInput());
+    state.voiceListening = false;
+    state.voiceStopping = false;
+    renderVoiceButton();
+
+    if (!res.ok) {
+      const error = res.error || {};
+      if (error.code === 'VOICE_CANCELLED') {
+        setVoiceStatus('已取消语音输入', 2000);
+        return;
+      }
+      setVoiceStatus('');
+      showToast(error.message || '语音识别失败，请重试或手动输入', error.code === 'VOICE_NO_SPEECH' ? 'warn' : 'error');
+      return;
+    }
+
+    const text = res.data && typeof res.data.text === 'string' ? res.data.text.trim() : '';
+    if (!text) {
+      setVoiceStatus('');
+      showToast('没有听到清楚的内容，请重试', 'warn');
+      return;
+    }
+    const applied = applyVoiceTranscript(text);
+    const confidence = res.data && res.data.confidence;
+    setVoiceStatus(F.voiceResultNotice({ ...applied, confidence }), 4000);
+    if (applied.full) {
+      showToast('输入框已达 500 字上限，语音内容未追加', 'warn');
+    }
   }
 
   async function handleAddTodo(event) {
     if (event) event.preventDefault();
     if (state.creatingTodo) return;
     if (!state.backendReady || state.fatal) return;
+    cancelVoiceIfListening();
 
     const text = els.todoInput.value.trim();
     const dueValue = els.todoDueInput.value;
@@ -1600,6 +1723,8 @@
     els.todoForm = byId('todo-form');
     els.todoInput = byId('todo-input');
     els.todoDueInput = byId('todo-due-input');
+    els.todoVoice = byId('todo-voice');
+    els.voiceStatus = byId('voice-status');
     els.todoAdd = byId('todo-add');
     els.todoAddLabel = byId('todo-add-label');
     els.todoFormError = byId('todo-form-error');
@@ -1635,6 +1760,7 @@
       if (state.backendReady && !state.fatal) loadTodosOnly();
     });
     els.todoForm.addEventListener('submit', handleAddTodo);
+    els.todoVoice.addEventListener('click', handleVoiceClick);
     els.todoInput.addEventListener('input', () => {
       if (els.todoInput.value.trim().length > 0 && els.todoInput.classList.contains('invalid')) {
         clearFormError();
@@ -1652,14 +1778,19 @@
     els.preferencesSave.addEventListener('click', handleSavePreferences);
     els.preferencesCancel.addEventListener('click', handlePreferencesCancel);
     document.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape') return;
+      if (state.voiceListening) {
+        event.preventDefault();
+        cancelVoiceIfListening();
+        return;
+      }
       if (state.preferences.open) {
-        if (event.key === 'Escape' && !state.preferences.required) {
+        if (!state.preferences.required) {
           event.preventDefault();
           closePreferencesModal();
         }
         return;
       }
-      if (event.key !== 'Escape') return;
       if (state.editingTodoId !== null) {
         cancelTodoEdit();
         return;

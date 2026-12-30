@@ -368,6 +368,65 @@
     return { visible: true, text: '今日待办已全部完成', tone: 'done', count: 0 };
   }
 
+  /**
+   * 将语音识别的文本合并到已有输入框内容（纯函数，便于单测）。
+   * - 规范化已有文本的尾随空白：有内容时恰好用一个分隔空格，不会丢掉分隔符或重复空格；
+   * - 纯空白输入视为空，不占用容量；
+   * - 按码点精确计算剩余容量，满 500 字时 full=true 且不改变原输入框内容；
+   * @param {{current?: string, text?: string, maxLength?: number}} input
+   */
+  function mergeVoiceTranscript(input) {
+    const opts = input && typeof input === 'object' ? input : {};
+    const max = Number.isInteger(opts.maxLength) && opts.maxLength > 0 ? opts.maxLength : 500;
+    const current = typeof opts.current === 'string' ? opts.current : '';
+    const text = typeof opts.text === 'string' ? opts.text.trim() : '';
+    const trimmedCurrent = current.trimEnd();
+    const hasCurrent = trimmedCurrent.length > 0;
+    if (!text) {
+      return { value: trimmedCurrent, appended: false, addedChars: 0, truncated: false, full: false };
+    }
+    const separator = hasCurrent ? ' ' : '';
+    const budget = Math.max(0, max - Array.from(trimmedCurrent).length - (hasCurrent ? 1 : 0));
+    if (budget <= 0) {
+      return { value: current, appended: hasCurrent, addedChars: 0, truncated: false, full: true };
+    }
+    const transcriptChars = Array.from(text);
+    const toAdd = transcriptChars.slice(0, Math.min(transcriptChars.length, budget));
+    return {
+      value: `${trimmedCurrent}${separator}${toAdd.join('')}`,
+      appended: hasCurrent,
+      addedChars: toAdd.length,
+      truncated: toAdd.length < transcriptChars.length,
+      full: false,
+    };
+  }
+
+  /**
+   * 语音键入结果提示文案（纯展示逻辑，便于单测）。
+   * 低置信度（< 0.25）不会丢弃文本，但会明确提示用户核对；输入框满 500 字时绝不假装已追加。
+   * @param {{appended?: boolean, addedChars?: number, truncated?: boolean, full?: boolean, confidence?: number}} input
+   */
+  function voiceResultNotice(input) {
+    const opts = input && typeof input === 'object' ? input : {};
+    const low =
+      typeof opts.confidence === 'number' &&
+      Number.isFinite(opts.confidence) &&
+      opts.confidence < 0.25;
+    if (opts.full) return '输入框已达 500 字上限，语音内容未追加';
+    if (opts.truncated) {
+      const added = Number.isInteger(opts.addedChars) && opts.addedChars > 0 ? opts.addedChars : 0;
+      return low
+        ? `识别置信度较低，仅追加前 ${added} 字，请核对后添加`
+        : `仅追加前 ${added} 字，请确认后添加`;
+    }
+    if (low) {
+      return opts.appended
+        ? '识别置信度较低，语音内容已追加，请核对后添加'
+        : '识别置信度较低，语音内容已填入，请核对后添加';
+    }
+    return opts.appended ? '已追加语音内容，请确认后添加' : '已填入语音内容，请确认后添加';
+  }
+
   return {
     slotLabel,
     parseIsoParts,
@@ -380,6 +439,7 @@
     localDueInputToEpochMs,
     apiDueAtToLocalInput,
     formatTodoDue,
+    mergeVoiceTranscript,
     formatNumber,
     aqiLevel,
     weatherView,
@@ -388,5 +448,6 @@
     generationStatusText,
     countUnfinished,
     eveningTodoReminder,
+    voiceResultNotice,
   };
 });
