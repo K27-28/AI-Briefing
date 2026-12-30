@@ -46,6 +46,15 @@
     autoPollTimer: null,
     loadSeq: 0,
     lastLoadAt: 0,
+    preferences: {
+      loaded: false,
+      catalog: [],
+      selected: new Set(),
+      onboarded: true,
+      open: false,
+      required: false,
+      saving: false,
+    },
   };
 
   /** @type {Record<string, HTMLElement>} */
@@ -212,6 +221,158 @@
     } else {
       els.headerSubtitle.textContent = '你的每日信息速览';
     }
+  }
+
+  // -------------------------------------------------------------------------
+  // 内容偏好（首次使用引导、后续调整、点击记录）
+  // -------------------------------------------------------------------------
+
+  function normalizeTopicSelection(topics, catalog) {
+    const allowed = new Set(catalog.map((topic) => topic.id));
+    const result = [];
+    if (!Array.isArray(topics)) return result;
+    for (const value of topics) {
+      if (typeof value === 'string' && allowed.has(value) && !result.includes(value)) {
+        result.push(value);
+      }
+    }
+    return result;
+  }
+
+  function clearPreferencesError() {
+    els.preferencesError.textContent = '';
+    show(els.preferencesError, false);
+  }
+
+  function showPreferencesError(message) {
+    els.preferencesError.textContent = message;
+    show(els.preferencesError, true);
+  }
+
+  function renderPreferenceOptions() {
+    els.preferencesOptions.replaceChildren();
+    for (const topic of state.preferences.catalog) {
+      const label = createEl('label', 'preference-option');
+      const input = document.createElement('input');
+      input.type = 'checkbox';
+      input.value = topic.id;
+      input.checked = state.preferences.selected.has(topic.id);
+      input.setAttribute('data-testid', `preference-${topic.id}`);
+      input.addEventListener('change', () => {
+        if (input.checked) state.preferences.selected.add(topic.id);
+        else state.preferences.selected.delete(topic.id);
+        clearPreferencesError();
+      });
+      label.append(input, createEl('span', 'preference-label', topic.label));
+      els.preferencesOptions.append(label);
+    }
+  }
+
+  function openPreferencesModal(required) {
+    if (state.preferences.catalog.length === 0 || state.preferences.open) return;
+    state.preferences.open = true;
+    state.preferences.required = Boolean(required);
+    clearPreferencesError();
+    els.preferencesSave.disabled = false;
+    els.preferencesSave.textContent = required ? '保存并开始' : '保存';
+    show(els.preferencesCancel, !required);
+    renderPreferenceOptions();
+    show(els.preferencesModal, true);
+    els.app.inert = true;
+    const first = els.preferencesOptions.querySelector('input[type="checkbox"]');
+    if (first) first.focus();
+    else els.preferencesSave.focus();
+  }
+
+  function closePreferencesModal() {
+    if (!state.preferences.open) return;
+    state.preferences.open = false;
+    state.preferences.required = false;
+    state.preferences.saving = false;
+    show(els.preferencesModal, false);
+    els.app.inert = false;
+    els.preferencesSave.disabled = false;
+    els.preferencesButton.focus();
+  }
+
+  async function loadPreferences() {
+    const res = await safeCall(() => api.getPreferences());
+    if (!res.ok || !res.data || typeof res.data !== 'object') {
+      state.preferences.loaded = true;
+      showToast('读取内容偏好失败，仍使用默认内容', 'warn');
+      return;
+    }
+    const data = res.data;
+    const catalog = Array.isArray(data.topicCatalog)
+      ? data.topicCatalog.filter(
+          (topic) => topic && typeof topic.id === 'string' && typeof topic.label === 'string',
+        )
+      : [];
+    const seen = new Set();
+    state.preferences.catalog = catalog.filter((topic) => {
+      if (seen.has(topic.id)) return false;
+      seen.add(topic.id);
+      return true;
+    });
+    const selected = normalizeTopicSelection(data.topics, state.preferences.catalog);
+    if (selected.length > 0) {
+      state.preferences.selected = new Set(selected);
+    } else {
+      state.preferences.selected = new Set(state.preferences.catalog.map((topic) => topic.id));
+    }
+    state.preferences.onboarded = data.onboarded === true;
+    state.preferences.loaded = true;
+    if (!state.preferences.onboarded && state.preferences.catalog.length > 0) {
+      openPreferencesModal(true);
+    }
+  }
+
+  function handlePreferencesButtonClick() {
+    if (state.preferences.catalog.length === 0 || state.preferences.open) return;
+    openPreferencesModal(false);
+  }
+
+  function handlePreferencesCancel() {
+    if (state.preferences.required) return;
+    closePreferencesModal();
+  }
+
+  async function handleSavePreferences() {
+    if (state.preferences.saving) return;
+    const topics = state.preferences.catalog
+      .filter((topic) => state.preferences.selected.has(topic.id))
+      .map((topic) => topic.id);
+    if (topics.length === 0) {
+      showPreferencesError('请至少选择一项内容偏好');
+      return;
+    }
+    state.preferences.saving = true;
+    els.preferencesSave.disabled = true;
+    const res = await safeCall(() => api.savePreferences({ topics }));
+    state.preferences.saving = false;
+    els.preferencesSave.disabled = false;
+    if (!res.ok) {
+      showPreferencesError((res.error && res.error.message) || '保存内容偏好失败');
+      return;
+    }
+    const data = res.data && typeof res.data === 'object' ? res.data : {};
+    const saved = normalizeTopicSelection(data.topics, state.preferences.catalog);
+    if (saved.length > 0) state.preferences.selected = new Set(saved);
+    state.preferences.onboarded = true;
+    closePreferencesModal();
+    showToast('内容偏好已保存，将在下次生成简报时生效', 'success');
+  }
+
+  function recordNewsClick(item) {
+    if (!item || typeof item !== 'object') return;
+    const title = typeof item.title === 'string' ? item.title : '';
+    if (!title) return;
+    const payload = {
+      title,
+      summary: typeof item.summary === 'string' ? item.summary : '',
+      source: typeof item.source === 'string' ? item.source : '',
+    };
+    safeCall(() => api.recordNewsClick(payload));
   }
 
   // -------------------------------------------------------------------------
@@ -662,6 +823,7 @@
       article.append(top, title, summary, footer);
 
       const activate = () => {
+        recordNewsClick(item);
         handleOpenExternal(item.url);
       };
       article.addEventListener('click', activate);
@@ -1298,6 +1460,8 @@
   // -------------------------------------------------------------------------
 
   function cacheElements() {
+    els.app = byId('app');
+    els.preferencesButton = byId('preferences-button');
     els.hideButton = byId('hide-button');
     els.headerSubtitle = byId('header-subtitle');
     els.content = byId('content');
@@ -1364,6 +1528,11 @@
     els.refreshIcon = byId('refresh-icon');
     els.refreshLabel = byId('refresh-label');
     els.toastRegion = byId('toast-region');
+    els.preferencesModal = byId('preferences-modal');
+    els.preferencesOptions = byId('preferences-options');
+    els.preferencesError = byId('preferences-error');
+    els.preferencesSave = byId('preferences-save');
+    els.preferencesCancel = byId('preferences-cancel');
   }
 
   function bindEvents() {
@@ -1385,7 +1554,17 @@
     els.hideButton.addEventListener('click', () => {
       safeCall(() => api.hideWindow());
     });
+    els.preferencesButton.addEventListener('click', handlePreferencesButtonClick);
+    els.preferencesSave.addEventListener('click', handleSavePreferences);
+    els.preferencesCancel.addEventListener('click', handlePreferencesCancel);
     document.addEventListener('keydown', (event) => {
+      if (state.preferences.open) {
+        if (event.key === 'Escape' && !state.preferences.required) {
+          event.preventDefault();
+          closePreferencesModal();
+        }
+        return;
+      }
       if (event.key !== 'Escape') return;
       if (state.editingTodoId !== null) {
         cancelTodoEdit();
@@ -1419,6 +1598,7 @@
 
     bindEvents();
     renderAll();
+    loadPreferences();
 
     api.onBackendStatus((status) => applyBackendStatus(status));
     api.onWindowShown(() => maybeReloadOnShow());

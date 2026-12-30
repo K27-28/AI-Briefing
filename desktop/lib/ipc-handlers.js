@@ -24,6 +24,9 @@ const CHANNELS = Object.freeze({
   RETRY_BACKEND: 'app:retryBackend',
   HIDE_WINDOW: 'app:hide',
   OPEN_LOGS: 'app:openLogs',
+  PREFERENCES_GET: 'app:getPreferences',
+  PREFERENCES_SET: 'app:savePreferences',
+  RECORD_NEWS_CLICK: 'app:recordNewsClick',
   // 主进程 -> 渲染进程的推送通道
   BACKEND_STATUS_EVENT: 'backend:status',
   WINDOW_SHOWN_EVENT: 'app:shown',
@@ -143,9 +146,23 @@ function buildReadyNotification(payload) {
  * @param {() => void} deps.hideWindow
  * @param {(note: {title: string, body: string}) => Promise<boolean>|boolean} deps.notify
  * @param {() => Promise<boolean|void>|boolean|void} deps.openLogs 打开固定的后端日志文件（路径不出主进程）
+ * @param {() => object} deps.getPreferences 读取本地内容偏好与话题目录
+ * @param {(input: unknown) => object} deps.savePreferences 保存本地内容偏好
+ * @param {(input: unknown) => object} deps.recordNewsClick 追加本地新闻点击记录
  */
 function createIpcHandlers(deps) {
-  const { api, backend, openExternal, showWindow, hideWindow, notify, openLogs } = deps;
+  const {
+    api,
+    backend,
+    openExternal,
+    showWindow,
+    hideWindow,
+    notify,
+    openLogs,
+    getPreferences,
+    savePreferences,
+    recordNewsClick,
+  } = deps;
 
   return {
     [CHANNELS.LATEST]: () => api.getLatestBriefing(),
@@ -203,6 +220,30 @@ function createIpcHandlers(deps) {
     [CHANNELS.HIDE_WINDOW]: () => {
       hideWindow();
       return ok({ hidden: true });
+    },
+
+    [CHANNELS.PREFERENCES_GET]: () => {
+      try {
+        return ok(getPreferences());
+      } catch {
+        return fail('INTERNAL_ERROR', '读取内容偏好失败');
+      }
+    },
+
+    [CHANNELS.PREFERENCES_SET]: (input) => {
+      try {
+        return savePreferences(input);
+      } catch {
+        return fail('INTERNAL_ERROR', '保存内容偏好失败');
+      }
+    },
+
+    [CHANNELS.RECORD_NEWS_CLICK]: (input) => {
+      try {
+        return recordNewsClick(input);
+      } catch {
+        return fail('INTERNAL_ERROR', '记录点击失败');
+      }
     },
 
     [CHANNELS.OPEN_LOGS]: async () => {

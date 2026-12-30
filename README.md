@@ -39,6 +39,7 @@ npm start
 桌面端会自动启动 `server/target/briefing-server-0.1.0.jar`，生成随机本地令牌并传入子进程，
 使用离线 fixture 初始化数据库，数据库默认位于 `%APPDATA%\briefing-card\data.db`。
 首次安装若 Electron 二进制下载失败，见 [desktop/README.md](desktop/README.md) 中的镜像处理。
+托盘右键菜单可切换“开机自启动”（写入当前 Windows 用户登录项）。
 
 ### 在线采集与 AI 摘要模式（8.4）
 
@@ -64,6 +65,13 @@ npm start
 - **晚报待办提醒**：桌面端在晚报时根据本地待办显示“今日还有 N 项未完成”，由本地模板拼接，不调用模型。
 
 未接入 LLM 或 `BRIEFING_LLM_ENABLED=false` 时，在线模式沿用本地摘要策略（RSS 描述截断）。
+
+### 本地内容偏好与点击记录
+
+首次启动会弹出话题选择，之后可用卡片右上角的滑杆图标修改。偏好和新闻点击记录只写入数据目录下的
+`preferences.json` / `interactions.jsonl`，不搭建推荐服务器，也不上传点击数据。在线采集生成简报时，
+本地 Java 后端按已选话题和近期点击频率对候选新闻排序；LLM 模式只会看到排序后的候选列表，
+偏好与点击记录不会作为数据发送给模型。离线 fixture 是固定演示数据，不受该排序影响。
 
 ### 单独启动后端（可选）
 

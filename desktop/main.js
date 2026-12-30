@@ -26,6 +26,8 @@ const {
 
 const { ApiClient } = require('./lib/api-client');
 const { BackendManager, DEFAULT_STARTUP_TIMEOUT_MS, isOfflineMode } = require('./lib/backend-manager');
+const { getAutoStart, setAutoStart, isAutoStartSupported } = require('./lib/autostart');
+const { PreferencesStore } = require('./lib/preferences');
 const { CHANNELS, registerIpcHandlers } = require('./lib/ipc-handlers');
 const { resolveRuntimePaths } = require('./lib/runtime-paths');
 
@@ -128,6 +130,16 @@ app.setPath('userData', DATA_DIR);
 // 后端日志固定位置：<DATA_DIR>/logs/server.log（不向渲染进程暴露任意路径）。
 const LOG_FILE_PATH = path.join(DATA_DIR, 'logs', 'server.log');
 const LOG_EMPTY_HINT = '# briefing-card 本地后端日志为空（尚未产生输出）。\n';
+const preferencesStore = new PreferencesStore(DATA_DIR);
+
+/** 冒烟测试默认跳过首次偏好引导；需要验证引导时可显式开启。 */
+function getPreferencesForRenderer() {
+  const data = preferencesStore.read();
+  if (envFlag('BRIEFING_SMOKE_TEST') && !envFlag('BRIEFING_SMOKE_PREFERENCES')) {
+    return { ...data, onboarded: true };
+  }
+  return data;
+}
 
 // ---------------------------------------------------------------------------
 // 窗口
@@ -287,6 +299,56 @@ function onTrayClick() {
   showMainWindow();
 }
 
+function getAutoStartContext() {
+  return {
+    isPackaged: app.isPackaged,
+    platform: process.platform,
+    execPath: process.execPath,
+    appPath: app.getAppPath(),
+  };
+}
+
+function showAutoStartError(message) {
+  try {
+    if (Notification.isSupported()) {
+      new Notification({ title: APP_TITLE, body: message }).show();
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
+function buildTrayMenu() {
+  const context = getAutoStartContext();
+  const supported = isAutoStartSupported(context.platform);
+  return Menu.buildFromTemplate([
+    { label: '显示卡片', click: () => showMainWindow() },
+    { type: 'separator' },
+    {
+      label: '开机自启动',
+      type: 'checkbox',
+      checked: supported ? getAutoStart(app, context) : false,
+      enabled: supported,
+      click: (menuItem) => {
+        const result = setAutoStart(app, context, menuItem.checked);
+        if (!result.ok) {
+          menuItem.checked = !menuItem.checked;
+          console.error('[desktop] autostart setting failed:', result.error);
+          showAutoStartError(result.error);
+        }
+        refreshTrayMenu();
+      },
+    },
+    { type: 'separator' },
+    { label: '退出', click: () => quitApplication() },
+  ]);
+}
+
+function refreshTrayMenu() {
+  if (!tray) return;
+  tray.setContextMenu(buildTrayMenu());
+}
+
 function createTray() {
   let image = nativeImage.createFromPath(TRAY_ICON_PATH);
   if (image.isEmpty()) image = nativeImage.createFromPath(APP_ICON_PATH);
@@ -301,13 +363,7 @@ function createTray() {
     return;
   }
   tray.setToolTip(`${APP_TITLE} · ${APP_NAME}`);
-  tray.setContextMenu(
-    Menu.buildFromTemplate([
-      { label: '显示卡片', click: () => showMainWindow() },
-      { type: 'separator' },
-      { label: '退出', click: () => quitApplication() },
-    ]),
-  );
+  refreshTrayMenu();
   tray.on('click', onTrayClick);
   tray.on('double-click', () => showMainWindow());
 }
@@ -424,6 +480,9 @@ function setupIpc() {
     hideWindow: hideMainWindow,
     notify: (note) => Promise.resolve(showReadyNotification(note)),
     openLogs: () => openServerLog(),
+    getPreferences: () => getPreferencesForRenderer(),
+    savePreferences: (input) => preferencesStore.save(input),
+    recordNewsClick: (input) => preferencesStore.recordClick(input),
     isTrusted: (event) =>
       Boolean(mainWindow && !mainWindow.isDestroyed() && event && event.sender === mainWindow.webContents),
   });

@@ -47,11 +47,16 @@ const briefingApi = {
   openExternal: (url) => invoke('shell:openExternal', url),
   notifyReady: (payload) => invoke('app:notifyReady', payload),
 
-  // 后端状态、重试、日志与窗口
+  // 后台状态、重试、日志与窗口
   getBackendStatus: () => invoke('app:getBackendStatus'),
   retryBackend: () => invoke('app:retryBackend'),
   openLogs: () => invoke('app:openLogs'),
   hideWindow: () => invoke('app:hide'),
+
+  // 本地内容偏好与点击记录（仅写入本地数据目录）
+  getPreferences: () => invoke('app:getPreferences'),
+  savePreferences: (preferences) => invoke('app:savePreferences', preferences),
+  recordNewsClick: (payload) => invoke('app:recordNewsClick', payload),
 
   // 主进程推送：后端状态变化（starting / ready / failed / stopped）
   onBackendStatus: (callback) => subscribe('backend:status', callback),

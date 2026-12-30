@@ -75,21 +75,40 @@
         <path d="M9.5 11.5h5" />
         <path d="M9.5 15h5" />
       </symbol>
+      <symbol id="i-sliders" viewBox="0 0 24 24">
+        <path d="M4 7h5" />
+        <path d="M13 7h7" />
+        <circle cx="11" cy="7" r="2" />
+        <path d="M4 17h7" />
+        <path d="M15 17h5" />
+        <circle cx="13" cy="17" r="2" />
+      </symbol>
     </svg>
 
     <div id="app" class="app">
       <header class="app-header">
         <div class="masthead-row">
           <p class="masthead-kicker">AI BRIEFING <span class="masthead-sep">/</span> 每日简报</p>
-          <button
-            id="hide-button"
-            class="hide-button"
-            type="button"
-            title="隐藏到托盘（Esc）"
-            aria-label="隐藏到托盘"
-          >
-            <svg class="icon" aria-hidden="true"><use href="#i-chevron-down"></use></svg>
-          </button>
+          <div class="masthead-actions">
+            <button
+              id="preferences-button"
+              class="hide-button preferences-button"
+              type="button"
+              title="内容偏好"
+              aria-label="内容偏好"
+            >
+              <svg class="icon" aria-hidden="true"><use href="#i-sliders"></use></svg>
+            </button>
+            <button
+              id="hide-button"
+              class="hide-button"
+              type="button"
+              title="隐藏到托盘（Esc）"
+              aria-label="隐藏到托盘"
+            >
+              <svg class="icon" aria-hidden="true"><use href="#i-chevron-down"></use></svg>
+            </button>
+          </div>
         </div>
         <div class="masthead-main">
           <h1 class="brand-title">AI 简报</h1>
@@ -305,6 +324,25 @@
           <span id="refresh-label">立即刷新</span>
         </button>
       </footer>
+    </div>
+
+    <div id="preferences-modal" class="modal" hidden>
+      <div
+        class="modal-panel"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="preferences-title"
+        aria-describedby="preferences-desc"
+      >
+        <h2 id="preferences-title" class="modal-title">选择你关心的话题</h2>
+        <p id="preferences-desc" class="modal-text">简报会优先推送这些内容；偏好和点击记录只保存在本机。</p>
+        <div id="preferences-options" class="preferences-options" role="group" aria-labelledby="preferences-title"></div>
+        <p id="preferences-error" class="form-error" role="alert" hidden></p>
+        <div class="modal-actions">
+          <button id="preferences-cancel" class="button" type="button">取消</button>
+          <button id="preferences-save" class="button primary" type="button">保存并开始</button>
+        </div>
+      </div>
     </div>
 
     <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="true"></div>
