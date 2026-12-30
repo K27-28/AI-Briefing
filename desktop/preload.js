@@ -47,6 +47,10 @@ const briefingApi = {
   openExternal: (url) => invoke('shell:openExternal', url),
   notifyReady: (payload) => invoke('app:notifyReady', payload),
 
+  // 语音键入（仅录音→文字填入待办输入框，不保存音频、不自动创建待办）
+  startVoiceInput: () => invoke('voice:start'),
+  cancelVoiceInput: () => invoke('voice:cancel'),
+
   // 后台状态、重试、日志与窗口
   getBackendStatus: () => invoke('app:getBackendStatus'),
   retryBackend: () => invoke('app:retryBackend'),

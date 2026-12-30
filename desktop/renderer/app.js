@@ -37,6 +37,8 @@
     todosLoading: false,
     todosError: null,
     creatingTodo: false,
+    voiceListening: false,
+    voiceStopping: false,
     pendingTodoIds: new Set(),
     editingTodoId: null,
     editingDraft: null,
@@ -62,6 +64,7 @@
   const els = {};
   let formErrorTimer = null;
   let todoErrorTimer = null;
+  let voiceStatusTimer = null;
 
   // -------------------------------------------------------------------------
   // 基础工具
@@ -1174,12 +1177,118 @@
   function updateAddButton() {
     els.todoAdd.disabled = state.creatingTodo;
     els.todoAddLabel.textContent = state.creatingTodo ? '添加中…' : '添加';
+    renderVoiceButton();
+  }
+
+  function renderVoiceButton() {
+    if (!els.todoVoice) return;
+    const listening = Boolean(state.voiceListening);
+    els.todoVoice.classList.toggle('listening', listening);
+    els.todoVoice.setAttribute('aria-pressed', listening ? 'true' : 'false');
+    const label = listening ? '停止语音输入' : '语音输入待办';
+    els.todoVoice.setAttribute('aria-label', label);
+    els.todoVoice.title = listening ? '停止语音输入' : '语音输入（Windows 本地识别）';
+    els.todoVoice.disabled = state.creatingTodo || state.voiceStopping;
+  }
+
+  function setVoiceStatus(message, ttlMs) {
+    clearTimeout(voiceStatusTimer);
+    voiceStatusTimer = null;
+    const text = typeof message === 'string' ? message.trim() : '';
+    els.voiceStatus.textContent = text;
+    show(els.voiceStatus, text.length > 0);
+    if (text && Number.isFinite(ttlMs)) {
+      voiceStatusTimer = setTimeout(() => {
+        show(els.voiceStatus, false);
+        els.voiceStatus.textContent = '';
+      }, ttlMs);
+    }
+  }
+
+  /** 把识别文本填入待办输入框（不自动提交）；返回是否追加到已有文本后。 */
+  function applyVoiceTranscript(text) {
+    const max = Number(els.todoInput.getAttribute('maxlength')) || 500;
+    const current = els.todoInput.value;
+    const hasCurrent = current.trim().length > 0;
+    let combined = hasCurrent ? `${current.trimEnd()} ${text}` : text;
+    const chars = Array.from(combined);
+    if (chars.length > max) combined = chars.slice(0, max).join('');
+    els.todoInput.value = combined;
+    clearFormError();
+    els.todoInput.focus();
+    try {
+      const end = els.todoInput.value.length;
+      els.todoInput.setSelectionRange(end, end);
+    } catch {
+      /* 某些输入类型不支持选区时忽略 */
+    }
+    return hasCurrent;
+  }
+
+  function cancelVoiceIfListening() {
+    if (!state.voiceListening || state.voiceStopping) return;
+    state.voiceStopping = true;
+    renderVoiceButton();
+    setVoiceStatus('正在停止语音输入…');
+    safeCall(() => api.cancelVoiceInput()).then((res) => {
+      if (!res.ok) {
+        state.voiceStopping = false;
+        renderVoiceButton();
+        showToast('无法取消语音输入，请稍候', 'warn');
+      }
+    });
+  }
+
+  async function handleVoiceClick() {
+    if (state.voiceStopping) return;
+    if (state.voiceListening) {
+      cancelVoiceIfListening();
+      return;
+    }
+    if (state.creatingTodo) return;
+    if (typeof api.startVoiceInput !== 'function') {
+      showToast('语音输入暂不可用，请手动输入', 'error');
+      return;
+    }
+
+    clearFormError();
+    clearTodoError();
+    state.voiceListening = true;
+    state.voiceStopping = false;
+    renderVoiceButton();
+    setVoiceStatus('正在聆听，请说话…（再点一次麦克风停止）');
+
+    const res = await safeCall(() => api.startVoiceInput());
+    state.voiceListening = false;
+    state.voiceStopping = false;
+    renderVoiceButton();
+
+    if (!res.ok) {
+      const error = res.error || {};
+      if (error.code === 'VOICE_CANCELLED') {
+        setVoiceStatus('已取消语音输入', 2000);
+        return;
+      }
+      setVoiceStatus('');
+      showToast(error.message || '语音识别失败，请重试或手动输入', error.code === 'VOICE_NO_SPEECH' ? 'warn' : 'error');
+      return;
+    }
+
+    const text = res.data && typeof res.data.text === 'string' ? res.data.text.trim() : '';
+    if (!text) {
+      setVoiceStatus('');
+      showToast('没有听到清楚的内容，请重试', 'warn');
+      return;
+    }
+    const appended = applyVoiceTranscript(text);
+    setVoiceStatus(appended ? '已追加语音内容，请确认后添加' : '已填入语音内容，请确认后添加', 3000);
   }
 
   async function handleAddTodo(event) {
     if (event) event.preventDefault();
     if (state.creatingTodo) return;
     if (!state.backendReady || state.fatal) return;
+    cancelVoiceIfListening();
 
     const text = els.todoInput.value.trim();
     const dueValue = els.todoDueInput.value;
@@ -1600,6 +1709,8 @@
     els.todoForm = byId('todo-form');
     els.todoInput = byId('todo-input');
     els.todoDueInput = byId('todo-due-input');
+    els.todoVoice = byId('todo-voice');
+    els.voiceStatus = byId('voice-status');
     els.todoAdd = byId('todo-add');
     els.todoAddLabel = byId('todo-add-label');
     els.todoFormError = byId('todo-form-error');
@@ -1635,6 +1746,7 @@
       if (state.backendReady && !state.fatal) loadTodosOnly();
     });
     els.todoForm.addEventListener('submit', handleAddTodo);
+    els.todoVoice.addEventListener('click', handleVoiceClick);
     els.todoInput.addEventListener('input', () => {
       if (els.todoInput.value.trim().length > 0 && els.todoInput.classList.contains('invalid')) {
         clearFormError();
@@ -1660,6 +1772,11 @@
         return;
       }
       if (event.key !== 'Escape') return;
+      if (state.voiceListening) {
+        event.preventDefault();
+        cancelVoiceIfListening();
+        return;
+      }
       if (state.editingTodoId !== null) {
         cancelTodoEdit();
         return;

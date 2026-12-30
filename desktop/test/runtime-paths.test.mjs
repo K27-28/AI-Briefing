@@ -9,6 +9,8 @@ const { resolveRuntimePaths, SERVER_JAR_NAME } = require('../lib/runtime-paths.j
 const DEV_ROOT = path.join('C:', 'repo');
 const RESOURCES = path.join('C:', 'Program Files', 'AI Briefing', 'resources');
 const BUNDLED_JAVA = path.join(RESOURCES, 'jre', 'bin', 'java.exe');
+const BUNDLED_VOICE = path.join(RESOURCES, 'voice', 'sapi-recognize.ps1');
+const DEV_VOICE = path.join(DEV_ROOT, 'desktop', 'lib', 'voice', 'sapi-recognize.ps1');
 
 test('runtime-paths: 开发期保持仓库路径与 PATH 中的 java 默认行为', () => {
   const result = resolveRuntimePaths({
@@ -24,6 +26,7 @@ test('runtime-paths: 开发期保持仓库路径与 PATH 中的 java 默认行�
   assert.equal(result.serverJar, path.join(DEV_ROOT, 'server', 'target', SERVER_JAR_NAME));
   assert.equal(result.fixturesDir, path.join(DEV_ROOT, 'data', 'fixtures'));
   assert.equal(result.promptPath, path.join(DEV_ROOT, 'prompts', 'morning.txt'));
+  assert.equal(result.voiceScriptPath, DEV_VOICE);
   assert.equal(result.javaPath, 'java');
   assert.equal(result.bundledJava, null);
   assert.equal(result.cwd, DEV_ROOT);
@@ -43,6 +46,7 @@ test('runtime-paths: 打包期使用 resources 下的 bundled server/fixtures/pr
   assert.equal(result.serverJar, path.join(RESOURCES, 'server', SERVER_JAR_NAME));
   assert.equal(result.fixturesDir, path.join(RESOURCES, 'data', 'fixtures'));
   assert.equal(result.promptPath, path.join(RESOURCES, 'prompts', 'morning.txt'));
+  assert.equal(result.voiceScriptPath, BUNDLED_VOICE);
   assert.equal(result.javaPath, BUNDLED_JAVA);
   assert.equal(result.bundledJava, BUNDLED_JAVA);
   // cwd 必须是 resourcesPath，不能指向 app.asar 内部（asar 内不是真实工作目录）
@@ -64,6 +68,7 @@ test('runtime-paths: 打包期 bundled JRE 不存在时回退系统 java，其�
   assert.equal(result.serverJar, path.join(RESOURCES, 'server', SERVER_JAR_NAME));
   assert.equal(result.fixturesDir, path.join(RESOURCES, 'data', 'fixtures'));
   assert.equal(result.promptPath, path.join(RESOURCES, 'prompts', 'morning.txt'));
+  assert.equal(result.voiceScriptPath, BUNDLED_VOICE);
   assert.equal(result.cwd, RESOURCES);
 });
 
@@ -73,6 +78,7 @@ test('runtime-paths: 显式环境变量优先于 bundled 与 dev 默认值', () 
     BRIEFING_FIXTURES_DIR: path.join('D:', 'custom', 'fixtures'),
     BRIEFING_LLM_PROMPT_PATH: path.join('D:', 'custom', 'prompt.txt'),
     BRIEFING_JAVA: path.join('D:', 'custom jre', 'bin', 'java.exe'),
+    BRIEFING_VOICE_SCRIPT: path.join('D:', 'custom', 'voice.ps1'),
   };
   const packaged = resolveRuntimePaths({
     isPackaged: true,
@@ -84,6 +90,7 @@ test('runtime-paths: 显式环境变量优先于 bundled 与 dev 默认值', () 
   assert.equal(packaged.serverJar, path.resolve(env.BRIEFING_SERVER_JAR));
   assert.equal(packaged.fixturesDir, path.resolve(env.BRIEFING_FIXTURES_DIR));
   assert.equal(packaged.promptPath, path.resolve(env.BRIEFING_LLM_PROMPT_PATH));
+  assert.equal(packaged.voiceScriptPath, path.resolve(env.BRIEFING_VOICE_SCRIPT));
   assert.equal(packaged.javaPath, env.BRIEFING_JAVA);
   assert.equal(packaged.bundledJava, null);
   assert.equal(packaged.cwd, RESOURCES);
@@ -97,6 +104,7 @@ test('runtime-paths: 显式环境变量优先于 bundled 与 dev 默认值', () 
   assert.equal(dev.serverJar, path.resolve(env.BRIEFING_SERVER_JAR));
   assert.equal(dev.fixturesDir, path.resolve(env.BRIEFING_FIXTURES_DIR));
   assert.equal(dev.promptPath, path.resolve(env.BRIEFING_LLM_PROMPT_PATH));
+  assert.equal(dev.voiceScriptPath, path.resolve(env.BRIEFING_VOICE_SCRIPT));
   assert.equal(dev.javaPath, env.BRIEFING_JAVA);
   assert.equal(dev.cwd, DEV_ROOT);
 
@@ -135,11 +143,13 @@ test('runtime-paths: 空白环境变量视为未设置，回退默认路径', ()
       BRIEFING_FIXTURES_DIR: '',
       BRIEFING_LLM_PROMPT_PATH: ' \t ',
       BRIEFING_JAVA: '',
+      BRIEFING_VOICE_SCRIPT: '   ',
     },
     existsSync: (p) => p === BUNDLED_JAVA,
   });
   assert.equal(result.serverJar, path.join(RESOURCES, 'server', SERVER_JAR_NAME));
   assert.equal(result.fixturesDir, path.join(RESOURCES, 'data', 'fixtures'));
   assert.equal(result.promptPath, path.join(RESOURCES, 'prompts', 'morning.txt'));
+  assert.equal(result.voiceScriptPath, BUNDLED_VOICE);
   assert.equal(result.javaPath, BUNDLED_JAVA);
 });

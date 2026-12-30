@@ -58,6 +58,12 @@
         <circle cx="12" cy="12" r="8.4" />
         <path d="M12 7.4V12l3 1.9" />
       </symbol>
+      <symbol id="i-mic" viewBox="0 0 24 24">
+        <rect x="9" y="3.5" width="6" height="11" rx="3" />
+        <path d="M5.5 11.5a6.5 6.5 0 0 0 13 0" />
+        <path d="M12 18v3" />
+        <path d="M8.5 21h7" />
+      </symbol>
       <symbol id="i-link" viewBox="0 0 24 24">
         <path d="M7 17L17 7" />
         <path d="M8.5 7H17v8.5" />
@@ -285,6 +291,17 @@
                   maxlength="500"
                   data-testid="todo-input"
                 />
+                <button
+                  id="todo-voice"
+                  class="icon-button todo-voice"
+                  type="button"
+                  aria-label="语音输入待办"
+                  aria-pressed="false"
+                  title="语音输入（Windows 本地识别）"
+                  data-testid="todo-voice"
+                >
+                  <svg class="icon" aria-hidden="true"><use href="#i-mic"></use></svg>
+                </button>
                 <button id="todo-add" class="button primary compact todo-add" type="submit" data-testid="todo-add">
                   <svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg>
                   <span id="todo-add-label">添加</span>
@@ -303,6 +320,7 @@
               </div>
               <p id="todo-due-hint" class="todo-due-hint">临近截止时发送系统提醒</p>
             </form>
+            <p id="voice-status" class="voice-status" role="status" aria-live="polite" hidden></p>
             <p id="todo-form-error" class="form-error" role="alert" hidden></p>
 
             <div id="todo-error" class="inline-error compact" hidden role="alert">

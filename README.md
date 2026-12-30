@@ -85,6 +85,14 @@ npm start
 - **开发/测试**：设置 `BRIEFING_DISABLE_REMINDERS=1` 可禁用桌面端提醒轮询（冒烟测试默认禁用）。
 - 详细接口契约见 [contract/README.md](contract/README.md) 第 5.3 节，桌面端配置与界面说明见 [desktop/README.md](desktop/README.md)。
 
+### 语音键入（仅 Windows，可选）
+
+待办输入框旁的麦克风按钮支持把语音识别成文字并填入输入框，用户确认后才保存（不自动创建待办，也不解析截止时间）。
+
+- 使用 Windows 自带的 `System.Speech`（SAPI）中文听写引擎，由 Electron 主进程调用 `powershell.exe` 在本机离线完成；不保存音频、不写日志、不联网，也不经过 Java 后端或 LLM。
+- 需要系统已安装中文语音识别组件与可用麦克风；缺失或识别失败时返回中文提示，不影响手动输入。应用窗口隐藏或退出时会取消进行中的识别。
+- 开发/冒烟可用 `BRIEFING_DISABLE_VOICE=1` 禁用；`BRIEFING_VOICE_SCRIPT` 可覆盖识别脚本路径（默认 `desktop/lib/voice/sapi-recognize.ps1`，打包期 `resources/voice/sapi-recognize.ps1`）。
+
 ### 单独启动后端（可选）
 
 ```powershell

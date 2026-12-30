@@ -31,6 +31,7 @@ const { PreferencesStore } = require('./lib/preferences');
 const { CHANNELS, registerIpcHandlers } = require('./lib/ipc-handlers');
 const { resolveRuntimePaths } = require('./lib/runtime-paths');
 const { ReminderManager, DEFAULT_INTERVAL_MS: DEFAULT_REMINDER_POLL_MS } = require('./lib/reminder-manager');
+const { VoiceInputManager } = require('./lib/voice-input');
 
 const APP_NAME = 'briefing-card';
 const APP_USER_MODEL_ID = 'com.aibriefing.briefingcard';
@@ -59,6 +60,8 @@ let backendManager = null;
 let apiClient = null;
 /** @type {ReminderManager | null} */
 let reminderManager = null;
+/** @type {VoiceInputManager | null} */
+let voiceInput = null;
 let isQuitting = false;
 let lastBlurHideAt = 0;
 const activeNotifications = new Set();
@@ -184,6 +187,7 @@ function showMainWindow() {
 }
 
 function hideMainWindow() {
+  cancelVoiceInput();
   if (!mainWindow || mainWindow.isDestroyed()) return;
   mainWindow.hide();
 }
@@ -252,6 +256,7 @@ function createMainWindow() {
     if (isQuitting || keepOpenOnBlur()) return;
     if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) {
       lastBlurHideAt = Date.now();
+      cancelVoiceInput();
       mainWindow.hide();
     }
   });
@@ -264,6 +269,7 @@ function createMainWindow() {
     // 关闭按钮/Alt+F4 仅隐藏到托盘，真正退出由托盘“退出”或 app.quit 触发。
     if (!isQuitting) {
       event.preventDefault();
+      cancelVoiceInput();
       mainWindow.hide();
     }
   });
@@ -559,6 +565,32 @@ async function openServerLog() {
   return true;
 }
 
+/** 优先使用 System32 下绝对路径的 Windows PowerShell 5.1，避免 PATH 劫持；缺失时回退 PATH 查找。 */
+function resolvePowerShellPath() {
+  const root = process.env.SystemRoot || process.env.windir || 'C:\\Windows';
+  const candidate = path.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  return fs.existsSync(candidate) ? candidate : 'powershell.exe';
+}
+
+function setupVoiceInput() {
+  const runtime = getRuntimePaths();
+  voiceInput = new VoiceInputManager({
+    scriptPath: runtime.voiceScriptPath,
+    powershellPath: resolvePowerShellPath(),
+    platform: process.platform,
+    disabled: envFlag('BRIEFING_DISABLE_VOICE'),
+    logger: console,
+  });
+}
+
+function cancelVoiceInput() {
+  try {
+    if (voiceInput) voiceInput.cancel();
+  } catch {
+    /* 取消语音失败不应影响窗口/退出流程 */
+  }
+}
+
 function setupIpc() {
   registerIpcHandlers(ipcMain, {
     api: apiClient,
@@ -571,6 +603,7 @@ function setupIpc() {
     getPreferences: () => getPreferencesForRenderer(),
     savePreferences: (input) => preferencesStore.save(input),
     recordNewsClick: (input) => preferencesStore.recordClick(input),
+    voice: voiceInput,
     isTrusted: (event) =>
       Boolean(mainWindow && !mainWindow.isDestroyed() && event && event.sender === mainWindow.webContents),
   });
@@ -583,6 +616,7 @@ function setupIpc() {
 async function onReady() {
   setupBackend();
   setupReminders();
+  setupVoiceInput();
   setupIpc();
   createMainWindow();
   if (!envFlag('BRIEFING_NO_TRAY')) createTray();
@@ -603,9 +637,10 @@ async function onReady() {
             ? backendManager.getLastLaunchInfo()
             : null,
         quit: async (code) => {
-          // 先停止提醒轮询、结束 Java 子进程再退出，避免冒烟测试留下孤儿进程。
+          // 先停止提醒轮询与语音识别、结束 Java 子进程再退出，避免冒烟测试留下孤儿进程。
           isQuitting = true;
           stopReminderManager();
+          cancelVoiceInput();
           try {
             if (backendManager) await backendManager.stop();
           } catch {
@@ -617,6 +652,7 @@ async function onReady() {
     } catch (err) {
       console.error('[desktop] smoke hook failed to attach:', err);
       stopReminderManager();
+      cancelVoiceInput();
       app.exit(1);
     }
   }
@@ -639,6 +675,7 @@ if (!gotSingleInstanceLock) {
   app.on('before-quit', () => {
     isQuitting = true;
     stopReminderManager();
+    cancelVoiceInput();
     if (backendManager) {
       backendManager.stop().catch(() => {});
     }
@@ -647,6 +684,7 @@ if (!gotSingleInstanceLock) {
 
   app.on('will-quit', () => {
     stopReminderManager();
+    cancelVoiceInput();
     if (tray) {
       try {
         tray.destroy();

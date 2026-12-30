@@ -18,6 +18,8 @@ const CHANNELS = Object.freeze({
   TODOS_CREATE: 'todos:create',
   TODOS_UPDATE: 'todos:update',
   TODOS_DELETE: 'todos:delete',
+  VOICE_START: 'voice:start',
+  VOICE_CANCEL: 'voice:cancel',
   OPEN_EXTERNAL: 'shell:openExternal',
   NOTIFY_READY: 'app:notifyReady',
   BACKEND_STATUS: 'app:getBackendStatus',
@@ -185,6 +187,7 @@ function buildReadyNotification(payload) {
  * @param {() => object} deps.getPreferences 读取本地内容偏好与话题目录
  * @param {(input: unknown) => object} deps.savePreferences 保存本地内容偏好
  * @param {(input: unknown) => object} deps.recordNewsClick 追加本地新闻点击记录
+ * @param {{listen: () => Promise<object>, cancel: () => boolean}} [deps.voice] 语音键入管理器（返回统一包络）
  */
 function createIpcHandlers(deps) {
   const {
@@ -198,6 +201,7 @@ function createIpcHandlers(deps) {
     getPreferences,
     savePreferences,
     recordNewsClick,
+    voice,
   } = deps;
 
   return {
@@ -225,6 +229,36 @@ function createIpcHandlers(deps) {
     [CHANNELS.TODOS_DELETE]: (id) => {
       if (!isValidId(id)) return fail('INVALID_REQUEST', '无效的待办 ID');
       return api.deleteTodo(id);
+    },
+
+    [CHANNELS.VOICE_START]: async () => {
+      if (!voice || typeof voice.listen !== 'function') {
+        return fail('VOICE_UNAVAILABLE', '语音输入暂不可用，请稍后重试或手动输入');
+      }
+      const result = await voice.listen();
+      if (result && typeof result === 'object' && typeof result.ok === 'boolean') {
+        if (result.ok) return result;
+        if (
+          result.error &&
+          typeof result.error.code === 'string' &&
+          result.error.code.length > 0 &&
+          typeof result.error.message === 'string' &&
+          result.error.message.length > 0
+        ) {
+          return result;
+        }
+      }
+      return fail('VOICE_FAILED', '语音识别失败，请重试或手动输入');
+    },
+
+    [CHANNELS.VOICE_CANCEL]: () => {
+      let cancelled = false;
+      try {
+        cancelled = Boolean(voice && typeof voice.cancel === 'function' && voice.cancel());
+      } catch {
+        cancelled = false;
+      }
+      return ok({ cancelled });
     },
 
     [CHANNELS.OPEN_EXTERNAL]: async (url) => {

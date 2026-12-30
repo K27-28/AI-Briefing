@@ -8,11 +8,13 @@
  *   resources/data/fixtures/
  *   resources/prompts/morning.txt
  *   resources/jre/bin/java.exe
+ *   resources/voice/sapi-recognize.ps1
  *
  * 优先级：
  * - server jar：BRIEFING_SERVER_JAR > bundled > dev
  * - fixtures：BRIEFING_FIXTURES_DIR > bundled > dev
  * - prompt：BRIEFING_LLM_PROMPT_PATH > bundled > dev
+ * - voice：BRIEFING_VOICE_SCRIPT > bundled > dev
  * - java：BRIEFING_JAVA > bundled JRE（仅打包期且存在）> PATH 中的 `java`
  * - cwd：打包期 resourcesPath（绝不指向 app.asar）；开发期仓库根
  */
@@ -49,6 +51,7 @@ function resolveRuntimePaths(options = {}) {
   const explicitFixtures = nonEmpty(env.BRIEFING_FIXTURES_DIR);
   const explicitPrompt = nonEmpty(env.BRIEFING_LLM_PROMPT_PATH);
   const explicitJava = nonEmpty(env.BRIEFING_JAVA);
+  const explicitVoice = nonEmpty(env.BRIEFING_VOICE_SCRIPT);
 
   const serverJar = explicitJar
     ? path.resolve(explicitJar)
@@ -66,6 +69,14 @@ function resolveRuntimePaths(options = {}) {
   const promptPath = explicitPrompt
     ? path.resolve(explicitPrompt)
     : path.join(baseDir, 'prompts', 'morning.txt');
+
+  // 语音键入脚本必须位于真实文件系统（PowerShell 无法读取 app.asar 内路径），
+  // 打包期由 extraResources 复制到 resources/voice/。
+  const voiceScriptPath = explicitVoice
+    ? path.resolve(explicitVoice)
+    : bundled
+      ? path.join(resourcesPath, 'voice', 'sapi-recognize.ps1')
+      : path.join(devRoot, 'desktop', 'lib', 'voice', 'sapi-recognize.ps1');
 
   let javaPath = 'java';
   let bundledJava = null;
@@ -88,6 +99,7 @@ function resolveRuntimePaths(options = {}) {
     serverJar,
     fixturesDir,
     promptPath,
+    voiceScriptPath,
     javaPath,
     bundledJava,
     cwd,

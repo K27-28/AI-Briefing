@@ -134,6 +134,11 @@ const READ_UI_SCRIPT = `(() => {
     formErrorText: text('todo-form-error'),
     todoInputValue: q('todo-input').value,
     todoDueInputValue: q('todo-due-input') ? q('todo-due-input').value : '',
+    todoVoicePresent: Boolean(q('todo-voice')),
+    todoVoicePressed: q('todo-voice') ? (q('todo-voice').getAttribute('aria-pressed') || '') : '',
+    todoVoiceDisabled: q('todo-voice') ? q('todo-voice').disabled : null,
+    voiceStatusHidden: q('voice-status') ? q('voice-status').hidden : true,
+    voiceStatusText: text('voice-status'),
     todoAddDisabled: q('todo-add').disabled,
     todoCountText: text('todos-count'),
     footer: text('footer-status-text'),
@@ -426,6 +431,7 @@ function attach(context) {
       };
     })()`);
     const expectedKeys = [
+      'cancelVoiceInput',
       'createTodo',
       'deleteTodo',
       'getBackendStatus',
@@ -443,6 +449,7 @@ function attach(context) {
       'refresh',
       'retryBackend',
       'savePreferences',
+      'startVoiceInput',
       'updateTodo',
     ].sort();
     assert(JSON.stringify(bridge.keys) === JSON.stringify(expectedKeys), `window.briefing 暴露键不符：${JSON.stringify(bridge.keys)}`);
@@ -501,6 +508,51 @@ function attach(context) {
     );
     await sleep(250);
     record('app:notifyReady 经主进程触发系统通知');
+
+    // 2.5 语音键入：点击麦克风 → 聆听 → 识别文本填入输入框（不自动创建待办）
+    const voiceText = process.env.BRIEFING_SMOKE_VOICE_TEXT || '';
+    const withVoice = await readUi();
+    assert(withVoice.todoVoicePresent === true, '待办表单缺少语音键入按钮');
+    if (voiceText) {
+      await exec(`(() => {
+        const input = document.getElementById('todo-input');
+        input.value = '';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        document.getElementById('todo-voice').click();
+      })()`);
+      await waitFor(
+        '语音键入进入聆听态',
+        async () => {
+          const snap = await readUi();
+          return snap.todoVoicePressed === 'true' && !snap.voiceStatusHidden && snap.voiceStatusText.includes('正在聆听')
+            ? snap
+            : null;
+        },
+        { timeoutMs: 5000, intervalMs: 50 },
+      );
+      record('语音键入：点击麦克风后进入聆听态');
+      const voiceSnap = await waitFor(
+        '语音识别结果填入待办输入框',
+        async () => {
+          const snap = await readUi();
+          return snap.todoInputValue === voiceText &&
+            snap.todoVoicePressed === 'false' &&
+            snap.voiceStatusText.includes('已填入')
+            ? snap
+            : null;
+        },
+        { timeoutMs: 15000, intervalMs: 100 },
+      );
+      assert(voiceSnap.todoItems.length === 0, `语音键入不应自动创建待办：${JSON.stringify(voiceSnap.todoItems)}`);
+      assert(voiceSnap.todoVoiceDisabled === false, '语音结束后按钮应恢复可用');
+      record('语音键入：识别文本填入输入框但不自动创建待办');
+      await capture('12-voice-input');
+      await exec(`(() => {
+        const input = document.getElementById('todo-input');
+        input.value = '';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`);
+    }
 
     // 3. 待办：空校验 → 新增 → 勾选完成 → 内联编辑
     await exec(`(() => {

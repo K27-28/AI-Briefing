@@ -30,6 +30,8 @@ function setup(overrides = {}) {
     getPreferences: 0,
     savePreferences: 0,
     recordClick: 0,
+    voiceListen: 0,
+    voiceCancel: 0,
   };
   const defaultApi = {
     getLatestBriefing: async (...args) => {
@@ -109,6 +111,19 @@ function setup(overrides = {}) {
       calls.recordClick += 1;
       return { ok: true, data: { recorded: Boolean(input && input.title) } };
     },
+    voice:
+      'voice' in overrides
+        ? overrides.voice
+        : {
+            listen: async () => {
+              calls.voiceListen += 1;
+              return { ok: true, data: { text: '整理会议纪要', confidence: 0.8 } };
+            },
+            cancel: () => {
+              calls.voiceCancel += 1;
+              return overrides.voiceCancelResult !== undefined ? overrides.voiceCancelResult : true;
+            },
+          },
     isTrusted:
       overrides.isTrusted ||
       ((event) => Boolean(event && event.sender === 'trusted')),
@@ -129,10 +144,14 @@ function setup(overrides = {}) {
 test('ipc: 注册全部业务通道，且不含事件推送通道', () => {
   const { ipcMain } = setup();
   const registered = [...ipcMain.handlers.keys()].sort();
-  assert.equal(registered.length, 16);
+  assert.equal(registered.length, 18);
   assert.deepEqual(registered, [...INVOKE_CHANNELS].sort());
   assert.ok(registered.includes(CHANNELS.OPEN_LOGS));
   assert.equal(CHANNELS.OPEN_LOGS, 'app:openLogs');
+  assert.ok(registered.includes(CHANNELS.VOICE_START));
+  assert.ok(registered.includes(CHANNELS.VOICE_CANCEL));
+  assert.equal(CHANNELS.VOICE_START, 'voice:start');
+  assert.equal(CHANNELS.VOICE_CANCEL, 'voice:cancel');
   assert.equal(registered.includes(CHANNELS.BACKEND_STATUS_EVENT), false);
   assert.equal(registered.includes(CHANNELS.WINDOW_SHOWN_EVENT), false);
 });
@@ -173,6 +192,8 @@ test('ipc: 受保护通道拒绝来自未知页面的调用', async () => {
   assert.equal(calls.hideWindow, 0);
   assert.equal(calls.retry, 0);
   assert.equal(calls.openLogs, 0);
+  assert.equal(calls.voiceListen, 0);
+  assert.equal(calls.voiceCancel, 0);
 
   // isTrusted 自身抛错时同样拒绝
   const throwing = setup({
@@ -501,6 +522,71 @@ test('ipc: openLogs 只调用主进程日志能力，失败统一为 LOG_OPEN_FA
   registerIpcHandlers(ipcMain, { ...base.deps, openLogs: undefined });
   const res = await ipcMain.handlers.get(CHANNELS.OPEN_LOGS)({ sender: 'trusted' });
   assert.deepEqual(res, { ok: false, error: { code: 'LOG_OPEN_FAILED', message: '无法打开日志文件' } });
+});
+
+test('ipc: 语音键入通道返回统一包络，取消结果布尔归一化，缺失/异常能力安全失败', async () => {
+  {
+    const { calls, invoke } = setup();
+    assert.deepEqual(await invoke(CHANNELS.VOICE_START), {
+      ok: true,
+      data: { text: '整理会议纪要', confidence: 0.8 },
+    });
+    assert.equal(calls.voiceListen, 1);
+    assert.deepEqual(await invoke(CHANNELS.VOICE_CANCEL), { ok: true, data: { cancelled: true } });
+    assert.equal(calls.voiceCancel, 1);
+
+    const notCancelled = setup({ voiceCancelResult: false });
+    assert.deepEqual(await notCancelled.invoke(CHANNELS.VOICE_CANCEL), { ok: true, data: { cancelled: false } });
+  }
+  {
+    const { invoke } = setup({
+      voice: {
+        listen: async () => ({ ok: false, error: { code: 'VOICE_NO_SPEECH', message: '没有听到清楚的内容，请重试' } }),
+        cancel: () => true,
+      },
+    });
+    assert.deepEqual(await invoke(CHANNELS.VOICE_START), {
+      ok: false,
+      error: { code: 'VOICE_NO_SPEECH', message: '没有听到清楚的内容，请重试' },
+    });
+  }
+  {
+    const { invoke } = setup({
+      voice: {
+        listen: async () => ({ ok: false, error: { code: '', message: '' } }),
+        cancel: () => true,
+      },
+    });
+    assert.deepEqual(await invoke(CHANNELS.VOICE_START), {
+      ok: false,
+      error: { code: 'VOICE_FAILED', message: '语音识别失败，请重试或手动输入' },
+    });
+  }
+  {
+    const { invoke } = setup({ voice: null });
+    assert.deepEqual(await invoke(CHANNELS.VOICE_START), {
+      ok: false,
+      error: { code: 'VOICE_UNAVAILABLE', message: '语音输入暂不可用，请稍后重试或手动输入' },
+    });
+    assert.deepEqual(await invoke(CHANNELS.VOICE_CANCEL), { ok: true, data: { cancelled: false } });
+  }
+  {
+    const { invoke } = setup({
+      voice: {
+        listen: async () => {
+          throw new Error('SECRET_VOICE_ERROR');
+        },
+        cancel: () => {
+          throw new Error('SECRET_CANCEL_ERROR');
+        },
+      },
+    });
+    const failed = await invoke(CHANNELS.VOICE_START);
+    assert.equal(failed.ok, false);
+    assert.equal(failed.error.code, 'INTERNAL_ERROR');
+    assert.equal(JSON.stringify(failed).includes('SECRET'), false);
+    assert.deepEqual(await invoke(CHANNELS.VOICE_CANCEL), { ok: true, data: { cancelled: false } });
+  }
 });
 
 test('ipc: 处理函数抛错或返回非法结构时兜底为 INTERNAL_ERROR', async () => {

@@ -15,6 +15,7 @@ const PRELOAD_PATH = path.join(DESKTOP_DIR, 'preload.js');
 const preloadSource = fs.readFileSync(PRELOAD_PATH, 'utf8');
 
 const EXPECTED_API_KEYS = [
+  'cancelVoiceInput',
   'createTodo',
   'deleteTodo',
   'getBackendStatus',
@@ -32,6 +33,7 @@ const EXPECTED_API_KEYS = [
   'refresh',
   'retryBackend',
   'savePreferences',
+  'startVoiceInput',
   'updateTodo',
 ];
 
@@ -119,6 +121,8 @@ test('preload: 每个业务方法映射到固定 IPC 通道与参数', async () 
     ['deleteTodo', [7], [CHANNELS.TODOS_DELETE, 7]],
     ['openExternal', ['https://example.com'], [CHANNELS.OPEN_EXTERNAL, 'https://example.com']],
     ['notifyReady', [{ headline: '标题' }], [CHANNELS.NOTIFY_READY, { headline: '标题' }]],
+    ['startVoiceInput', [], [CHANNELS.VOICE_START]],
+    ['cancelVoiceInput', [], [CHANNELS.VOICE_CANCEL]],
     ['getBackendStatus', [], [CHANNELS.BACKEND_STATUS]],
     ['retryBackend', [], [CHANNELS.RETRY_BACKEND]],
     ['openLogs', [], [CHANNELS.OPEN_LOGS]],
@@ -259,6 +263,16 @@ test('main.js: 安全与启动配置符合要求（静态检查）', () => {
   expectPattern(/notification\.on\('click', \(\) => \{\s*showMainWindow\(\);/, '点击通知显示主窗口');
   expectPattern(/app\.on\('before-quit', \(\) => \{[\s\S]*?stopReminderManager\(\);/, 'before-quit 停止提醒轮询');
   expectPattern(/stopReminderManager\(\);[\s\S]*?app\.exit\(code\);/, 'app.exit 前停止提醒轮询');
+  expectPattern(/require\('\.\/lib\/voice-input'\)/, '集成 VoiceInputManager');
+  expectPattern(/new VoiceInputManager\(\{/, '实例化 VoiceInputManager');
+  expectPattern(/scriptPath:\s*runtime\.voiceScriptPath/, '语音脚本使用运行时路径');
+  expectPattern(/disabled:\s*envFlag\('BRIEFING_DISABLE_VOICE'\)/, '支持 BRIEFING_DISABLE_VOICE 禁用语音');
+  expectPattern(/voice:\s*voiceInput/, 'IPC 注入 voice');
+  expectPattern(/function cancelVoiceInput\(\)/, '可取消进行中的语音识别');
+  expectPattern(/cancelVoiceInput\(\);\s*\n\s*if \(!mainWindow \|\| mainWindow\.isDestroyed\(\)\) return;/, '隐藏窗口前取消语音');
+  expectPattern(/mainWindow\.on\('blur'[\s\S]*?cancelVoiceInput\(\)/, '失焦隐藏前取消语音');
+  expectPattern(/app\.on\('before-quit'[\s\S]*?cancelVoiceInput\(\)/, '退出前取消语音');
+  expectPattern(/app\.on\('will-quit'[\s\S]*?cancelVoiceInput\(\)/, 'will-quit 取消语音');
 
   // 主进程不得把令牌写进日志/状态；系统通知配置不包含令牌
   assert.equal(/console\.(log|error|warn)\([^)]*token/i.test(mainSource), false);
@@ -281,15 +295,23 @@ test('main.js: 安全与启动配置符合要求（静态检查）', () => {
     assert.match(arg, /^'\[reminders\][^']*'$/, '提醒日志只允许固定文案，不拼接待办/错误/message/token');
   }
 
+  const voiceManagerSource = fs.readFileSync(path.join(DESKTOP_DIR, 'lib', 'voice-input.js'), 'utf8');
+  assert.equal(/console\.(log|error|warn)\(/.test(voiceManagerSource), false, '语音管理器日志必须走固定文案 logger');
+  assert.equal(voiceManagerSource.includes('BRIEFING_LLM_API_KEY'), false);
+  assert.equal(voiceManagerSource.includes('DEEPSEEK_API_KEY'), false);
+  assert.equal(/innerHTML|eval\(|new Function/.test(voiceManagerSource), false);
+
   const runtimePathsSource = fs.readFileSync(path.join(DESKTOP_DIR, 'lib', 'runtime-paths.js'), 'utf8');
   for (const [pattern, label] of [
     [/BRIEFING_SERVER_JAR/, 'BRIEFING_SERVER_JAR 覆盖'],
     [/BRIEFING_FIXTURES_DIR/, 'BRIEFING_FIXTURES_DIR 覆盖'],
     [/BRIEFING_LLM_PROMPT_PATH/, 'BRIEFING_LLM_PROMPT_PATH 覆盖'],
     [/BRIEFING_JAVA/, 'BRIEFING_JAVA 覆盖'],
+    [/BRIEFING_VOICE_SCRIPT/, 'BRIEFING_VOICE_SCRIPT 覆盖'],
     [/'server', SERVER_JAR_NAME/, 'bundled server jar 路径'],
     [/'data', 'fixtures'/, 'bundled fixtures 路径'],
     [/'prompts', 'morning\.txt'/, 'bundled prompt 路径'],
+    [/'voice', 'sapi-recognize\.ps1'/, 'bundled 语音脚本路径'],
     [/'jre', 'bin', 'java\.exe'/, 'bundled JRE 路径'],
     [/briefing-server-0\.1\.0\.jar/, 'jar 文件名'],
   ]) {
@@ -370,6 +392,16 @@ test('渲染进程: 不使用 innerHTML 等危险注入方式，HTML 无内联�
   assert.ok(appSource.includes('localDueInputToApi('), 'app.js 应通过 format.js 转换截止时间');
   assert.ok(appSource.includes('apiDueAtToLocalInput('), 'app.js 编辑模式应预填截止时间');
   assert.ok(appSource.includes('formatTodoDue('), 'app.js 应展示 due_at / due_date');
+  // 语音键入（只做识别录入，不自动创建待办）
+  assert.match(html, /id="todo-voice"/);
+  assert.match(html, /data-testid="todo-voice"/);
+  assert.match(html, /id="voice-status"/);
+  assert.match(html, /href="#i-mic"/);
+  assert.ok(appSource.includes('handleVoiceClick'), 'app.js 应绑定语音键入按钮');
+  assert.ok(appSource.includes('api.startVoiceInput()'), 'app.js 应通过 preload 启动语音识别');
+  assert.ok(appSource.includes('api.cancelVoiceInput()'), 'app.js 应通过 preload 取消语音识别');
+  assert.ok(appSource.includes('applyVoiceTranscript('), 'app.js 应把识别结果填入输入框而非自动提交');
+  assert.equal(/handleVoiceClick[\s\S]*?createTodo/.test(appSource.slice(appSource.indexOf('function handleVoiceClick'), appSource.indexOf('async function handleAddTodo'))), false, '语音识别回调不得自动创建待办');
 
   const css = fs.readFileSync(path.join(DESKTOP_DIR, 'renderer', 'style.css'), 'utf8');
   assert.match(css, /-webkit-app-region:\s*drag/);

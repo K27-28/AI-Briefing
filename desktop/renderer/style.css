@@ -1868,6 +1868,54 @@ button {
   cursor: default;
 }
 
+.icon-button.todo-voice {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  color: var(--color-text-muted);
+  background: var(--color-surface);
+  border-color: var(--color-border);
+  border-radius: var(--radius-sm);
+}
+
+.icon-button.todo-voice .icon {
+  width: 16px;
+  height: 16px;
+}
+
+.icon-button.todo-voice:hover:not(:disabled) {
+  color: var(--color-clay-text);
+  background: var(--color-surface-2);
+  border-color: var(--color-border-strong);
+}
+
+.icon-button.todo-voice:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+.icon-button.todo-voice.listening,
+.icon-button.todo-voice.listening:hover:not(:disabled) {
+  color: var(--color-on-clay);
+  background: var(--color-clay-strong);
+  border-color: var(--color-clay-strong);
+}
+
+.icon-button.todo-voice:disabled {
+  color: var(--color-text-faint);
+  background: var(--color-surface-2);
+  border-color: var(--color-border);
+}
+
+.voice-status {
+  margin: 6px 0 0;
+  color: var(--color-text-muted);
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
 .todo-edit-row {
   flex: 1;
   min-width: 0;
