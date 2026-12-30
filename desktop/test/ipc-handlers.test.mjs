@@ -12,6 +12,7 @@ const {
   validateCreateTodoInput,
   validateTodoPatch,
   isValidDateString,
+  isValidDueAtString,
 } = require('../lib/ipc-handlers.js');
 
 const INVOKE_CHANNELS = Object.values(CHANNELS).filter(
@@ -199,6 +200,18 @@ test('ipc: 待办创建校验（非空、字段白名单、日期合法）', asy
   await invoke(CHANNELS.TODOS_CREATE, { text: '清除日期', due_date: null });
   assert.deepEqual(calls.api.at(-1), ['createTodo', { text: '清除日期', due_date: null }]);
 
+  await invoke(CHANNELS.TODOS_CREATE, {
+    text: '限时待办',
+    due_at: '2026-12-30T18:00:00.000+08:00',
+  });
+  assert.deepEqual(calls.api.at(-1), [
+    'createTodo',
+    { text: '限时待办', due_at: '2026-12-30T18:00:00.000+08:00' },
+  ]);
+
+  await invoke(CHANNELS.TODOS_CREATE, { text: '无截止时间', due_at: null });
+  assert.deepEqual(calls.api.at(-1), ['createTodo', { text: '无截止时间', due_at: null }]);
+
   const before = calls.api.length;
   const invalidInputs = [
     undefined,
@@ -218,6 +231,19 @@ test('ipc: 待办创建校验（非空、字段白名单、日期合法）', asy
     { text: 'ok', due_date: 20261229 },
     { text: 'ok', due_date: '2026-12-29T00:00:00+08:00' },
     { text: 'ok', due_date: '' },
+    { text: 'ok', due_at: '2026-12-30T18:00:00+09:00' },
+    { text: 'ok', due_at: '2026-12-30T18:00:00Z' },
+    { text: 'ok', due_at: '2026-12-30 18:00:00+08:00' },
+    { text: 'ok', due_at: '2026-12-30T18:00+08:00' },
+    { text: 'ok', due_at: '2026-02-30T18:00:00+08:00' },
+    { text: 'ok', due_at: '2026-12-30T24:00:00+08:00' },
+    { text: 'ok', due_at: '2026-12-30T18:60:00+08:00' },
+    { text: 'ok', due_at: '2026-12-30T18:00:60+08:00' },
+    { text: 'ok', due_at: '2026-12-30T18:00:00.abc+08:00' },
+    { text: 'ok', due_at: '' },
+    { text: 'ok', due_at: 20261230 },
+    { text: 'ok', due_date: null, due_at: null },
+    { text: 'ok', due_date: '2026-12-30', due_at: '2026-12-30T18:00:00+08:00' },
   ];
   for (const input of invalidInputs) {
     const res = await invoke(CHANNELS.TODOS_CREATE, input);
@@ -245,6 +271,22 @@ test('ipc: 待办更新校验（ID、空补丁、字段类型与白名单）', a
   await invoke(CHANNELS.TODOS_UPDATE, 5, { text: '全部', done: false, due_date: '2026-12-30' });
   assert.deepEqual(calls.api.at(-1), ['updateTodo', 5, { text: '全部', done: false, due_date: '2026-12-30' }]);
 
+  await invoke(CHANNELS.TODOS_UPDATE, 5, { due_at: '2026-12-30T18:00:00+08:00' });
+  assert.deepEqual(calls.api.at(-1), ['updateTodo', 5, { due_at: '2026-12-30T18:00:00+08:00' }]);
+
+  await invoke(CHANNELS.TODOS_UPDATE, 5, { due_at: '2026-12-30T18:00:00.123456789+08:00' });
+  assert.deepEqual(calls.api.at(-1), [
+    'updateTodo',
+    5,
+    { due_at: '2026-12-30T18:00:00.123456789+08:00' },
+  ]);
+
+  await invoke(CHANNELS.TODOS_UPDATE, 5, { due_at: null });
+  assert.deepEqual(calls.api.at(-1), ['updateTodo', 5, { due_at: null }]);
+
+  await invoke(CHANNELS.TODOS_UPDATE, 5, { text: '改内容并清空时间', due_at: null });
+  assert.deepEqual(calls.api.at(-1), ['updateTodo', 5, { text: '改内容并清空时间', due_at: null }]);
+
   const before = calls.api.length;
   for (const badId of [0, -1, 1.5, '5', null, undefined, NaN]) {
     const res = await invoke(CHANNELS.TODOS_UPDATE, badId, { done: true });
@@ -270,6 +312,15 @@ test('ipc: 待办更新校验（ID、空补丁、字段类型与白名单）', a
     { due_date: 123 },
     { text: 'ok', extra: true },
     { due_date: null, unknown: 1 },
+    { due_at: '2026-12-30T18:00:00' },
+    { due_at: '2026-12-30T18:00:00+00:00' },
+    { due_at: '2026-12-30T18:00:00+08:00 ' },
+    { due_at: '2026-12-30T18:00:00.123+0800' },
+    { due_at: '2026-12-30T18:00:00.1234567890+08:00' },
+    { due_at: 20261230 },
+    { due_at: null, due_date: null },
+    { due_at: '2026-12-30T18:00:00+08:00', due_date: null },
+    { text: 'ok', due_at: '2026-12-30T18:00:00+08:00', due_date: '2026-12-30' },
   ]) {
     const res = await invoke(CHANNELS.TODOS_UPDATE, 5, badPatch);
     assert.equal(res.ok, false, `应拒绝补丁 ${JSON.stringify(badPatch)}`);
@@ -487,9 +538,27 @@ test('ipc: 校验辅助函数', () => {
   assert.equal(isValidDateString(20261229), false);
   assert.equal(isValidDateString(null), false);
 
+  assert.equal(isValidDueAtString('2026-12-30T18:00:00+08:00'), true);
+  assert.equal(isValidDueAtString('2026-12-30T18:00:00.000+08:00'), true);
+  assert.equal(isValidDueAtString('2026-12-30T23:59:59.123456789+08:00'), true);
+  assert.equal(isValidDueAtString('2026-12-30T23:59:59.1234567890+08:00'), false);
+  assert.equal(isValidDueAtString('2024-02-29T00:00:00+08:00'), true);
+  assert.equal(isValidDueAtString('2026-02-29T00:00:00+08:00'), false);
+  assert.equal(isValidDueAtString('2026-12-30T24:00:00+08:00'), false);
+  assert.equal(isValidDueAtString('2026-12-30T18:00:60+08:00'), false);
+  assert.equal(isValidDueAtString('2026-12-30T18:00:00+08:00\n'), false);
+  assert.equal(isValidDueAtString('2026-12-30T18:00:00z'), false);
+  assert.equal(isValidDueAtString(null), false);
+
   assert.equal(Boolean(validateCreateTodoInput({ text: '  x ' }).value), true);
   assert.equal(validateCreateTodoInput({ text: '  x ' }).value.text, 'x');
+  assert.equal(
+    validateCreateTodoInput({ text: 'x', due_at: '2026-12-30T18:00:00+08:00' }).value.due_at,
+    '2026-12-30T18:00:00+08:00',
+  );
   assert.equal(Boolean(validateTodoPatch({ done: true }).value), true);
   assert.equal(validateTodoPatch({ due_date: null }).value.due_date, null);
+  assert.equal(validateTodoPatch({ due_at: null }).value.due_at, null);
+  assert.equal(validateTodoPatch({ due_at: null, due_date: null }).error.error.code, 'INVALID_REQUEST');
   assert.equal(Boolean(validateTodoPatch({}).error), true);
 });

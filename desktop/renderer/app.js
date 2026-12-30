@@ -40,6 +40,7 @@
     pendingTodoIds: new Set(),
     editingTodoId: null,
     editingDraft: null,
+    editingDueDraft: null,
     focusEditId: null,
     generating: false,
     activeJobId: null,
@@ -1108,25 +1109,33 @@
     }
   }
 
+  function clearFormInvalidState() {
+    for (const field of [els.todoInput, els.todoDueInput]) {
+      if (!field) continue;
+      field.classList.remove('invalid');
+      field.removeAttribute('aria-invalid');
+    }
+  }
+
   function clearFormError() {
     clearTimeout(formErrorTimer);
     formErrorTimer = null;
     show(els.todoFormError, false);
     els.todoFormError.textContent = '';
-    els.todoInput.classList.remove('invalid');
-    els.todoInput.removeAttribute('aria-invalid');
+    clearFormInvalidState();
   }
 
-  function showFormError(message) {
+  function showFormError(message, field) {
     clearTimeout(formErrorTimer);
     els.todoFormError.textContent = message;
     show(els.todoFormError, true);
-    els.todoInput.classList.add('invalid');
-    els.todoInput.setAttribute('aria-invalid', 'true');
+    clearFormInvalidState();
+    const target = field || els.todoInput;
+    target.classList.add('invalid');
+    target.setAttribute('aria-invalid', 'true');
     formErrorTimer = setTimeout(() => {
       show(els.todoFormError, false);
-      els.todoInput.classList.remove('invalid');
-      els.todoInput.removeAttribute('aria-invalid');
+      clearFormInvalidState();
     }, FORM_ERROR_DURATION_MS);
   }
 
@@ -1148,6 +1157,7 @@
     if (!state.todos.some((todo) => todo.id === state.editingTodoId)) {
       state.editingTodoId = null;
       state.editingDraft = null;
+      state.editingDueDraft = null;
       state.focusEditId = null;
     }
   }
@@ -1172,18 +1182,35 @@
     if (!state.backendReady || state.fatal) return;
 
     const text = els.todoInput.value.trim();
+    const dueValue = els.todoDueInput.value;
     clearTodoError();
     if (!text) {
-      showFormError('请输入待办内容');
+      showFormError('请输入待办内容', els.todoInput);
       els.todoInput.focus();
       return;
     }
+    if (dueValue) {
+      if (!F.isValidLocalDueInput(dueValue)) {
+        showFormError('截止时间格式无效，请重新选择（北京时间）', els.todoDueInput);
+        els.todoDueInput.focus();
+        return;
+      }
+      const dueMs = F.localDueInputToEpochMs(dueValue);
+      if (dueMs === null || dueMs <= Date.now()) {
+        showFormError('截止时间必须晚于当前时间（北京时间）', els.todoDueInput);
+        els.todoDueInput.focus();
+        return;
+      }
+    }
     clearFormError();
+
+    const payload = { text };
+    if (dueValue) payload.due_at = F.localDueInputToApi(dueValue);
 
     state.creatingTodo = true;
     updateAddButton();
 
-    const res = await safeCall(() => api.createTodo({ text }));
+    const res = await safeCall(() => api.createTodo(payload));
 
     state.creatingTodo = false;
     updateAddButton();
@@ -1200,6 +1227,7 @@
       await loadTodosOnly();
     }
     els.todoInput.value = '';
+    els.todoDueInput.value = '';
     renderTodos();
     if (!els.todoInput.disabled) els.todoInput.focus();
   }
@@ -1232,6 +1260,7 @@
     clearTodoError();
     state.editingTodoId = id;
     state.editingDraft = todo.text;
+    state.editingDueDraft = F.apiDueAtToLocalInput(todo.due_at);
     state.focusEditId = id;
     renderTodos();
   }
@@ -1240,34 +1269,63 @@
     if (state.editingTodoId === null) return;
     state.editingTodoId = null;
     state.editingDraft = null;
+    state.editingDueDraft = null;
     state.focusEditId = null;
     renderTodos();
   }
 
-  async function saveTodoEdit(todo, input) {
+  async function saveTodoEdit(todo, input, dueInput) {
     if (state.pendingTodoIds.has(todo.id)) return;
     const text = input.value.trim();
+    const dueValue = dueInput ? dueInput.value : '';
+    const originalDueValue = F.apiDueAtToLocalInput(todo.due_at);
     clearTodoError();
     if (!text) {
       showTodoError('待办内容不能为空，请输入内容或取消编辑。');
       input.focus();
       return;
     }
-    if (text === todo.text) {
+    const textChanged = text !== todo.text;
+    const dueChanged = dueValue !== originalDueValue;
+    if (!textChanged && !dueChanged) {
       cancelTodoEdit();
       return;
     }
+    if (dueChanged && dueValue) {
+      if (!F.isValidLocalDueInput(dueValue)) {
+        showTodoError('截止时间格式无效，请重新选择（北京时间）。');
+        if (dueInput) dueInput.focus();
+        return;
+      }
+      const dueMs = F.localDueInputToEpochMs(dueValue);
+      if (dueMs === null || dueMs <= Date.now()) {
+        showTodoError('截止时间必须晚于当前时间（北京时间）。');
+        if (dueInput) dueInput.focus();
+        return;
+      }
+    }
+
+    const patch = {};
+    if (textChanged) patch.text = text;
+    if (dueChanged) patch.due_at = dueValue ? F.localDueInputToApi(dueValue) : null;
+    if (Object.keys(patch).length === 0) {
+      cancelTodoEdit();
+      return;
+    }
+
     state.editingDraft = input.value;
+    state.editingDueDraft = dueValue;
     state.pendingTodoIds.add(todo.id);
     renderTodos();
 
-    const res = await safeCall(() => api.updateTodo(todo.id, { text }));
+    const res = await safeCall(() => api.updateTodo(todo.id, patch));
     state.pendingTodoIds.delete(todo.id);
 
     if (res.ok && res.data && typeof res.data === 'object' && !Array.isArray(res.data)) {
       replaceTodo(res.data);
       state.editingTodoId = null;
       state.editingDraft = null;
+      state.editingDueDraft = null;
       state.focusEditId = null;
       renderTodos();
       return;
@@ -1304,6 +1362,7 @@
       if (state.editingTodoId === todo.id) {
         state.editingTodoId = null;
         state.editingDraft = null;
+        state.editingDueDraft = null;
         state.focusEditId = null;
       }
       renderTodos();
@@ -1333,20 +1392,47 @@
       input.value = state.editingDraft !== null && state.editingDraft !== undefined ? state.editingDraft : todo.text;
       input.disabled = pending;
       input.setAttribute('aria-label', '编辑待办内容');
+
+      const dueId = `todo-edit-due-${todo.id}`;
+      const dueInput = document.createElement('input');
+      dueInput.type = 'datetime-local';
+      dueInput.step = '60';
+      dueInput.id = dueId;
+      dueInput.className = 'todo-edit-due-input';
+      dueInput.dataset.testid = 'todo-edit-due-input';
+      dueInput.value =
+        state.editingDueDraft !== null && state.editingDueDraft !== undefined
+          ? state.editingDueDraft
+          : F.apiDueAtToLocalInput(todo.due_at);
+      dueInput.disabled = pending;
+      dueInput.setAttribute('aria-label', '截止时间（北京时间，可选）');
+
       input.addEventListener('input', () => {
         state.editingDraft = input.value;
       });
-      input.addEventListener('keydown', (event) => {
+      dueInput.addEventListener('input', () => {
+        state.editingDueDraft = dueInput.value;
+      });
+      const onEditKeydown = (event) => {
         if (event.key === 'Enter') {
           event.preventDefault();
           event.stopPropagation();
-          saveTodoEdit(todo, input);
+          saveTodoEdit(todo, input, dueInput);
         } else if (event.key === 'Escape') {
           event.preventDefault();
           event.stopPropagation();
           cancelTodoEdit();
         }
-      });
+      };
+      input.addEventListener('keydown', onEditKeydown);
+      dueInput.addEventListener('keydown', onEditKeydown);
+
+      const fields = createEl('div', 'todo-edit-fields');
+      const dueRow = createEl('div', 'todo-edit-due-row');
+      const dueLabel = createEl('label', 'todo-edit-due-label', '截止时间（北京时间，可选）');
+      dueLabel.htmlFor = dueId;
+      dueRow.append(dueLabel, dueInput);
+      fields.append(input, dueRow);
 
       const row = createEl('div', 'todo-edit-row');
       const actions = createEl('div', 'todo-edit-actions');
@@ -1354,14 +1440,14 @@
       saveBtn.type = 'button';
       saveBtn.dataset.testid = 'todo-save';
       saveBtn.disabled = pending;
-      saveBtn.addEventListener('click', () => saveTodoEdit(todo, input));
+      saveBtn.addEventListener('click', () => saveTodoEdit(todo, input, dueInput));
       const cancelBtn = createEl('button', 'button', '取消');
       cancelBtn.type = 'button';
       cancelBtn.dataset.testid = 'todo-cancel';
       cancelBtn.disabled = pending;
       cancelBtn.addEventListener('click', () => cancelTodoEdit());
       actions.append(saveBtn, cancelBtn);
-      row.append(input, actions);
+      row.append(fields, actions);
       li.append(row);
 
       if (state.focusEditId === todo.id) {
@@ -1392,9 +1478,11 @@
     const text = createEl('span', 'todo-text', todo.text);
     text.dataset.testid = 'todo-text';
     body.append(text);
-    if (todo.due_date) {
+    const dueText = F.formatTodoDue(todo);
+    if (dueText) {
       const due = createEl('span', 'todo-due');
-      due.append(createIcon('clock'), document.createTextNode(`截止 ${todo.due_date}`));
+      due.dataset.testid = 'todo-due';
+      due.append(createIcon('clock'), document.createTextNode(dueText));
       body.append(due);
     }
 
@@ -1511,6 +1599,7 @@
     els.todosCount = byId('todos-count');
     els.todoForm = byId('todo-form');
     els.todoInput = byId('todo-input');
+    els.todoDueInput = byId('todo-due-input');
     els.todoAdd = byId('todo-add');
     els.todoAddLabel = byId('todo-add-label');
     els.todoFormError = byId('todo-form-error');
@@ -1548,6 +1637,11 @@
     els.todoForm.addEventListener('submit', handleAddTodo);
     els.todoInput.addEventListener('input', () => {
       if (els.todoInput.value.trim().length > 0 && els.todoInput.classList.contains('invalid')) {
+        clearFormError();
+      }
+    });
+    els.todoDueInput.addEventListener('input', () => {
+      if (els.todoDueInput.classList.contains('invalid')) {
         clearFormError();
       }
     });

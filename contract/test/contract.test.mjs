@@ -65,6 +65,9 @@ const fixtureMap = new Map([
   ["todos.empty.json", "todoListResponse"],
   ["todo.created.json", "todoResponse"],
   ["todo.updated.json", "todoResponse"],
+  ["todo.timed.json", "todoResponse"],
+  ["reminders.due.json", "todoListResponse"],
+  ["reminder.ack.json", "reminderAckResponse"],
   ["todo.deleted.json", "todoDeleteResponse"],
   ["error.invalid-request.json", "errorResponse"],
   ["error.unauthorized.json", "errorResponse"],
@@ -590,6 +593,121 @@ test("生成请求与待办请求契约：字段、日期与文本校验", () =>
   assertInvalid({ due_date: "2026-12-30T08:00:00+08:00" }, "todoPatchRequest", "due_date 使用时间戳");
   assertInvalid({ due_date: "2026/12/30" }, "todoPatchRequest", "due_date 格式错误");
   assertInvalid({ done: "yes" }, "todoPatchRequest", "done 不是布尔值");
+});
+
+test("限时待办新 fixture 与提醒确认响应符合契约", async () => {
+  const timed = await readFixture("todo.timed.json");
+  assertValid(timed, "todoResponse", "todo.timed.json");
+  assert.equal(timed.data.due_at, "2026-12-30T10:30:00+08:00");
+  assert.equal(timed.data.due_date, "2026-12-30");
+  assert.equal(timed.data.reminder_at, "2026-12-30T10:15:00+08:00");
+  assert.equal(
+    Date.parse(timed.data.reminder_at),
+    Date.parse(timed.data.due_at) - 15 * 60 * 1000
+  );
+
+  const due = await readFixture("reminders.due.json");
+  assertValid(due, "todoListResponse", "reminders.due.json");
+  assert.ok(due.data.length >= 1);
+  for (const todo of due.data) {
+    assert.equal(todo.done, false);
+    assert.ok(todo.due_at && todo.reminder_at);
+    assert.ok(Date.parse(todo.reminder_at) <= Date.parse(todo.due_at));
+  }
+
+  const ack = await readFixture("reminder.ack.json");
+  assertValid(ack, "reminderAckResponse", "reminder.ack.json");
+  assert.deepEqual(ack, {
+    schema_version: 1,
+    data: { id: 4, acknowledged: true },
+    error: null
+  });
+
+  // 旧 fixture 的 todo 对象补充了可空的 due_at / reminder_at 字段，保持旧数据兼容。
+  for (const file of ["todos.list.json", "todo.created.json", "todo.updated.json"]) {
+    const fixture = await readFixture(file);
+    const todos = Array.isArray(fixture.data) ? fixture.data : [fixture.data];
+    for (const todo of todos) {
+      assert.ok(Object.hasOwn(todo, "due_at"), `${file} todo 缺少 due_at`);
+      assert.ok(Object.hasOwn(todo, "reminder_at"), `${file} todo 缺少 reminder_at`);
+      assert.equal(todo.due_at, null);
+      assert.equal(todo.reminder_at, null);
+    }
+  }
+});
+
+test("due_at 只接受 +08:00 时间戳，且 todo 必须包含 due_at/reminder_at", async () => {
+  const timed = await readFixture("todo.timed.json");
+  for (const bad of [
+    "2026-12-30T10:30:00Z",
+    "2026-12-30T10:30:00+00:00",
+    "2026-12-30T10:30:00-05:00",
+    "2026-12-30T10:30:00.1234567890+08:00",
+    "2026-12-30",
+    "2026-12-30 10:30:00+08:00"
+  ]) {
+    const mutated = structuredClone(timed);
+    mutated.data.due_at = bad;
+    assertInvalid(mutated, "todoResponse", `due_at 非法时间戳 ${bad}`);
+  }
+  const badReminder = structuredClone(timed);
+  badReminder.data.reminder_at = "2026-12-30T10:15:00Z";
+  assertInvalid(badReminder, "todoResponse", "reminder_at 非 +08:00");
+
+  for (const field of ["due_at", "reminder_at"]) {
+    const missing = structuredClone(timed);
+    delete missing.data[field];
+    assertInvalid(missing, "todoResponse", `缺少 ${field}`);
+  }
+});
+
+test("待办请求：due_at 为可空 +08:00 时间戳，且不得与 due_date 同时出现", () => {
+  assertValid({ text: "写周报", due_at: "2026-12-30T10:30:00+08:00" }, "todoCreateRequest", "创建待办（带 due_at）");
+  assertValid({ text: "写周报", due_at: null }, "todoCreateRequest", "创建待办（due_at=null）");
+  assertValid({ due_at: "2026-12-30T10:30:00+08:00" }, "todoPatchRequest", "PATCH 更新 due_at");
+  assertValid({ due_at: null }, "todoPatchRequest", "PATCH 清空 due_at");
+  assertValid({ text: "改写", due_at: null }, "todoPatchRequest", "PATCH 同时改文本与 due_at");
+
+  assertInvalid(
+    { text: "写周报", due_date: "2026-12-30", due_at: "2026-12-30T10:30:00+08:00" },
+    "todoCreateRequest",
+    "创建同时提交 due_date 与 due_at"
+  );
+  assertInvalid(
+    { text: "写周报", due_date: null, due_at: null },
+    "todoCreateRequest",
+    "创建同时提交 due_date 与 due_at（均为 null）"
+  );
+  assertInvalid(
+    { due_date: null, due_at: "2026-12-30T10:30:00+08:00" },
+    "todoPatchRequest",
+    "PATCH 同时提交 due_date 与 due_at"
+  );
+  assertInvalid(
+    { due_date: "2026-12-30", due_at: null },
+    "todoPatchRequest",
+    "PATCH 同时提交 due_date 与 due_at（null）"
+  );
+  assertInvalid({ due_at: "2026-12-30T10:30:00Z" }, "todoPatchRequest", "due_at 使用 Z");
+  assertInvalid({ due_at: "2026-12-30T10:30:00+09:00" }, "todoPatchRequest", "due_at 使用其他偏移");
+  assertInvalid({ due_at: "2026-12-30" }, "todoPatchRequest", "due_at 使用日期");
+  assertInvalid({ due_at: 20261230 }, "todoPatchRequest", "due_at 不是字符串");
+});
+
+test("reminderAck 响应约束：acknowledged 必须为 true 且拒绝未知字段", async () => {
+  const ack = await readFixture("reminder.ack.json");
+  const falseAck = structuredClone(ack);
+  falseAck.data.acknowledged = false;
+  assertInvalid(falseAck, "reminderAckResponse", "acknowledged=false");
+  const extraField = structuredClone(ack);
+  extraField.data.extra = true;
+  assertInvalid(extraField, "reminderAckResponse", "ack 含未知字段");
+  const zeroId = structuredClone(ack);
+  zeroId.data.id = 0;
+  assertInvalid(zeroId, "reminderAckResponse", "ack id=0");
+  const withError = structuredClone(ack);
+  withError.error = { code: "NOT_FOUND", message: "x" };
+  assertInvalid(withError, "reminderAckResponse", "成功 ack 携带 error");
 });
 
 test("错误 envelope 拒绝数据字段和未知错误码", async () => {

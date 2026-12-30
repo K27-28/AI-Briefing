@@ -85,6 +85,11 @@ function cleanBaseEnv() {
   }
   delete env.BRIEFING_EXTERNAL_SERVER;
   delete env.BRIEFING_LOCAL_TOKEN;
+  delete env.BRIEFING_REMINDER_POLL_MS;
+  delete env.BRIEFING_DISABLE_REMINDERS;
+  delete env.BRIEFING_TODO_REMINDER_LEAD_MINUTES;
+  // 冒烟测试禁用桌面端提醒轮询，避免额外请求提醒接口或触发真实系统通知。
+  env.BRIEFING_DISABLE_REMINDERS = '1';
   return env;
 }
 
@@ -267,6 +272,33 @@ function verifyMockBackend(mock, options) {
     (r) => r.method === 'POST' && r.url === '/__mock/force-conflict',
   );
   if (conflictForced.length === 0) failures.push('未观察到 409 冲突控制调用');
+  const parseBody = (r) => {
+    try {
+      return JSON.parse(r.body);
+    } catch {
+      return null;
+    }
+  };
+  const timedCreate = requests.find((r) => {
+    if (r.method !== 'POST' || r.url !== '/api/todos') return false;
+    const body = parseBody(r);
+    return (
+      body &&
+      body.text === '冒烟测试：限时待办' &&
+      body.due_at === '2030-01-01T09:00:00.000+08:00' &&
+      !Object.prototype.hasOwnProperty.call(body, 'due_date')
+    );
+  });
+  if (!timedCreate) failures.push('未观察到带 due_at 的 POST /api/todos');
+  const timedClear = requests.find((r) => {
+    if (r.method !== 'PATCH' || !/^\/api\/todos\/\d+$/.test(r.url)) return false;
+    const body = parseBody(r);
+    return Boolean(body && body.due_at === null && Object.keys(body).length === 1);
+  });
+  if (!timedClear) failures.push('未观察到清空截止时间（due_at:null）的 PATCH /api/todos/:id');
+  if (requests.some((r) => r.url.startsWith('/api/todos/reminders/'))) {
+    failures.push('冒烟测试禁用提醒后不应请求 /api/todos/reminders/*');
+  }
 
   if (!mock.latest || mock.latest.is_stale !== false) {
     failures.push('手动刷新后 latest.is_stale 应为 false');

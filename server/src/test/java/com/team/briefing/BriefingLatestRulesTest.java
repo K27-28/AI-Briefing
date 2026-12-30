@@ -420,8 +420,8 @@ class BriefingLatestRulesTest {
                 columnsOf("briefing_versions"));
         assertEquals(List.of("id", "date", "slot", "trigger", "status", "created_at", "finished_at", "error"),
                 columnsOf("generation_jobs"));
-        assertEquals(List.of("id", "text", "done", "due_date", "created_at", "updated_at"),
-                columnsOf("todos"));
+        assertEquals(List.of("id", "text", "done", "due_date", "created_at", "updated_at",
+                "due_at", "reminder_at", "reminder_sent_at"), columnsOf("todos"));
 
         // payload stores the serialized snapshot; tokens is NULL in 8.2 (no LLM call).
         String t = "2026-12-29T08:00:31+08:00";

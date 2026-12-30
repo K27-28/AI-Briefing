@@ -1,5 +1,6 @@
 package com.team.briefing.web;
 
+import com.team.briefing.domain.ReminderAck;
 import com.team.briefing.domain.Todo;
 import com.team.briefing.domain.TodoDeleted;
 import com.team.briefing.service.TodoService;
@@ -32,6 +33,11 @@ public class TodoController {
         return ApiEnvelope.ok(todoService.list());
     }
 
+    @GetMapping("/reminders/due")
+    public ApiEnvelope<List<Todo>> dueReminders() {
+        return ApiEnvelope.ok(todoService.listDueReminders());
+    }
+
     @PostMapping
     public ResponseEntity<ApiEnvelope<Todo>> create(@RequestBody JsonNode body) {
         Todo created = todoService.create(body);
@@ -50,5 +56,12 @@ public class TodoController {
     public ApiEnvelope<TodoDeleted> delete(@PathVariable("id") String rawId) {
         long id = Ids.parsePositiveId(rawId);
         return ApiEnvelope.ok(todoService.delete(id));
+    }
+
+    /** Idempotently marks a due reminder as sent/acknowledged; no request body. */
+    @PostMapping("/{id}/reminder-ack")
+    public ApiEnvelope<ReminderAck> acknowledgeReminder(@PathVariable("id") String rawId) {
+        long id = Ids.parsePositiveId(rawId);
+        return ApiEnvelope.ok(todoService.ackReminder(id));
     }
 }

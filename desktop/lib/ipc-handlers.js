@@ -64,24 +64,52 @@ function isValidId(id) {
   return Number.isInteger(id) && id >= 1;
 }
 
+/**
+ * 严格校验业务时区（Asia/Shanghai）的 ISO-8601 截止时间：
+ * YYYY-MM-DDTHH:mm:ss(.fraction)?+08:00（必须带 +08:00 偏移，且日期/时间真实合法）。
+ */
+function isValidDueAtString(value) {
+  if (typeof value !== 'string') return false;
+  const match = /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?\+08:00$/.exec(value);
+  if (!match) return false;
+  if (!isValidDateString(match[1])) return false;
+  const hour = Number(match[2]);
+  const minute = Number(match[3]);
+  const second = Number(match[4]);
+  return hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59 && second >= 0 && second <= 59;
+}
+
+function hasOwn(obj, key) {
+  return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
 function validateCreateTodoInput(input) {
   if (!isPlainObject(input)) {
     return { error: fail('INVALID_REQUEST', '请求格式无效') };
   }
   for (const key of Object.keys(input)) {
-    if (key !== 'text' && key !== 'due_date') {
+    if (key !== 'text' && key !== 'due_date' && key !== 'due_at') {
       return { error: fail('INVALID_REQUEST', '请求包含不支持的字段') };
     }
+  }
+  if (hasOwn(input, 'due_date') && hasOwn(input, 'due_at')) {
+    return { error: fail('INVALID_REQUEST', '截止日期与截止时间不能同时提交') };
   }
   if (typeof input.text !== 'string' || input.text.trim().length === 0) {
     return { error: fail('INVALID_REQUEST', '待办内容不能为空') };
   }
   const value = { text: input.text.trim() };
-  if (Object.prototype.hasOwnProperty.call(input, 'due_date')) {
+  if (hasOwn(input, 'due_date')) {
     if (input.due_date !== null && !isValidDateString(input.due_date)) {
       return { error: fail('INVALID_REQUEST', '截止日期格式应为 YYYY-MM-DD') };
     }
     value.due_date = input.due_date;
+  }
+  if (hasOwn(input, 'due_at')) {
+    if (input.due_at !== null && !isValidDueAtString(input.due_at)) {
+      return { error: fail('INVALID_REQUEST', '截止时间格式应为 YYYY-MM-DDTHH:mm:ss+08:00') };
+    }
+    value.due_at = input.due_at;
   }
   return { value };
 }
@@ -93,6 +121,9 @@ function validateTodoPatch(patch) {
   const keys = Object.keys(patch);
   if (keys.length === 0) {
     return { error: fail('INVALID_REQUEST', '至少需要修改一项内容') };
+  }
+  if (hasOwn(patch, 'due_date') && hasOwn(patch, 'due_at')) {
+    return { error: fail('INVALID_REQUEST', '截止日期与截止时间不能同时提交') };
   }
   const value = {};
   for (const key of keys) {
@@ -111,6 +142,11 @@ function validateTodoPatch(patch) {
         return { error: fail('INVALID_REQUEST', '截止日期格式应为 YYYY-MM-DD') };
       }
       value.due_date = patch.due_date;
+    } else if (key === 'due_at') {
+      if (patch.due_at !== null && !isValidDueAtString(patch.due_at)) {
+        return { error: fail('INVALID_REQUEST', '截止时间格式应为 YYYY-MM-DDTHH:mm:ss+08:00') };
+      }
+      value.due_at = patch.due_at;
     } else {
       return { error: fail('INVALID_REQUEST', '请求包含不支持的字段') };
     }
@@ -312,4 +348,5 @@ module.exports = {
   validateCreateTodoInput,
   validateTodoPatch,
   isValidDateString,
+  isValidDueAtString,
 };

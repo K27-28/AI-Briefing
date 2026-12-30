@@ -329,6 +329,74 @@ test('api-client: 动态 getPort/getToken 在后端重启后生效', async () =>
   }
 });
 
+test('api-client: 到期提醒查询与确认（带令牌、无 Origin/无请求体）', async () => {
+  const dueTodos = [
+    {
+      id: 7,
+      text: '整理周报',
+      done: false,
+      due_date: null,
+      due_at: '2026-12-30T18:00:00.000+08:00',
+      reminder_at: '2026-12-30T17:45:00.000+08:00',
+      created_at: '2026-12-29T10:00:00+08:00',
+      updated_at: '2026-12-29T10:00:00+08:00',
+    },
+  ];
+  const server = await startTestServer((req, res) => {
+    if (req.method === 'GET' && req.url === '/api/todos/reminders/due') {
+      sendJson(res, 200, envelope(dueTodos));
+      return;
+    }
+    if (req.method === 'POST' && req.url === '/api/todos/7/reminder-ack') {
+      sendJson(res, 200, envelope({ id: 7, acknowledged: true }));
+      return;
+    }
+    if (req.method === 'POST' && req.url === '/api/todos/404/reminder-ack') {
+      sendJson(res, 404, errorEnvelope('NOT_FOUND', '待办不存在'));
+      return;
+    }
+    sendJson(res, 404, errorEnvelope('NOT_FOUND', '资源不存在'));
+  });
+
+  try {
+    const client = new ApiClient({ port: server.port, token: TOKEN });
+
+    const due = await client.listDueReminders();
+    assert.deepEqual(due, { ok: true, data: dueTodos });
+
+    const ack = await client.ackReminder(7);
+    assert.deepEqual(ack, { ok: true, data: { id: 7, acknowledged: true } });
+
+    const missing = await client.ackReminder(404);
+    assert.deepEqual(missing, {
+      ok: false,
+      error: { code: 'NOT_FOUND', message: '待办不存在' },
+    });
+
+    assert.equal(server.requests.length, 3);
+    const [listReq, ackReq, missingReq] = server.requests;
+    assert.equal(listReq.method, 'GET');
+    assert.equal(listReq.url, '/api/todos/reminders/due');
+    assert.equal(listReq.headers['x-briefing-token'], TOKEN);
+    assert.equal(listReq.headers.origin, undefined);
+    assert.equal(listReq.headers.referer, undefined);
+    assert.equal(listReq.body, '');
+
+    assert.equal(ackReq.method, 'POST');
+    assert.equal(ackReq.url, '/api/todos/7/reminder-ack');
+    assert.equal(ackReq.headers['x-briefing-token'], TOKEN);
+    assert.equal(ackReq.headers.origin, undefined);
+    assert.equal(ackReq.headers['content-type'], undefined);
+    assert.equal(Number(ackReq.headers['content-length'] || 0), 0);
+    assert.equal(ackReq.body, '');
+
+    assert.equal(missingReq.method, 'POST');
+    assert.equal(missingReq.url, '/api/todos/404/reminder-ack');
+  } finally {
+    await server.close();
+  }
+});
+
 test('api-client: 非法 ID 直接拒绝且不发起请求', async () => {
   let hits = 0;
   const server = await startTestServer((req, res) => {
@@ -341,6 +409,7 @@ test('api-client: 非法 ID 直接拒绝且不发起请求', async () => {
       assert.equal((await client.getJob(bad)).error.code, 'INVALID_REQUEST');
       assert.equal((await client.updateTodo(bad, { done: true })).error.code, 'INVALID_REQUEST');
       assert.equal((await client.deleteTodo(bad)).error.code, 'INVALID_REQUEST');
+      assert.equal((await client.ackReminder(bad)).error.code, 'INVALID_REQUEST');
     }
     assert.equal(hits, 0);
   } finally {

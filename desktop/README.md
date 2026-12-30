@@ -49,7 +49,11 @@ node node_modules/electron/install.js
   自上而下：报头（mono eyebrow + serif 品牌标题 + 右侧日期/slot 副标题 + 克制的内容偏好/隐藏按钮，可拖拽）→ 内容区纵向滚动：
   日期/slot/生成时间 → 天气 metric strip（大号 mono 温度 + 城市/高低温/降水/AQI 三栏 hairline 分隔；不可用时显示说明）→
   serif 关键结论（`今日要点 / THE BRIEF`）→ 晚报待办提醒 note card → 今日要闻（mono 序号/来源/时间 → serif 标题 → sans 摘要 → 内联“查看原文”）→
-  数据源状态（细线列表 + 状态点）→ 待办（输入框 + clay 添加按钮、小复选框、内联编辑/删除）→ 固定底栏（mono 更新状态 + clay“立即刷新”按钮）。
+  数据源状态（细线列表 + 状态点）→ 待办（输入框 + clay 添加按钮、可选的北京时间截止时间 `datetime-local` 输入与“临近截止时发送系统提醒”提示、
+  截止/提醒时间展示、小复选框、内联编辑/删除）→ 固定底栏（mono 更新状态 + clay“立即刷新”按钮）。
+  内联编辑同时提供文本框与 `datetime-local` 截止输入（预填当前 `due_at`），保存时只提交发生变化的字段（清空截止发送 `due_at: null`），
+  本地校验截止格式与“必须晚于当前时间”并聚焦对应输入；有 `due_at` 时显示“截止 MM-DD HH:mm”（`reminder_at` 同/跨日追加“提醒 HH:mm/MM-DD HH:mm”），
+  仅有旧 `due_date` 时继续显示“截止 YYYY-MM-DD”。
 - **状态与语义**：旧快照（warn 琥珀色）与刷新中（sky 信息色）提示条、首次失败/加载失败/后端不可用（独立红棕错误色，绝不复用 clay）、
   empty/loading/stale/refreshing/generating/fatal 状态全部保留；toast 浮于底栏上方，轻量但可读；主操作 clay 只用于“立即刷新 / 添加 / 保存 / 重试”等小面积按钮。
 - **字体声明（完全本地自托管 WOFF2，`font-display: swap`，CSP `font-src 'self'`，不使用 Google Fonts / 外部网络）**：
@@ -87,7 +91,7 @@ node node_modules/electron/install.js
 cd desktop
 npm.cmd test
 $env:BRIEFING_SMOKE_SCREENSHOT_DIR = "$env:TEMP\briefing-shots"
-npm.cmd run test:smoke:mock   # happy 首屏 00-happy-initial + states 01–08 + backend-down 09-backend-down
+npm.cmd run test:smoke:mock   # happy 首屏 00 + 限时待办 10/11 + states 01–08 + backend-down 09-backend-down
 npm.cmd run test:smoke        # Electron + 真实 Java 后端，同样支持首屏截图
 ```
 
@@ -100,9 +104,10 @@ npm.cmd run test:smoke        # Electron + 真实 Java 后端，同样支持首�
 |---|---|
 | `main.js` | 主进程入口：数据目录/AppUserModelId、窗口、托盘、通知、打开固定日志文件、后端托管与 IPC 注册 |
 | `preload.js` | `contextBridge` 暴露有限的 `window.briefing` API（不暴露 `ipcRenderer`/令牌/路径） |
-| `lib/api-client.js` | 原生 `http` 客户端：`X-Briefing-Token`、无 `Origin`、统一包络解析、错误归一化 |
+| `lib/api-client.js` | 原生 `http` 客户端：`X-Briefing-Token`、无 `Origin`、统一包络解析、错误归一化（含到期提醒查询/确认） |
 | `lib/autostart.js` | 开机自启动：封装 Electron 登录项读写，区分打包版/开发期参数，兼容 Windows `launchItems` 状态 |
 | `lib/preferences.js` | 内容偏好与点击记录的本地文件存储、话题目录与输入校验 |
+| `lib/reminder-manager.js` | 限时待办到期提醒轮询器：仅后端 ready 时每 20s 查询到期提醒，通知成功才 ack，失败安全日志/重试、防重入（纯 Node 可单测） |
 | `lib/backend-manager.js` | 生成 64 位 hex 令牌、端口预检、启动 Java 子进程、归属确认式就绪探测、stderr 诊断、日志脱敏、超时/退出/重试、传递 `BRIEFING_LLM_PROMPT_PATH` |
 | `lib/ipc-handlers.js` | IPC 通道（含内容偏好、点击记录、`app:openLogs`）、入参校验、外链策略调用、通知文案、来源校验（与 Electron 解耦便于单测） |
 | `lib/url-policy.js` | 外链协议白名单（仅 `http:`/`https:`） |
@@ -131,6 +136,9 @@ npm.cmd run test:smoke        # Electron + 真实 Java 后端，同样支持首�
 | `BRIEFING_JAVA` | 开发期 `java`；打包期 `resources\jre\bin\java.exe`（存在时，否则回退 `java`） | Java 可执行文件（显式 env 优先） |
 | `BRIEFING_KEEP_OPEN=1` | 未设置 | 开发用：关闭“失焦隐藏” |
 | `BRIEFING_START_HIDDEN=1` / `BRIEFING_NO_TRAY=1` / `BRIEFING_DEVTOOLS=1` | 未设置 | 启动时不显示 / 不创建托盘 / 允许 DevTools |
+| `BRIEFING_REMINDER_POLL_MS` | `20000` | 桌面端轮询到期待办提醒的间隔（毫秒），仅主进程读取；非法/非正值回退默认 20s |
+| `BRIEFING_DISABLE_REMINDERS=1` | 未设置 | 禁用桌面端提醒轮询与系统通知（`test/run-smoke.cjs`、`test/run-packaged-smoke.cjs` 自动为冒烟环境设置） |
+| `BRIEFING_TODO_REMINDER_LEAD_MINUTES` | Java 后端默认 `15` | 后端按 `due_at - 提前分钟数` 计算 `reminder_at`；桌面端不读取，随继承环境传给 Java 子进程 |
 
 启动 Java 时传入：`BRIEFING_LOCAL_TOKEN`（主进程每次启动新生成的 32 字节随机令牌）、
 `BRIEFING_DATA_DIR`、`BRIEFING_FIXTURES_DIR`、`BRIEFING_PORT`、`BRIEFING_OFFLINE`、`BRIEFING_LLM_PROMPT_PATH`。
@@ -143,6 +151,26 @@ Electron 启动 Java 子进程时会继承当前环境，因此 `BRIEFING_LLM_AP
 `BRIEFING_LLM_MODEL` 等 `BRIEFING_LLM_*` 变量会原样传给后端；桌面端不读取、不打印这些变量，也不把它们暴露给渲染进程或改变 token/无 Origin 边界。
 晚报的“今日还有 N 项未完成 / 今日待办已全部完成”提醒由桌面端本地模板根据待办未完成数量拼接，不调用 LLM，也不写入简报 payload。
 
+### 限时待办与到期系统提醒（桌面端）
+
+- 待办 API 在旧 `due_date` 之外提供必填可空字段 `due_at`（ISO-8601 `+08:00`，如 `2026-12-30T18:00:00.000+08:00`）与
+  `reminder_at`（后端按 `due_at - BRIEFING_TODO_REMINDER_LEAD_MINUTES` 计算，默认提前 15 分钟）；创建/更新时 `due_at` 与 `due_date`
+  不得同时出现（IPC 层返回 `INVALID_REQUEST`），`due_at: null` 清空截止与提醒，修改 `due_at` 由后端重置确认状态并可再次提醒。
+- 前端截止输入使用 `<input type="datetime-local" step="60">`（标签“截止时间（北京时间，可选）”、提示“临近截止时发送系统提醒”），
+  按 `Asia/Shanghai` 字面量转换与比较，不依赖操作系统时区：`renderer/format.js` 提供 `isValidLocalDueInput`、`localDueInputToApi`、
+  `localDueInputToEpochMs`、`apiDueAtToLocalInput`、`formatTodoDue` 等纯函数；创建/编辑在本地校验格式与“必须晚于当前时间”并聚焦对应输入，
+  后端仍兜底校验。展示优先使用 `due_at`（`截止 MM-DD HH:mm`，有 `reminder_at` 追加 `· 提醒 HH:mm`，跨日带 `MM-DD`），
+  仅有旧 `due_date` 时回退 `截止 YYYY-MM-DD`；保存仅发送发生变化的字段，清空截止发送 `due_at: null`，失败保留两个草稿以便重试。
+- 主进程 `lib/reminder-manager.js`：后端状态变为 `ready` 时 `start()`（立即 `poll()` 一次并每 20s 轮询，`BRIEFING_REMINDER_POLL_MS` 可覆盖），
+  非 `ready` 状态与退出（`before-quit`/`will-quit`/`app.exit` 前）调用 `stop()`；`poll()` 防重入，调用 `GET /api/todos/reminders/due`
+  （带 token、无 Origin），逐条 `await notify(todo)`，仅当通知返回真值才 `POST /api/todos/{id}/reminder-ack`。
+  通知失败/返回假值不 ack（下次轮询重试），ack 失败下次可能重发（at-least-once），API/网络/通知异常静默或记录固定安全日志（不打印 token、待办全文或错误消息）。
+- 系统通知（`showTodoReminder`）：已到截止时间标题“待办已到期”，否则“待办即将到期”；正文为“待办文本 · 截止 MM-DD HH:mm”（按 `Asia/Shanghai` 格式化），
+  点击通知调用 `showMainWindow()`；沿用 `activeNotifications` 引用集合与 60s 兜底释放定时器；标题/正文/图标不包含令牌或路径，
+  `todo.text` 仅显示在本地系统通知中。后端只返回未完成、`reminder_at <= now` 且尚未 ack 的待办；修改 `due_at` 后可再次提醒。
+- 提醒依赖应用常驻托盘（窗口可隐藏）；应用退出期间不发送提醒，下次启动且后端就绪后的首次轮询若仍未确认则补发。
+  `BRIEFING_DISABLE_REMINDERS=1` 禁用桌面端提醒轮询（冒烟测试使用，避免额外接口请求/真实系统通知）。
+
 ## 测试
 
 ```powershell
@@ -153,32 +181,43 @@ npm.cmd run test:smoke           # Electron + 真实 Java 后端；jar 不存在
 npm.cmd run test:smoke:packaged  # 打包产物 dist/win-unpacked 端到端冒烟（需先打包）
 ```
 
-- `npm test`（当前 98 项）覆盖：外链白名单（`url-policy`）、API 客户端请求头/无 `Origin`/包络与错误（本地 http 测试 server）、
+- `npm test`（当前 108 项）覆盖：外链白名单（`url-policy`）、API 客户端请求头/无 `Origin`/包络与错误（本地 http 测试 server）、
   `test/autostart.test.mjs`（打包/开发期登录项参数、Windows `launchItems` 状态匹配与错误回退；开发模式 `launchItems.args` 为空时仍能识别并关闭）、
   `test/preferences.test.mjs`（本地偏好文件、话题过滤、点击记录字段与输入校验、版本校验、emoji 安全截断、点击日志轮转）与内容偏好/点击 IPC 通道、
+  到期提醒接口 `GET /api/todos/reminders/due`（带 token/无 Origin）与 `POST /api/todos/{id}/reminder-ack`（校验 ID、无 body、404 包络）、
   界面设计静态检查（本地 WOFF2 `@font-face`/`font-display: swap`/`unicode-range`/许可文件/无远程 URL/无字体 npm 依赖、
   Anthropic editorial tokens 与字体角色/语义色/暗色 tokens/无渐变旧配色/`focus-visible`/`prefers-reduced-motion`、`main.js` 窗口背景跟随系统亮暗与 `roundedCorners: true`）、
   `test/ui.test.mjs`（亮/暗主题按钮与禁用态对比度计算 ≥ 4.5:1、摘要无行数截断、小标签字号 ≥ 11px、未使用 italic 字体已清理）、
+  主进程静态安全与集成检查（ReminderManager 创建/仅 ready 启动/退出与 `app.exit` 停止、`BRIEFING_DISABLE_REMINDERS`、
+  `BRIEFING_REMINDER_POLL_MS` 默认 20s、`showTodoReminder` 到期/即将到期标题与 `Asia/Shanghai` 格式化、通知配置不含令牌、
+  ReminderManager 固定安全日志且不读取 LLM key、限时待办 UI 静态元素）、
+  待办 IPC 校验（`due_at` 严格 `YYYY-MM-DDTHH:mm:ss(.fraction)?+08:00` 或 null、`due_date`+`due_at` 不得同时提交、未知字段拒绝）、
+  ReminderManager 单测（通知后 ack、notify 假值/抛错不 ack 并下轮重试、ack 失败容错、API 错误静默、防重入、start 立即轮询、stop 清理、默认 20s）、
   后端管理器令牌/启动/超时/退出/重试（注入假进程与默认注入的 `checkPort`）、离线/在线开关解析（默认离线、仅 `BRIEFING_OFFLINE=false` 在线）与子进程环境传递、`BRIEFING_LLM_PROMPT_PATH` 传递与显式 env 优先级、启动诊断信息不含令牌、端口占用预检与 stdout/stderr 端口错误映射、
   健康检查归属确认（仅公开 `/api/health` 成功但受保护探测失败不算就绪、子进程退出不算就绪）、
   日志行缓冲脱敏（含 `(x86)`/空格/逗号/分号路径、编码 URI、POSIX 路径、已知路径优先替换、JVM 警告丢弃）、
   exit 后 close 前尾部输出仍写入并在 close/stop/启动失败时 flush 清理、`app:openLogs` IPC 与来源校验、
   晚报待办提醒纯函数（晚报未完成数/全部完成/非晚报/待办未加载或失败隐藏）、
+  限时待办时间纯函数（`datetime-local` ↔ `+08:00` API 转换、编辑预填、非法输入、旧 `due_date` 回退、`reminder_at` 跨日显示、`Asia/Shanghai` 字面量不随系统时区漂移）、
   运行时路径解析（`lib/runtime-paths.js`：开发期/bundled 路径、JRE 存在才启用、显式 env 优先、空白值回退）、
   preload 暴露面（vm 沙箱执行）、全部 `contract/fixtures/briefing-latest.*.json` 的展示状态与 AQI/天气格式化规则。
-- `npm run test:smoke:mock` 依次运行：`happy`（渲染、桥接、外链拒绝、长摘要完整显示不被行数截断、待办增删改与持久化、409、刷新与轮询）、
+- `npm run test:smoke:mock` 依次运行：`happy`（渲染、桥接、外链拒绝、长摘要完整显示不被行数截断、待办增删改与持久化、409、刷新与轮询；
+  限时待办用例覆盖过去截止本地校验并聚焦、创建 `2030-01-01T09:00` 提交 `due_at`（+08:00）并显示“截止/提醒”、编辑预填当前截止并清空保存 `due_at: null`、删除清理；
+  模拟后端支持 `due_at`/`reminder_at` 与提醒查询/ack 接口，但冒烟环境设置 `BRIEFING_DISABLE_REMINDERS=1` 不触发提醒轮询/真实系统通知）、
   `states`（用契约 fixture 切换 stale/running/evening/manual/empty/first-failed/generating 状态并校验文案；
   空状态 kicker 保留英文主标签 + 中文 `<span>` 结构；
   evening 预置 2 条待办断言“今日还有 1 项未完成”，勾选完成后变为“今日待办已全部完成”，晨报/手动刷新隐藏提醒）、
   `backend-down`（无后端时的降级界面、“重试”与“查看日志”、日志文件创建且冒烟下不拉起外部编辑器）。
-  设置 `BRIEFING_SMOKE_SCREENSHOT_DIR=<目录>` 可保存各状态截图（含 happy 首屏 `00-happy-initial.png`、stale/evening/empty/first-failed/generating 等状态及 `09-backend-down.png`）。
+  设置 `BRIEFING_SMOKE_SCREENSHOT_DIR=<目录>` 可保存各状态截图（含 happy 首屏 `00-happy-initial.png`、限时待办列表/编辑 `10-timed-todo-list.png`/`11-timed-todo-edit.png`、
+  stale/evening/empty/first-failed/generating 等状态及 `09-backend-down.png`）。
 - `npm run test:smoke` 以临时数据目录与随机端口启动 Electron → 托管 Java 后端 → 运行 `happy` 场景。
   模拟模式下可用 `node test/run-smoke.cjs --mock --scenario=happy|states|backend-down` 单独运行某个场景。
   真实模式默认宽松校验首屏内容（允许后端启动即补跑），但要求手动刷新成功；
   `BRIEFING_SMOKE_ALLOW_REFRESH_FAILURE=1` 可放宽刷新成功断言，`BRIEFING_SMOKE_STRICT=1` 让缺少 jar 时以退出码 2 结束。
   失败时保留临时目录（含 `result.json`、失败截图、`data/logs/server.log`）便于排查。
 - `npm run test:smoke:packaged` 启动 `dist/win-unpacked/AI-Briefing.exe` 前会清空宿主环境中的所有 `BRIEFING_*` 变量
-  （以及 `DEEPSEEK_API_KEY`、`ELECTRON_RUN_AS_NODE`），再只设置测试显式需要的值（如 `BRIEFING_SCHEDULER_ENABLED=false`
+  （以及 `DEEPSEEK_API_KEY`、`ELECTRON_RUN_AS_NODE`），再只设置测试显式需要的值（并显式设置 `BRIEFING_DISABLE_REMINDERS=1` 禁用桌面提醒轮询，
+  以及 `BRIEFING_SCHEDULER_ENABLED=false`
   关闭调度器/补跑，避免时间依赖与外网采集），依次运行三个场景：
   `happy`（临时数据目录 + 随机端口，复用构建进 asar 的 `test/smoke-hook.cjs` 验证首屏/待办/刷新，断言实际启动的是
   `resources\jre\bin\java.exe` + `resources\server\...jar` + `resources\data\fixtures` + `resources\prompts\morning.txt`、

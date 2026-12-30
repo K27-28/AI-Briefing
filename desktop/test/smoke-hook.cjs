@@ -113,12 +113,16 @@ const READ_UI_SCRIPT = `(() => {
     todoItems: all('[data-testid="todo-item"]').map((li) => {
       const checkbox = li.querySelector('[data-testid="todo-checkbox"]');
       const textNode = li.querySelector('[data-testid="todo-text"]');
+      const dueNode = li.querySelector('[data-testid="todo-due"]') || li.querySelector('.todo-due');
+      const editDueInput = li.querySelector('.todo-edit-due-input');
       return {
         id: li.dataset.todoId || '',
         done: li.dataset.done === 'true',
         pending: li.classList.contains('pending'),
         editing: li.classList.contains('editing'),
         text: textNode ? (textNode.textContent || '') : '',
+        due: dueNode ? (dueNode.textContent || '').trim() : '',
+        editDueValue: editDueInput ? editDueInput.value : '',
         checked: Boolean(checkbox && checkbox.checked),
         checkboxDisabled: Boolean(checkbox && checkbox.disabled),
       };
@@ -129,6 +133,7 @@ const READ_UI_SCRIPT = `(() => {
     formErrorHidden: q('todo-form-error').hidden,
     formErrorText: text('todo-form-error'),
     todoInputValue: q('todo-input').value,
+    todoDueInputValue: q('todo-due-input') ? q('todo-due-input').value : '',
     todoAddDisabled: q('todo-add').disabled,
     todoCountText: text('todos-count'),
     footer: text('footer-status-text'),
@@ -713,6 +718,150 @@ function attach(context) {
       `删除后后端待办应为空：${JSON.stringify(finalTodos)}`,
     );
     record('删除待办并同步后端');
+
+    // 7. 限时待办：本地校验过去时间 → 创建未来截止（北京时间）→ 编辑清空截止 → 删除清理
+    const timedText = '冒烟测试：限时待办';
+    await exec(`(() => {
+      const input = document.getElementById('todo-input');
+      const due = document.getElementById('todo-due-input');
+      input.value = ${JSON.stringify(timedText)};
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      due.value = '2020-01-01T09:00';
+      due.dispatchEvent(new Event('input', { bubbles: true }));
+      document.getElementById('todo-add').click();
+    })()`);
+    await waitFor(
+      '过去截止时间在本地被拒绝并聚焦截止输入框',
+      async () => {
+        const snap = await readUi();
+        return !snap.formErrorHidden &&
+          snap.formErrorText.includes('截止时间必须晚于当前时间') &&
+          snap.todoItems.length === 0
+          ? snap
+          : null;
+      },
+      { timeoutMs: 5000, intervalMs: 80 },
+    );
+    const focusedAfterPastDue = await exec('document.activeElement && document.activeElement.id');
+    assert(focusedAfterPastDue === 'todo-due-input', `校验失败应聚焦截止输入框，实际：${focusedAfterPastDue}`);
+    record('限时待办：过去截止时间本地提示并聚焦截止输入框（不触达后端）');
+
+    await exec(`(() => {
+      const input = document.getElementById('todo-input');
+      const due = document.getElementById('todo-due-input');
+      input.value = ${JSON.stringify(timedText)};
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      due.value = '2030-01-01T09:00';
+      due.dispatchEvent(new Event('input', { bubbles: true }));
+      document.getElementById('todo-add').click();
+    })()`);
+    const timedSnap = await waitFor(
+      '新增限时待办并显示截止/提醒时间',
+      async () => {
+        const snap = await readUi();
+        const item = snap.todoItems.find((t) => t.text === timedText);
+        return item &&
+          item.due.includes('截止 01-01 09:00') &&
+          item.due.includes('提醒 08:45') &&
+          snap.todoInputValue === '' &&
+          snap.todoDueInputValue === '' &&
+          snap.todoAddDisabled === false
+          ? snap
+          : null;
+      },
+      { timeoutMs: 10000, intervalMs: 100 },
+    );
+    const createdTimedTodos = await exec('window.briefing.listTodos()');
+    assert(
+      createdTimedTodos && createdTimedTodos.ok === true && Array.isArray(createdTimedTodos.data),
+      `listTodos 应成功：${JSON.stringify(createdTimedTodos)}`,
+    );
+    const createdTimed = createdTimedTodos.data.find((t) => t.text === timedText);
+    assert(
+      createdTimed && createdTimed.due_at === '2030-01-01T09:00:00.000+08:00',
+      `创建限时待办应提交 due_at（+08:00）：${JSON.stringify(createdTimed)}`,
+    );
+    assert(
+      createdTimed.reminder_at === '2030-01-01T08:45:00.000+08:00',
+      `后端应返回默认提前 15 分钟的 reminder_at：${JSON.stringify(createdTimed)}`,
+    );
+    assert(
+      createdTimed.due_date === '2030-01-01',
+      `使用 due_at 创建时 due_date 应派生为 Asia/Shanghai 业务日期：${JSON.stringify(createdTimed)}`,
+    );
+    record('限时待办：创建提交 due_at（+08:00），列表显示截止与提醒时间并清空表单');
+    if (screenshotDir) await waitToastsWithout('简报已更新', 7000);
+    await exec("document.getElementById('todos-region').scrollIntoView({ block: 'end' });");
+    await capture('10-timed-todo-list');
+
+    // 编辑：预填当前 due_at（YYYY-MM-DDTHH:mm），清空后保存只发送 due_at: null
+    await exec(`(() => {
+      const item = Array.from(document.querySelectorAll('[data-testid="todo-item"]'))
+        .find((li) => ((li.querySelector('[data-testid="todo-text"]') || {}).textContent || '') === ${JSON.stringify(timedText)});
+      if (item) item.querySelector('[data-testid="todo-edit"]').click();
+    })()`);
+    await waitFor(
+      '进入限时待办编辑模式并预填截止时间',
+      async () => {
+        const snap = await readUi();
+        const item = snap.todoItems.find((t) => t.editing);
+        return item && item.editDueValue === '2030-01-01T09:00' ? snap : null;
+      },
+      { timeoutMs: 5000, intervalMs: 80 },
+    );
+    await exec("document.querySelector('.todo-item.editing').scrollIntoView({ block: 'end' });");
+    await capture('11-timed-todo-edit');
+    await exec(`(() => {
+      const dueInput = document.querySelector('.todo-edit-due-input');
+      dueInput.value = '';
+      dueInput.dispatchEvent(new Event('input', { bubbles: true }));
+      document.querySelector('[data-testid="todo-save"]').click();
+    })()`);
+    await waitFor(
+      '编辑清空截止时间后保存成功',
+      async () => {
+        const snap = await readUi();
+        const item = snap.todoItems.find((t) => t.text === timedText);
+        return item && !item.editing && !item.pending && item.due === '' ? snap : null;
+      },
+      { timeoutMs: 10000, intervalMs: 100 },
+    );
+    const afterEditTimedTodos = await exec('window.briefing.listTodos()');
+    assert(
+      afterEditTimedTodos && afterEditTimedTodos.ok === true && Array.isArray(afterEditTimedTodos.data),
+      `编辑后 listTodos 应成功：${JSON.stringify(afterEditTimedTodos)}`,
+    );
+    const editedTimed = afterEditTimedTodos.data.find((t) => t.text === timedText);
+    assert(editedTimed && editedTimed.due_at === null, `清空截止后 due_at 应为 null：${JSON.stringify(editedTimed)}`);
+    assert(
+      editedTimed && editedTimed.reminder_at === null,
+      `清空截止后 reminder_at 应为 null：${JSON.stringify(editedTimed)}`,
+    );
+    assert(
+      editedTimed && editedTimed.due_date === null,
+      `清空截止后派生 due_date 也应清空：${JSON.stringify(editedTimed)}`,
+    );
+    record('限时待办：编辑预填当前截止，清空后 PATCH due_at=null 并清除提醒');
+
+    await exec(`(() => {
+      const item = Array.from(document.querySelectorAll('[data-testid="todo-item"]'))
+        .find((li) => ((li.querySelector('[data-testid="todo-text"]') || {}).textContent || '') === ${JSON.stringify(timedText)});
+      if (item) item.querySelector('[data-testid="todo-delete"]').click();
+    })()`);
+    await waitFor(
+      '删除限时待办后列表为空',
+      async () => {
+        const snap = await readUi();
+        return snap.todoItems.length === 0 && snap.todoEmptyHidden === false ? snap : null;
+      },
+      { timeoutMs: 10000, intervalMs: 100 },
+    );
+    const afterTimedTodos = await exec('window.briefing.listTodos()');
+    assert(
+      afterTimedTodos && afterTimedTodos.ok === true && Array.isArray(afterTimedTodos.data) && afterTimedTodos.data.length === 0,
+      `清理后后端待办应为空：${JSON.stringify(afterTimedTodos)}`,
+    );
+    record('删除限时待办并同步后端（最终待办为空）');
   }
 
   // -------------------------------------------------------------------------

@@ -30,6 +30,7 @@ const { getAutoStart, setAutoStart, isAutoStartSupported } = require('./lib/auto
 const { PreferencesStore } = require('./lib/preferences');
 const { CHANNELS, registerIpcHandlers } = require('./lib/ipc-handlers');
 const { resolveRuntimePaths } = require('./lib/runtime-paths');
+const { ReminderManager, DEFAULT_INTERVAL_MS: DEFAULT_REMINDER_POLL_MS } = require('./lib/reminder-manager');
 
 const APP_NAME = 'briefing-card';
 const APP_USER_MODEL_ID = 'com.aibriefing.briefingcard';
@@ -56,6 +57,8 @@ let tray = null;
 let backendManager = null;
 /** @type {ApiClient | null} */
 let apiClient = null;
+/** @type {ReminderManager | null} */
+let reminderManager = null;
 let isQuitting = false;
 let lastBlurHideAt = 0;
 const activeNotifications = new Set();
@@ -408,10 +411,83 @@ function setupBackend() {
   });
   backendManager.on('status', (status) => {
     sendToRenderer(CHANNELS.BACKEND_STATUS_EVENT, status);
+    syncReminderManager(status);
   });
 }
 
-function showReadyNotification(note) {
+function setupReminders() {
+  if (reminderManager || !apiClient) return;
+  reminderManager = new ReminderManager({
+    api: apiClient,
+    notify: (todo) => showTodoReminder(todo),
+    intervalMs: parsePositiveNumber(process.env.BRIEFING_REMINDER_POLL_MS, DEFAULT_REMINDER_POLL_MS),
+    logger: console,
+  });
+}
+
+function syncReminderManager(status) {
+  if (!reminderManager) return;
+  if (envFlag('BRIEFING_DISABLE_REMINDERS')) {
+    reminderManager.stop();
+    return;
+  }
+  // 仅在后端就绪时轮询；starting / failed / stopped 等状态一律停掉定时器。
+  if (status && status.state === 'ready') {
+    reminderManager.start();
+  } else {
+    reminderManager.stop();
+  }
+}
+
+function stopReminderManager() {
+  if (reminderManager) reminderManager.stop();
+}
+
+/** 按 Asia/Shanghai 格式化截止时间，用于系统通知正文（如 12-30 18:00）。 */
+function formatDueAtShanghai(dueAt) {
+  if (typeof dueAt !== 'string' || dueAt.length === 0) return '';
+  const date = new Date(dueAt);
+  if (!Number.isFinite(date.getTime())) return '';
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Shanghai',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    }).formatToParts(date);
+    const pick = (type) => {
+      const part = parts.find((item) => item.type === type);
+      return part ? part.value : '';
+    };
+    const month = pick('month');
+    const day = pick('day');
+    const hour = pick('hour');
+    const minute = pick('minute');
+    if (month && day && hour && minute) return `${month}-${day} ${hour}:${minute}`;
+  } catch {
+    /* fallthrough to literal fallback */
+  }
+  if (!dueAt.endsWith('+08:00')) return '';
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(dueAt);
+  return match ? `${match[2]}-${match[3]} ${match[4]}:${match[5]}` : '';
+}
+
+function buildTodoReminder(todo) {
+  if (!todo || typeof todo !== 'object') return null;
+  const text = typeof todo.text === 'string' ? todo.text.trim() : '';
+  const dueAt = typeof todo.due_at === 'string' ? todo.due_at : '';
+  const dueMs = Date.parse(dueAt);
+  const dueText = formatDueAtShanghai(dueAt);
+  if (!text || !Number.isFinite(dueMs) || !dueText) return null;
+  return {
+    title: dueMs <= Date.now() ? '待办已到期' : '待办即将到期',
+    body: `${text} · 截止 ${dueText}`,
+  };
+}
+
+function presentNotification(note) {
   if (!Notification.isSupported()) return false;
   try {
     const notification = new Notification({
@@ -443,6 +519,20 @@ function showReadyNotification(note) {
     console.error('[desktop] notification failed:', err && err.message);
     return false;
   }
+}
+
+function showReadyNotification(note) {
+  return presentNotification(note);
+}
+
+/**
+ * 限时待办到期/即将到期系统通知：内容来自本地待办（仅显示在系统通知中），
+ * 不包含令牌或路径；点击通知显示主窗口。返回是否已展示。
+ */
+function showTodoReminder(todo) {
+  const note = buildTodoReminder(todo);
+  if (!note) return false;
+  return presentNotification(note);
 }
 
 function ensureServerLogFile() {
@@ -492,6 +582,7 @@ function setupIpc() {
 
 async function onReady() {
   setupBackend();
+  setupReminders();
   setupIpc();
   createMainWindow();
   if (!envFlag('BRIEFING_NO_TRAY')) createTray();
@@ -512,8 +603,9 @@ async function onReady() {
             ? backendManager.getLastLaunchInfo()
             : null,
         quit: async (code) => {
-          // 先结束 Java 子进程再退出，避免冒烟测试留下孤儿进程。
+          // 先停止提醒轮询、结束 Java 子进程再退出，避免冒烟测试留下孤儿进程。
           isQuitting = true;
+          stopReminderManager();
           try {
             if (backendManager) await backendManager.stop();
           } catch {
@@ -524,6 +616,7 @@ async function onReady() {
       });
     } catch (err) {
       console.error('[desktop] smoke hook failed to attach:', err);
+      stopReminderManager();
       app.exit(1);
     }
   }
@@ -545,6 +638,7 @@ if (!gotSingleInstanceLock) {
 
   app.on('before-quit', () => {
     isQuitting = true;
+    stopReminderManager();
     if (backendManager) {
       backendManager.stop().catch(() => {});
     }
@@ -552,6 +646,7 @@ if (!gotSingleInstanceLock) {
   });
 
   app.on('will-quit', () => {
+    stopReminderManager();
     if (tray) {
       try {
         tray.destroy();

@@ -275,19 +275,33 @@
             </div>
 
             <form id="todo-form" class="todo-form" novalidate autocomplete="off">
-              <input
-                id="todo-input"
-                class="todo-input"
-                type="text"
-                placeholder="添加待办，按 Enter 保存"
-                aria-label="待办内容"
-                maxlength="500"
-                data-testid="todo-input"
-              />
-              <button id="todo-add" class="button primary compact todo-add" type="submit" data-testid="todo-add">
-                <svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg>
-                <span id="todo-add-label">添加</span>
-              </button>
+              <div class="todo-form-main">
+                <input
+                  id="todo-input"
+                  class="todo-input"
+                  type="text"
+                  placeholder="添加待办，按 Enter 保存"
+                  aria-label="待办内容"
+                  maxlength="500"
+                  data-testid="todo-input"
+                />
+                <button id="todo-add" class="button primary compact todo-add" type="submit" data-testid="todo-add">
+                  <svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg>
+                  <span id="todo-add-label">添加</span>
+                </button>
+              </div>
+              <div class="todo-due-row">
+                <label class="todo-due-label" for="todo-due-input">截止时间（北京时间，可选）</label>
+                <input
+                  id="todo-due-input"
+                  class="todo-due-input"
+                  type="datetime-local"
+                  step="60"
+                  aria-describedby="todo-due-hint"
+                  data-testid="todo-due-input"
+                />
+              </div>
+              <p id="todo-due-hint" class="todo-due-hint">临近截止时发送系统提醒</p>
             </form>
             <p id="todo-form-error" class="form-error" role="alert" hidden></p>
 

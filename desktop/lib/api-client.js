@@ -270,6 +270,16 @@ class ApiClient {
     return this.request('GET', '/api/todos');
   }
 
+  listDueReminders() {
+    return this.request('GET', '/api/todos/reminders/due');
+  }
+
+  ackReminder(id) {
+    const invalid = validateId(id);
+    if (invalid) return Promise.resolve(invalid);
+    return this.request('POST', `/api/todos/${id}/reminder-ack`);
+  }
+
   createTodo(payload) {
     return this.request('POST', '/api/todos', { body: payload });
   }

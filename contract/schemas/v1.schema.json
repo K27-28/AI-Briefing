@@ -974,6 +974,8 @@
         "text",
         "done",
         "due_date",
+        "due_at",
+        "reminder_at",
         "created_at",
         "updated_at"
       ],
@@ -988,7 +990,16 @@
           "type": "boolean"
         },
         "due_date": {
-          "$ref": "#/$defs/nullableDate"
+          "$ref": "#/$defs/nullableDate",
+          "description": "旧截止日期字段（兼容保留）；设置 due_at 时自动派生为 due_at 的 Asia/Shanghai 日期。"
+        },
+        "due_at": {
+          "$ref": "#/$defs/nullableTimestamp",
+          "description": "限时待办截止时间，ISO-8601 且偏移固定为 +08:00；未设置时为 null。"
+        },
+        "reminder_at": {
+          "$ref": "#/$defs/nullableTimestamp",
+          "description": "提醒时间 = due_at - briefing.todo.reminder-lead-minutes（默认 15 分钟）；无 due_at 时为 null。"
         },
         "created_at": {
           "$ref": "#/$defs/timestamp"
@@ -1010,9 +1021,22 @@
         },
         "due_date": {
           "$ref": "#/$defs/nullableDate"
+        },
+        "due_at": {
+          "$ref": "#/$defs/nullableTimestamp"
         }
       },
-      "description": "新增待办。done 不接受客户端传入，创建后恒为 false；未提供 due_date 时为 null。"
+      "not": {
+        "required": [
+          "due_date",
+          "due_at"
+        ],
+        "properties": {
+          "due_date": true,
+          "due_at": true
+        }
+      },
+      "description": "新增待办。due_at 为可选截止时间（+08:00，必须晚于当前时刻；设置后 due_date 自动取 due_at 的上海日期）；due_date 为兼容旧字段。due_date 与 due_at 不得同时出现（即使值为 null）。done 不接受客户端传入，创建后恒为 false。"
     },
     "todoPatchRequest": {
       "type": "object",
@@ -1027,9 +1051,22 @@
         },
         "due_date": {
           "$ref": "#/$defs/nullableDate"
+        },
+        "due_at": {
+          "$ref": "#/$defs/nullableTimestamp"
         }
       },
-      "description": "只更新请求中出现的字段；至少提供一个字段。"
+      "not": {
+        "required": [
+          "due_date",
+          "due_at"
+        ],
+        "properties": {
+          "due_date": true,
+          "due_at": true
+        }
+      },
+      "description": "只更新请求中出现的字段；至少提供一个字段。due_at: null 清除截止时间并同时清空 due_date / reminder_at / 内部已发送标记；due_date 与 due_at 不得同时出现（即使值为 null）。"
     },
     "todoListResponse": {
       "type": "object",
@@ -1104,6 +1141,43 @@
         },
         "data": {
           "$ref": "#/$defs/todoDeleted"
+        },
+        "error": {
+          "type": "null"
+        }
+      }
+    },
+    "reminderAck": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "acknowledged"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "acknowledged": {
+          "const": true
+        }
+      },
+      "description": "提醒确认结果：幂等标记该待办的到期提醒已发送/已确认。"
+    },
+    "reminderAckResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "data",
+        "error"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "data": {
+          "$ref": "#/$defs/reminderAck"
         },
         "error": {
           "type": "null"

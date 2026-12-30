@@ -1,6 +1,6 @@
 # 层间契约 v1（8.1 契约阶段）
 
-状态：**已冻结（2026-12-29，审计修订 1）**  
+状态：**已冻结（2026-12-29，审计修订 1；限时待办为向后兼容的增量扩展，`schema_version` 仍为 1）**  
 适用范围：Java 后端与 Electron 桌面端之间的本地 HTTP JSON 接口。  
 规范文件：[schemas/v1.schema.json](schemas/v1.schema.json)（JSON Schema Draft 2020-12）  
 共享样例：`fixtures/`  
@@ -68,7 +68,7 @@ Windows PowerShell 若拦截 `npm.ps1`，使用 `npm.cmd install` 与 `npm.cmd t
 - 业务时区固定为 `Asia/Shanghai`，调度、补跑判断、简报日期、待办日期和任务日期均按该时区计算，不读取操作系统默认时区。
 - 所有时间戳字段必须为 ISO-8601 并带 `+08:00` 偏移，例如 `2026-12-29T08:00:31+08:00`；允许 1–9 位小数秒，不接受 `Z` 或其他偏移。
 - 所有 `date` / `due_date` 为 `YYYY-MM-DD`，按 `Asia/Shanghai` 的自然日解释。
-- 当前契约中的时间戳字段：`generated_at`、`published_at`、`updated_at`（天气、待办）、`aqi_updated_at`、`finished_at`、`created_at`（任务、待办）。
+- 当前契约中的时间戳字段：`generated_at`、`published_at`、`updated_at`（天气、待办）、`aqi_updated_at`、`finished_at`、`created_at`（任务、待办）、`due_at`、`reminder_at`（限时待办）。
 - 后端生成时间戳时使用带时区的当前时刻；不得把旧快照的 `generated_at` 改写为本次生成时间。
 
 ### 3.2 定时生成与补跑
@@ -113,8 +113,10 @@ Windows PowerShell 若拦截 `npm.ps1`，使用 `npm.cmd install` 与 `npm.cmd t
 | GET | `/api/briefing/jobs/{id}` | 200 | `briefingJobResponse` | `briefing-job.queued.json`、`.running.json`、`.succeeded.json`、`.failed.json` |
 | GET | `/api/todos` | 200 | `todoListResponse` | `todos.list.json`、`todos.empty.json` |
 | POST | `/api/todos` | 201 | `todoResponse` | `todo.created.json` |
-| PATCH | `/api/todos/{id}` | 200 | `todoResponse` | `todo.updated.json` |
+| PATCH | `/api/todos/{id}` | 200 | `todoResponse` | `todo.updated.json`、`todo.timed.json` |
 | DELETE | `/api/todos/{id}` | 200 | `todoDeleteResponse` | `todo.deleted.json` |
+| GET | `/api/todos/reminders/due` | 200 | `todoListResponse` | `reminders.due.json` |
+| POST | `/api/todos/{id}/reminder-ack` | 200 | `reminderAckResponse` | `reminder.ack.json` |
 
 - `GET /api/briefing/latest` 永远返回 200，不用 404 表示“暂无数据”。无成功快照时分三种情况：
   - 从未有任何生成尝试：`briefing: null`、`is_stale: false`、`last_attempt: null`（`briefing-latest.empty.json`）；
@@ -123,16 +125,22 @@ Windows PowerShell 若拦截 `npm.ps1`，使用 `npm.cmd install` 与 `npm.cmd t
 - `POST /api/briefing/generate` 无业务请求体：可省略 body 或发送 `{}`；若发送 JSON，必须满足 `emptyRequest`。只要存在 `queued` 或 `running` 任务（或生成锁被占用），就必须返回 409 `GENERATION_IN_PROGRESS`，不排队、不重复创建任务。检查与创建 `queued` 任务必须原子完成，不能留下两个并发请求都返回 202 的窗口。
 - `GET /api/briefing/jobs/{id}` 不存在时返回 404 `NOT_FOUND`。
 - 待办接口均返回 200/201 的 JSON 包络；`DELETE` 不返回 204，以便统一包络。
+- `GET /api/todos/reminders/due` 返回当前到期待提醒且未发送/未确认的待办数组（可能为空数组，仍为 200，复用 `todoListResponse`）；`POST /api/todos/{id}/reminder-ack` 无请求体，成功返回 `{ "id": <id>, "acknowledged": true }`（`reminderAckResponse`），待办不存在返回 404 `NOT_FOUND`，非法路径 ID 返回 400 `INVALID_REQUEST`。
 
 ### 请求体契约
+
+限时待办是向后兼容的增量扩展：请求与响应中的 `due_at` 均为可选的可空时间戳；旧字段 `due_date` 继续保留。
 
 `POST /api/todos` 使用 `todoCreateRequest`：
 
 ```json
-{ "text": "写周报", "due_date": "2026-12-29" }
+{ "text": "写周报", "due_at": "2026-12-30T10:30:00+08:00" }
 ```
 
-- `text` 必填且非空白；`due_date` 可省略或为 `null`。
+- `text` 必填且非空白。
+- `due_at` 可省略或为 `null`；提供非空 `due_at` 时必须为带 `+08:00` 偏移的 ISO-8601 时间戳且晚于当前时刻（见 5.3）。
+- `due_date` 为兼容旧客户端的日期字段（`YYYY-MM-DD`），可省略或为 `null`，此时行为与旧版本一致（不产生提醒）。
+- `due_date` 与 `due_at` 不得同时出现在同一请求中（即使值为 `null`），否则 400 `INVALID_REQUEST`。
 - 不接受 `done`；新待办固定 `done = false`。
 
 `PATCH /api/todos/{id}` 使用 `todoPatchRequest`：
@@ -141,9 +149,12 @@ Windows PowerShell 若拦截 `npm.ps1`，使用 `npm.cmd install` 与 `npm.cmd t
 { "done": true }
 ```
 
-- 只更新请求中出现的字段，至少提供一个字段（`text` / `done` / `due_date`）。
-- `due_date: null` 表示清除截止日期；其他字段不可设为 `null`。
+- 只更新请求中出现的字段，至少提供一个字段（`text` / `done` / `due_date` / `due_at`）。
+- `text` / `done` 不可设为 `null`；`due_date: null` 清除旧日期字段；`due_at: null` 清除截止时间并同时清空 `due_date`、`reminder_at` 及内部已发送提醒标记。
+- `due_date` 与 `due_at` 不得同时出现在同一请求中（即使值为 `null`）。
 - 更新成功后返回完整待办对象。
+
+响应中的 `todo` 对象必须同时包含 `due_date`、`due_at`、`reminder_at`（均可为 `null`），格式见 5.3。
 
 ## 5. 关键响应语义
 
@@ -172,12 +183,32 @@ Windows PowerShell 若拦截 `npm.ps1`，使用 `npm.cmd install` 与 `npm.cmd t
 - 任务日期（`date`）按创建时刻的 `Asia/Shanghai` 自然日填写；手动任务也使用当前业务日期。
 - 提交手动生成成功后固定返回 `202 Accepted` 和 `{ "job_id": <id>, "status": "queued" }`；客户端轮询 `/api/briefing/jobs/{id}` 直到 `succeeded` 或 `failed`。
 
-### 5.3 待办
+### 5.3 待办与限时提醒
 
-- `done` 为布尔值；`due_date` 为日期或 `null`。
-- `created_at` 首次创建时间；`updated_at` 每次实际更新后刷新。
+- 限时待办是对 v1 契约的向后兼容增量扩展（`schema_version` 仍为 `1`）：`todo` 对象新增必填可空字段 `due_at`、`reminder_at`；旧字段 `due_date` 保留用于兼容旧客户端与旧数据。
+- `done` 为布尔值；`created_at` 首次创建时间；`updated_at` 每次实际更新后刷新。
+- `due_at`：可选的限时截止日期时间，必须为 ISO-8601 且偏移固定为 `+08:00`（Asia/Shanghai，允许 1–9 位小数秒）；响应统一规范化为带毫秒的 `yyyy-MM-dd'T'HH:mm:ss.SSS+08:00`。创建待办或把 `due_at` 修改为新值时必须晚于当前时刻（严格大于）；未修改已有 `due_at` 的 PATCH（PATCH 未携带 `due_at`，或携带与现有值相同的 `due_at`）可保留已过去的截止时间。
+- `reminder_at`：提醒时间，按 `reminder_at = due_at - briefing.todo.reminder-lead-minutes` 计算。提前量默认 `15` 分钟，可通过配置 `briefing.todo.reminder-lead-minutes` 或环境变量 `BRIEFING_TODO_REMINDER_LEAD_MINUTES` 调整，合法范围 `0–1440`（越界值截断到边界）。未设置 `due_at` 时 `reminder_at = null`；格式同 `due_at`（`+08:00`）。
+- `due_date` 兼容规则：
+  - 设置 `due_at` 时，`due_date` 自动取 `due_at` 在 Asia/Shanghai 的日期（`YYYY-MM-DD`，跨日按上海时区计算）；
+  - 只提交旧字段 `due_date`（不提交 `due_at`）时保持旧语义：`due_at`、`reminder_at` 为 `null`，不发送提醒；PATCH 仅提交 `due_date` 时只更新 `due_date`，不改动已有 `due_at` / `reminder_at`，也不重置已发送提醒标记；
+  - 清除 `due_at`（显式提交 `due_at: null`）时同时清空 `due_date`、`reminder_at`，并重置内部已发送提醒标记；
+  - 同一请求中 `due_date` 与 `due_at` 不得同时出现（即使值为 `null`），否则 400 `INVALID_REQUEST`。
+- 提醒待发送条件（`GET /api/todos/reminders/due`，复用 `todoListResponse`）：返回 `done = false`、`reminder_at` 非空、`reminder_at <= 当前时间` 且尚未发送/确认（内部 `reminder_sent_at` 为空）的待办数组，包含已过期但未确认的提醒；按 `reminder_at` 升序、相同则按 `id` 升序返回；无匹配时返回 200 与空数组。
+- 确认提醒（`POST /api/todos/{id}/reminder-ack`，无请求体）：幂等标记该待办提醒已发送/已确认，返回 `{ "id": <id>, "acknowledged": true }`（`reminderAckResponse`）；重复调用同样返回成功；待办不存在返回 404 `NOT_FOUND`。
+- 状态交互规则：
+  - ack 后该待办不再出现在 `/api/todos/reminders/due`；修改 `due_at` 为新值会重新计算 `reminder_at` 并重置已发送/确认标记，到期后可再次提醒；提交与现有值相同的 `due_at` 不重置已发送标记；仅修改 `text` / `done` 不重置已发送标记；
+  - `done = true` 的待办不提醒（即使已到期且未确认）；若之后恢复 `done = false`，且该提醒从未发送/确认过并已到期，会重新出现在待提醒列表中；
+  - 应用退出期间不发送提醒（由 Electron 主进程轮询后端）；下次启动或下一次轮询时若仍未确认且已到期，仍会出现在待发送列表中，可补发一次。
 - `DELETE` 成功后 data 固定为 `{ "id": <id>, "deleted": true }`。
-- 全部待办文本只保存在本地 SQLite，不出现在简报 payload 或日志中。
+- 全部待办文本只保存在本地 SQLite，不出现在简报 payload 或日志中；日志与错误消息不暴露 token、本机路径或内部提醒实现细节。
+
+### 5.4 数据表与迁移
+
+- 待办表结构由 Flyway 版本化迁移创建与升级：V1（`V1__init.sql`）建立 `todos(id, text, done, due_date, created_at, updated_at)`。
+- V2（`V2__timed_todos.sql`）通过 `ALTER TABLE todos ADD COLUMN` 逐条新增 `due_at TEXT`、`reminder_at TEXT`、`reminder_sent_at TEXT`，并新增待提醒查询索引 `idx_todos_reminders_pending (done, reminder_sent_at, reminder_at)`；V1 保持不变，旧库可平滑升级。
+- `reminder_sent_at` 为后端内部字段（最近一次提醒确认/发送时间），不返回 JSON 响应；旧数据行的 `due_at`、`reminder_at`、`reminder_sent_at` 均为 `null`，不会产生提醒。
+- `GET /api/todos/reminders/due` 对应查询：`done = 0 AND due_at IS NOT NULL AND reminder_at IS NOT NULL AND reminder_sent_at IS NULL AND reminder_at <= now`；修改 `due_at` 为新值或清除 `due_at` 时将 `reminder_sent_at` 重置为 `null`。
 
 ## 6. 契约测试覆盖
 
@@ -188,6 +219,7 @@ Windows PowerShell 若拦截 `npm.ps1`，使用 `npm.cmd install` 与 `npm.cmd t
 3. 每个 fixture 通过其对应响应 `$defs` 校验。
 4. 主要业务不变量：手动 `slot = null`、旧快照保留 `generated_at`、失败尝试与 `is_stale` 对应、AQI 不可用不能为 `0`、数据源三态与 `items/error` 对应、新闻内容时间窗、失败时间晚于旧快照时间。
 5. 关键非法输入被拒绝：错误时间偏移、未知字段、`schema_version` 错误、不可用 URL、大写/非法协议、错误 envelope、不可能的快照/尝试状态组合、非法任务状态组合、非法日期、空白待办等。
+6. 限时待办扩展：`todo.timed.json`、`reminders.due.json`、`reminder.ack.json` 通过对应 Schema；`due_at` 非 `+08:00` 偏移被拒；创建/PATCH 同时提交 `due_date` 与 `due_at` 被拒；`reminderAckResponse` 校验（`acknowledged` 必须为 `true`、拒绝未知字段）。运行时提醒规则（提前量、待发送条件、ack 幂等、修改 `due_at` 重置、完成/恢复等）由 Java 实现测试覆盖。
 
 以下运行时规则无法由静态 fixture 证明，已在 8.2 的 Java 实现测试中覆盖：
 

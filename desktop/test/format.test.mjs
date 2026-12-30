@@ -42,6 +42,97 @@ test('时间格式化按 +08:00 字面量展示，不随系统时区变化', () 
   assert.equal(F.formatDateTime(''), '—');
 });
 
+test('限时待办时间纯函数：datetime-local 与 +08:00 API 字面量互转，不依赖系统时区', () => {
+  // 创建：本地（北京时间）输入 → 带 +08:00 的 API 时间
+  assert.equal(F.localDueInputToApi('2030-01-01T09:00'), '2030-01-01T09:00:00.000+08:00');
+  assert.equal(F.localDueInputToApi('2026-12-30T18:00'), '2026-12-30T18:00:00.000+08:00');
+  assert.equal(F.localDueInputToApi('2026-12-30T18:00:30'), '2026-12-30T18:00:30.000+08:00');
+  assert.equal(F.localDueInputToApi('2028-02-29T00:00'), '2028-02-29T00:00:00.000+08:00');
+  assert.equal(F.isValidLocalDueInput('2030-01-01T09:00'), true);
+  assert.equal(F.isValidLocalDueInput('2028-02-29T23:59'), true);
+
+  // 编辑预填：API 时间 → datetime-local
+  assert.equal(F.apiDueAtToLocalInput('2026-12-30T18:00:00.000+08:00'), '2026-12-30T18:00');
+  assert.equal(F.apiDueAtToLocalInput('2026-12-30T18:00:00+08:00'), '2026-12-30T18:00');
+  assert.equal(F.apiDueAtToLocalInput('2026-12-30T18:00:59.123456+08:00'), '2026-12-30T18:00');
+  // 显式 UTC 偏移也换算为 Asia/Shanghai 墙钟（10:00Z = 18:00+08:00）
+  assert.equal(F.apiDueAtToLocalInput('2026-12-30T10:00:00.000Z'), '2026-12-30T18:00');
+  assert.equal(F.apiDueAtToLocalInput('2026-12-30T10:00:00+00:00'), '2026-12-30T18:00');
+  assert.equal(F.apiDueAtToLocalInput(null), '');
+  assert.equal(F.apiDueAtToLocalInput(''), '');
+  assert.equal(F.apiDueAtToLocalInput('not-a-date'), '');
+  assert.equal(F.apiDueAtToLocalInput('2026-02-30T18:00:00+08:00'), '');
+  assert.equal(F.apiDueAtToLocalInput('2026-12-30T18:00:00.1234567890+08:00'), '');
+
+  // 1970+ 之外仍按显式 +08:00 计算 epoch（2030-01-01 09:00 +08 = 01:00 UTC）
+  assert.equal(F.localDueInputToEpochMs('2030-01-01T09:00'), Date.UTC(2030, 0, 1, 1, 0, 0));
+  assert.equal(F.localDueInputToEpochMs('bad'), null);
+
+  // 非法输入：空值/null 与非法值均不产生 API 时间
+  for (const bad of [
+    '',
+    '   ',
+    null,
+    undefined,
+    123,
+    '2030-1-1T09:00',
+    '2030-01-01 09:00',
+    '2030-01-01T09:00:00Z',
+    '2030-01-01T9:00',
+    '2026-02-30T09:00',
+    '2026-13-01T09:00',
+    '2026-12-30T24:00',
+    '2026-12-30T18:60',
+    '2026-12-30T18:00:60',
+    'not-a-date',
+  ]) {
+    assert.equal(F.isValidLocalDueInput(bad), false, `应拒绝 ${JSON.stringify(bad)}`);
+    assert.equal(F.localDueInputToApi(bad), null, `非法输入应返回 null：${JSON.stringify(bad)}`);
+  }
+});
+
+test('formatTodoDue: 优先 due_at，显示提醒时间，回退旧 due_date', () => {
+  assert.equal(
+    F.formatTodoDue({
+      due_date: null,
+      due_at: '2026-12-30T18:00:00.000+08:00',
+      reminder_at: '2026-12-30T17:45:00.000+08:00',
+    }),
+    '截止 12-30 18:00 · 提醒 17:45',
+  );
+  assert.equal(
+    F.formatTodoDue({
+      due_at: '2026-12-30T18:00:00.000+08:00',
+      reminder_at: null,
+    }),
+    '截止 12-30 18:00',
+  );
+  // 提醒跨日时带日期，避免歧义
+  assert.equal(
+    F.formatTodoDue({
+      due_at: '2026-12-31T00:10:00.000+08:00',
+      reminder_at: '2026-12-30T23:55:00.000+08:00',
+    }),
+    '截止 12-31 00:10 · 提醒 12-30 23:55',
+  );
+  // 旧字段回退
+  assert.equal(F.formatTodoDue({ due_at: null, due_date: '2026-12-29' }), '截止 2026-12-29');
+  assert.equal(F.formatTodoDue({ due_date: '2026-12-29' }), '截止 2026-12-29');
+  // due_at 优先于旧 due_date；due_at 非法时回退 due_date
+  assert.equal(
+    F.formatTodoDue({ due_at: '2026-12-30T18:00:00.000+08:00', due_date: '2026-12-29' }),
+    '截止 12-30 18:00',
+  );
+  assert.equal(F.formatTodoDue({ due_at: 'bad', due_date: '2026-12-29' }), '截止 2026-12-29');
+  assert.equal(F.formatTodoDue({}), '');
+  assert.equal(F.formatTodoDue(null), '');
+  // 仅显示 Asia/Shanghai 字面量，不受运行环境时区影响
+  assert.equal(
+    F.formatTodoDue({ due_at: '2026-12-30T10:00:00.000Z' }),
+    '截止 12-30 18:00',
+  );
+});
+
 test('weatherView: 正常天气包含高低温、降水与 AQI', () => {
   const view = F.weatherView(loadFixtureData('briefing-latest.ready.json').briefing.weather);
   assert.equal(view.available, true);

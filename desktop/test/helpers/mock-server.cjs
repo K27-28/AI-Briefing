@@ -13,6 +13,8 @@ const http = require('node:http');
 
 const TOKEN_RE = /^[0-9a-f]{64}$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const DUE_AT_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?\+08:00$/;
+const REMINDER_LEAD_MS = 15 * 60 * 1000;
 const MAX_BODY_BYTES = 1024 * 1024;
 
 function deepClone(value) {
@@ -49,6 +51,39 @@ function isValidDate(value) {
   );
 }
 
+function isValidDueAt(value) {
+  if (typeof value !== 'string') return false;
+  const match = DUE_AT_RE.exec(value);
+  if (!match) return false;
+  if (!isValidDate(`${match[1]}-${match[2]}-${match[3]}`)) return false;
+  if (Number(match[4]) > 23 || Number(match[5]) > 59 || Number(match[6]) > 59) return false;
+  return Number.isFinite(Date.parse(value));
+}
+
+function dueAtToMs(value) {
+  if (!isValidDueAt(value)) return null;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function formatPlus8Ms(ms) {
+  const date = new Date(ms + 8 * 60 * 60 * 1000);
+  return `${date.getUTCFullYear()}-${pad2(date.getUTCMonth() + 1)}-${pad2(date.getUTCDate())}T${pad2(
+    date.getUTCHours(),
+  )}:${pad2(date.getUTCMinutes())}:${pad2(date.getUTCSeconds())}.${String(
+    date.getUTCMilliseconds(),
+  ).padStart(3, '0')}+08:00`;
+}
+
+function normalizeTodo(todo) {
+  if (!todo || typeof todo !== 'object') return todo;
+  return {
+    ...todo,
+    due_at: Object.prototype.hasOwnProperty.call(todo, 'due_at') ? todo.due_at : null,
+    reminder_at: Object.prototype.hasOwnProperty.call(todo, 'reminder_at') ? todo.reminder_at : null,
+  };
+}
+
 class MockBackend {
   /**
    * @param {object} options
@@ -65,7 +100,10 @@ class MockBackend {
     this.fixtureData = deepClone(options.fixtureData);
     this.refreshedHeadline = options.refreshedHeadline || '冒烟测试：手动刷新后的简报';
     this.latest = deepClone(options.fixtureData);
-    this.todos = Array.isArray(options.initialTodos) ? deepClone(options.initialTodos) : [];
+    this.todos = Array.isArray(options.initialTodos)
+      ? deepClone(options.initialTodos).map((todo) => normalizeTodo(todo))
+      : [];
+    this.reminderAckIds = new Set();
     this.nextTodoId = this.todos.reduce((max, todo) => Math.max(max, todo.id || 0), 0) + 1;
     this.nextJobId = 42;
     this.jobs = new Map();
@@ -204,7 +242,8 @@ class MockBackend {
         this._sendJson(res, 400, { ok: false, error: '需要 { "todos": [...] }' });
         return;
       }
-      this.todos = deepClone(parsed.value.todos);
+      this.todos = deepClone(parsed.value.todos).map((todo) => normalizeTodo(todo));
+      this.reminderAckIds = new Set();
       this.nextTodoId =
         this.todos.reduce((max, todo) => Math.max(max, Number.isInteger(todo && todo.id) ? todo.id : 0), 0) + 1;
       this._sendJson(res, 200, { ok: true, data: { updated: true, count: this.todos.length } });
@@ -291,6 +330,18 @@ class MockBackend {
       return;
     }
 
+    if (pathname === '/api/todos/reminders/due' && method === 'GET') {
+      const nowMs = Date.now();
+      const due = this.todos.filter((todo) => {
+        if (!todo || todo.done) return false;
+        if (this.reminderAckIds.has(todo.id)) return false;
+        const reminderMs = dueAtToMs(todo.reminder_at);
+        return reminderMs !== null && reminderMs <= nowMs;
+      });
+      this._sendJson(res, 200, envelope(deepClone(due)));
+      return;
+    }
+
     if (pathname === '/api/todos' && method === 'POST') {
       const parsed = this._parseJson(record);
       if (parsed.error || parsed.empty) {
@@ -303,8 +354,14 @@ class MockBackend {
         return;
       }
       const keys = Object.keys(input);
-      if (keys.some((key) => key !== 'text' && key !== 'due_date')) {
+      if (keys.some((key) => key !== 'text' && key !== 'due_date' && key !== 'due_at')) {
         this._sendJson(res, 400, errorEnvelope('INVALID_REQUEST', '请求包含不支持的字段'));
+        return;
+      }
+      const hasDueDate = Object.prototype.hasOwnProperty.call(input, 'due_date');
+      const hasDueAt = Object.prototype.hasOwnProperty.call(input, 'due_at');
+      if (hasDueDate && hasDueAt) {
+        this._sendJson(res, 400, errorEnvelope('INVALID_REQUEST', '截止日期与截止时间不能同时提交'));
         return;
       }
       if (typeof input.text !== 'string' || input.text.trim().length === 0) {
@@ -312,23 +369,53 @@ class MockBackend {
         return;
       }
       let dueDate = null;
-      if (Object.prototype.hasOwnProperty.call(input, 'due_date')) {
+      if (hasDueDate) {
         if (input.due_date !== null && !isValidDate(input.due_date)) {
           this._sendJson(res, 400, errorEnvelope('INVALID_REQUEST', '截止日期格式应为 YYYY-MM-DD'));
           return;
         }
         dueDate = input.due_date;
       }
+      let dueAt = null;
+      let reminderAt = null;
+      if (hasDueAt) {
+        if (input.due_at !== null && !isValidDueAt(input.due_at)) {
+          this._sendJson(res, 400, errorEnvelope('INVALID_REQUEST', '截止时间格式无效'));
+          return;
+        }
+        if (input.due_at !== null) {
+          const dueMs = dueAtToMs(input.due_at);
+          dueAt = formatPlus8Ms(dueMs);
+          reminderAt = formatPlus8Ms(dueMs - REMINDER_LEAD_MS);
+          // 与后端一致：due_at 非空时 due_date 自动取 Asia/Shanghai 业务日期。
+          dueDate = dueAt.slice(0, 10);
+        }
+      }
       const todo = {
         id: this.nextTodoId++,
         text: input.text.trim(),
         done: false,
         due_date: dueDate,
+        due_at: dueAt,
+        reminder_at: reminderAt,
         created_at: plus8(0),
         updated_at: plus8(0),
       };
       this.todos.push(todo);
       this._sendJson(res, 201, envelope(deepClone(todo)));
+      return;
+    }
+
+    const ackMatch = /^\/api\/todos\/(\d+)\/reminder-ack$/.exec(pathname);
+    if (ackMatch && method === 'POST') {
+      const id = Number(ackMatch[1]);
+      const todo = this.todos.find((item) => item.id === id);
+      if (!todo) {
+        this._sendJson(res, 404, errorEnvelope('NOT_FOUND', '待办不存在'));
+        return;
+      }
+      this.reminderAckIds.add(id);
+      this._sendJson(res, 200, envelope({ id, acknowledged: true }));
       return;
     }
 
@@ -360,8 +447,12 @@ class MockBackend {
         this._sendJson(res, 400, errorEnvelope('INVALID_REQUEST', '至少需要修改一项内容'));
         return;
       }
-      if (keys.some((key) => key !== 'text' && key !== 'done' && key !== 'due_date')) {
+      if (keys.some((key) => key !== 'text' && key !== 'done' && key !== 'due_date' && key !== 'due_at')) {
         this._sendJson(res, 400, errorEnvelope('INVALID_REQUEST', '请求包含不支持的字段'));
+        return;
+      }
+      if (keys.includes('due_date') && keys.includes('due_at')) {
+        this._sendJson(res, 400, errorEnvelope('INVALID_REQUEST', '截止日期与截止时间不能同时提交'));
         return;
       }
       const next = { ...this.todos[index] };
@@ -385,6 +476,28 @@ class MockBackend {
           return;
         }
         next.due_date = patch.due_date;
+      }
+      if (keys.includes('due_at')) {
+        if (patch.due_at !== null && !isValidDueAt(patch.due_at)) {
+          this._sendJson(res, 400, errorEnvelope('INVALID_REQUEST', '截止时间格式无效'));
+          return;
+        }
+        if (patch.due_at === null) {
+          next.due_at = null;
+          next.reminder_at = null;
+          next.due_date = null;
+          this.reminderAckIds.delete(id);
+        } else {
+          const dueMs = dueAtToMs(patch.due_at);
+          const existingDueMs = dueAtToMs(next.due_at);
+          if (existingDueMs === null || existingDueMs !== dueMs) {
+            next.due_at = formatPlus8Ms(dueMs);
+            next.reminder_at = formatPlus8Ms(dueMs - REMINDER_LEAD_MS);
+            next.due_date = next.due_at.slice(0, 10);
+            // 修改 due_at 会重置提醒确认状态，之后可再次提醒；相同值不重置。
+            this.reminderAckIds.delete(id);
+          }
+        }
       }
       next.updated_at = plus8(60);
       this.todos[index] = next;
