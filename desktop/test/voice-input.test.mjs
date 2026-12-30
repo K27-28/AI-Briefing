@@ -47,8 +47,10 @@ function makeManager(overrides = {}) {
       spawned.push({ command, args, options, child });
       return child;
     });
+  // 显式注入的 PowerShell 路径（单测/调用方负责）；空值走失败关闭逻辑
   const manager = new VoiceInputManager({
     scriptPath: SCRIPT_PATH,
+    powershellPath: 'powershell.exe',
     platform: 'win32',
     spawn: spawnFn,
     fs: { existsSync: () => true },
@@ -119,6 +121,20 @@ test('voice-input: 禁用/非 Windows/脚本缺失时直接返回错误且不 sp
   const noPowerShell = makeManager({ powershellPath: null });
   assert.equal((await noPowerShell.manager.listen()).error.code, 'VOICE_UNAVAILABLE');
   assert.equal(noPowerShell.spawned.length, 0);
+
+  // 未显式注入 PowerShell 路径时同样失败关闭（类本身不默认回退 PATH 的 powershell.exe）
+  let defaultSpawnCalled = false;
+  const noInjected = new VoiceInputManager({
+    scriptPath: SCRIPT_PATH,
+    platform: 'win32',
+    fs: { existsSync: () => true },
+    spawn: () => {
+      defaultSpawnCalled = true;
+    },
+    logger: { warn: () => {} },
+  });
+  assert.equal((await noInjected.listen()).error.code, 'VOICE_UNAVAILABLE');
+  assert.equal(defaultSpawnCalled, false);
 });
 
 test('voice-input: 成功路径启动 PowerShell 识别脚本并返回清洗后的文本', async () => {
@@ -304,6 +320,13 @@ test('voice-input: 真实 PowerShell 测试脚本端到端识别（不依赖麦�
   assert.equal(fs.existsSync(FIXTURE_SCRIPT), true);
   const manager = new VoiceInputManager({
     scriptPath: FIXTURE_SCRIPT,
+    powershellPath: path.join(
+      process.env.SystemRoot || 'C:\\Windows',
+      'System32',
+      'WindowsPowerShell',
+      'v1.0',
+      'powershell.exe',
+    ),
     platform: 'win32',
     timeoutMs: 15000,
     logger: { warn: () => {} },

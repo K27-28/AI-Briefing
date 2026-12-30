@@ -1216,24 +1216,14 @@
   }
 
   /**
-   * 把识别文本填入待办输入框（不自动提交），按剩余容量截断并返回真实写入结果，
-   * 防止输入框已满时静默丢弃却提示“已追加”。
+   * 把识别文本填入待办输入框（不自动提交）。拼接/容量逻辑在 format.js 的纯函数
+   * mergeVoiceTranscript 中实现并单测；满 500 字时不修改输入框且返回 full=true。
    */
   function applyVoiceTranscript(text) {
     const max = Number(els.todoInput.getAttribute('maxlength')) || 500;
-    const current = els.todoInput.value;
-    const currentChars = Array.from(current);
-    const hasCurrent = current.trim().length > 0;
-    const needsSeparator = hasCurrent && !/\s$/.test(current);
-    const budget = Math.max(0, max - currentChars.length - (needsSeparator ? 1 : 0));
-    if (budget <= 0) {
-      return { appended: hasCurrent, addedChars: 0, truncated: false, full: true };
-    }
-    const transcriptChars = Array.from(text);
-    const toAdd = transcriptChars.slice(0, Math.min(transcriptChars.length, budget));
-    const truncated = toAdd.length < transcriptChars.length;
-    const prefix = hasCurrent ? `${current.replace(/\s+$/, '')}${needsSeparator ? ' ' : ''}` : '';
-    els.todoInput.value = `${prefix}${toAdd.join('')}`;
+    const applied = F.mergeVoiceTranscript({ current: els.todoInput.value, text, maxLength: max });
+    if (applied.full || applied.addedChars <= 0) return applied;
+    els.todoInput.value = applied.value;
     clearFormError();
     els.todoInput.focus();
     try {
@@ -1242,7 +1232,7 @@
     } catch {
       /* 某些输入类型不支持选区时忽略 */
     }
-    return { appended: hasCurrent, addedChars: toAdd.length, truncated, full: false };
+    return applied;
   }
 
   function cancelVoiceIfListening() {

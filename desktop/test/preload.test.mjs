@@ -402,6 +402,7 @@ test('渲染进程: 不使用 innerHTML 等危险注入方式，HTML 无内联�
   assert.ok(appSource.includes('api.startVoiceInput()'), 'app.js 应通过 preload 启动语音识别');
   assert.ok(appSource.includes('api.cancelVoiceInput()'), 'app.js 应通过 preload 取消语音识别');
   assert.ok(appSource.includes('applyVoiceTranscript('), 'app.js 应把识别结果填入输入框而非自动提交');
+  assert.ok(appSource.includes('mergeVoiceTranscript('), 'app.js 应通过纯函数合并语音文本与容量');
   assert.equal(/handleVoiceClick[\s\S]*?createTodo/.test(appSource.slice(appSource.indexOf('function handleVoiceClick'), appSource.indexOf('async function handleAddTodo'))), false, '语音识别回调不得自动创建待办');
 
   const css = fs.readFileSync(path.join(DESKTOP_DIR, 'renderer', 'style.css'), 'utf8');

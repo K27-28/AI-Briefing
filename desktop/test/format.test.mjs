@@ -320,3 +320,64 @@ test('voiceResultNotice: 正常/追加/截断/满 500 字/低置信度提示准�
   assert.equal(F.voiceResultNotice({ appended: false }), '已填入语音内容，请确认后添加');
   assert.equal(F.voiceResultNotice(), '已填入语音内容，请确认后添加');
 });
+
+test('mergeVoiceTranscript: 尾随空白/纯空白/容量/emoji/部分截断边界', () => {
+  // 尾随空白只保留一个分隔空格，不会黏连
+  assert.deepEqual(F.mergeVoiceTranscript({ current: 'buy milk ', text: 'tomorrow', maxLength: 500 }), {
+    value: 'buy milk tomorrow',
+    appended: true,
+    addedChars: 8,
+    truncated: false,
+    full: false,
+  });
+  assert.equal(
+    F.mergeVoiceTranscript({ current: '写周报   ', text: '明天交', maxLength: 500 }).value,
+    '写周报 明天交',
+  );
+  // 纯空白输入视为空，不占容量也不产生前导空格
+  assert.deepEqual(F.mergeVoiceTranscript({ current: '   ', text: '写周报', maxLength: 500 }), {
+    value: '写周报',
+    appended: false,
+    addedChars: 3,
+    truncated: false,
+    full: false,
+  });
+  // 498 字 + 2 个尾随空格：规范化后长度 498，还能追加 " " + 1 字（共 500）
+  const base498 = 'a'.repeat(498);
+  const merged498 = F.mergeVoiceTranscript({ current: `${base498}  `, text: 'bcdef', maxLength: 500 });
+  assert.equal(merged498.value.length, 500);
+  assert.equal(merged498.value, `${base498} b`);
+  assert.equal(merged498.appended, true);
+  assert.equal(merged498.addedChars, 1);
+  assert.equal(merged498.truncated, true);
+  assert.equal(merged498.full, false);
+  // 满 500 字：不改内容，返回 full
+  const full500 = '测'.repeat(500);
+  assert.deepEqual(F.mergeVoiceTranscript({ current: full500, text: '追加', maxLength: 500 }), {
+    value: full500,
+    appended: true,
+    addedChars: 0,
+    truncated: false,
+    full: true,
+  });
+  // 499 字 + 需要分隔符：没有空间放“分隔空格+至少 1 字”，按满处理
+  const base499 = 'b'.repeat(499);
+  const merged499 = F.mergeVoiceTranscript({ current: base499, text: 'x', maxLength: 500 });
+  assert.equal(merged499.full, true);
+  assert.equal(merged499.value, base499);
+  // 空输入精确截断到 500，emoji 不拆代理对
+  const emojiText = 'a'.repeat(499) + '😀' + 'b';
+  const mergedEmoji = F.mergeVoiceTranscript({ current: '', text: emojiText, maxLength: 500 });
+  assert.equal(mergedEmoji.addedChars, 500);
+  assert.equal(mergedEmoji.truncated, true);
+  assert.equal(Array.from(mergedEmoji.value).length, 500);
+  assert.equal(mergedEmoji.value.endsWith('😀'), true);
+  // 空文本不改变已有内容，仅规范化尾随空白
+  assert.deepEqual(F.mergeVoiceTranscript({ current: '已有   ', text: '   ', maxLength: 500 }), {
+    value: '已有',
+    appended: false,
+    addedChars: 0,
+    truncated: false,
+    full: false,
+  });
+});

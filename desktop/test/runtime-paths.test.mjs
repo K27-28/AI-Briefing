@@ -96,6 +96,7 @@ test('runtime-paths: 显式环境变量优先于 bundled 与 dev 默认值', () 
   assert.equal(packaged.bundledJava, null);
   assert.equal(packaged.cwd, RESOURCES);
 
+  // 任何打包产物（含 packaged smoke）都忽略 BRIEFING_VOICE_SCRIPT，始终使用 bundled 脚本
   const packagedSmoke = resolveRuntimePaths({
     isPackaged: true,
     resourcesPath: RESOURCES,
@@ -103,7 +104,7 @@ test('runtime-paths: 显式环境变量优先于 bundled 与 dev 默认值', () 
     env: { ...env, BRIEFING_SMOKE_TEST: '1' },
     existsSync: () => true,
   });
-  assert.equal(packagedSmoke.voiceScriptPath, path.resolve(env.BRIEFING_VOICE_SCRIPT));
+  assert.equal(packagedSmoke.voiceScriptPath, BUNDLED_VOICE);
 
   const dev = resolveRuntimePaths({
     isPackaged: false,

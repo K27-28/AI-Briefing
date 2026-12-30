@@ -591,7 +591,45 @@ function attach(context) {
       );
       record('语音键入：打开偏好弹窗时取消在途识别且不写入输入框');
 
-      // 2.7 输入框已满 500 字：明确提示上限，不能假装已追加
+      // 2.7 Esc 取消：保留按钮焦点（aria-disabled 而非 disabled），不写入输入框
+      await exec(`(() => {
+        const input = document.getElementById('todo-input');
+        input.value = '';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        const button = document.getElementById('todo-voice');
+        button.focus();
+        button.click();
+      })()`);
+      await waitFor(
+        '语音键入进入聆听态（Esc 测试）',
+        async () => {
+          const snap = await readUi();
+          return snap.todoVoicePressed === 'true' && snap.voiceStatusText.includes('正在聆听') ? snap : null;
+        },
+        { timeoutMs: 5000, intervalMs: 50 },
+      );
+      await exec(
+        "document.getElementById('todo-voice').focus(); document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));",
+      );
+      await waitFor(
+        'Esc 取消在途语音',
+        async () => {
+          const snap = await readUi();
+          return snap.todoVoicePressed === 'false' &&
+            !snap.voiceStatusHidden &&
+            snap.voiceStatusText.includes('已取消')
+            ? snap
+            : null;
+        },
+        { timeoutMs: 5000, intervalMs: 50 },
+      );
+      const afterEsc = await readUi();
+      assert(afterEsc.todoInputValue === '', 'Esc 取消语音不应写入输入框');
+      const activeAfterEsc = await exec('document.activeElement && document.activeElement.id');
+      assert(activeAfterEsc === 'todo-voice', `取消后应保留语音按钮焦点，实际：${activeAfterEsc}`);
+      record('语音键入：Esc 取消并保留按钮焦点');
+
+      // 2.8 输入框已满 500 字：明确提示上限，不能假装已追加
       const fullText = '测'.repeat(500);
       await exec(`(() => {
         const input = document.getElementById('todo-input');

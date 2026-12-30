@@ -91,7 +91,7 @@ npm start
 
 - 使用 Windows 自带的 `System.Speech`（SAPI）中文听写引擎，由 Electron 主进程调用 System32 绝对路径的 `powershell.exe` 在本机离线完成；不保存音频、不写日志、不联网，也不经过 Java 后端或 LLM。主进程硬超时 12s，低置信度结果会提示核对，输入框满 500 字时明确提示未追加。
 - 需要系统已安装中文语音识别组件与可用麦克风；缺失或识别失败时返回中文提示，不影响手动输入。应用窗口隐藏、退出或打开偏好弹窗时会取消进行中的识别。
-- 开发/冒烟可用 `BRIEFING_DISABLE_VOICE=1` 禁用；`BRIEFING_VOICE_SCRIPT` 仅在开发/冒烟可覆盖识别脚本路径（默认 `desktop/lib/voice/sapi-recognize.ps1`，打包期 `resources/voice/sapi-recognize.ps1`），打包生产应用忽略该变量。
+- 开发/冒烟可用 `BRIEFING_DISABLE_VOICE=1` 禁用；`BRIEFING_VOICE_SCRIPT` 仅在未打包的开发/冒烟环境可覆盖识别脚本路径（默认 `desktop/lib/voice/sapi-recognize.ps1`，打包期 `resources/voice/sapi-recognize.ps1`），打包产物（含 packaged smoke）忽略该变量。
 
 ### 单独启动后端（可选）
 

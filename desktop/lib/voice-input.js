@@ -162,13 +162,11 @@ class VoiceInputManager {
   constructor(options = {}) {
     const opts = options && typeof options === 'object' ? options : {};
     this.scriptPath = typeof opts.scriptPath === 'string' ? opts.scriptPath : '';
-    // 主进程传入 System32 绝对路径；显式 null/空值表示找不到可信 PowerShell，需失败关闭。
+    // 必须由主进程显式注入可信 PowerShell 绝对路径；未提供/null/空值时失败关闭，不回退 PATH。
     this.powershellPath =
-      opts.powershellPath === undefined
-        ? 'powershell.exe'
-        : typeof opts.powershellPath === 'string' && opts.powershellPath.trim().length > 0
-          ? opts.powershellPath.trim()
-          : null;
+      typeof opts.powershellPath === 'string' && opts.powershellPath.trim().length > 0
+        ? opts.powershellPath.trim()
+        : null;
     this.platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
     this.disabled = Boolean(opts.disabled);
     this.timeoutMs =
