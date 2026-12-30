@@ -5,9 +5,10 @@
 # process also removes the temp dir if this process is killed on cancel/timeout.
 # Nothing is sent over the network and no transcript/audio is logged.
 #
-# Prints exactly one compact JSON object to stdout:
+# Prints JSON event/result lines to stdout:
+#   { "event": "ready" }                       (after device opened + noise calibration)
 #   { "ok": true, "text": "..." }
-#   { "ok": false, "code": "NO_AUDIO_DEVICE" | "NO_SPEECH" | "MODEL_MISSING" | "ENGINE_ERROR" }
+#   { "ok": false, "code": "NO_AUDIO_DEVICE" | "NO_SPEECH" | "MODEL_MISSING" | "TEMP_PATH_UNSUPPORTED" | "ENGINE_ERROR" }
 #
 # NOTE: ASCII-only on purpose. Windows PowerShell 5.1 reads BOM-less scripts as
 # ANSI, so non-ASCII literals here would be garbled on non-UTF-8 code pages.
@@ -66,6 +67,32 @@ function Write-WaveFile {
   }
 }
 
+$pathHelperSource = @'
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+
+public static class BriefingPathHelper
+{
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern uint GetShortPathName(string longPath, StringBuilder shortPath, uint size);
+
+    public static string ShortPath(string longPath)
+    {
+        var sb = new StringBuilder(1024);
+        uint n = GetShortPathName(longPath, sb, (uint)sb.Capacity);
+        if (n == 0) return "";
+        if (n >= sb.Capacity)
+        {
+            sb = new StringBuilder((int)n + 1);
+            n = GetShortPathName(longPath, sb, (uint)sb.Capacity);
+            if (n == 0) return "";
+        }
+        return sb.ToString();
+    }
+}
+'@
+
 $recorderSource = @'
 using System;
 using System.Runtime.InteropServices;
@@ -119,7 +146,7 @@ public static class BriefingVoiceRecorder
         public int RecordedMs;
     }
 
-    public static CaptureResult Record(int initialSilenceMs, int endSilenceMs, int maxRecordMs)
+    public static CaptureResult Record(int initialSilenceMs, int endSilenceMs, int maxRecordMs, Action onReady)
     {
         if (waveInGetNumDevs() <= 0) throw new InvalidOperationException("NO_AUDIO_DEVICE");
         var format = new WAVEFORMATEX();
@@ -131,34 +158,37 @@ public static class BriefingVoiceRecorder
         format.nAvgBytesPerSec = SAMPLE_RATE * 2;
         IntPtr hwi;
         int rc = waveInOpen(out hwi, WAVE_MAPPER, ref format, IntPtr.Zero, IntPtr.Zero, 0);
-        if (rc != 0) throw new InvalidOperationException("AUDIO_OPEN_FAILED");
+        if (rc != 0) throw new InvalidOperationException("NO_AUDIO_DEVICE");
         int maxBytes = SAMPLE_RATE * 2 * maxRecordMs / 1000;
         int headerSize = Marshal.SizeOf(typeof(WAVEHDR));
         IntPtr header = Marshal.AllocHGlobal(headerSize);
         IntPtr data = Marshal.AllocHGlobal(maxBytes);
         bool prepared = false;
+        bool started = false;
         try
         {
             var hdr = new WAVEHDR();
             hdr.lpData = data;
             hdr.dwBufferLength = (uint)maxBytes;
             Marshal.StructureToPtr(hdr, header, false);
-            if (waveInPrepareHeader(hwi, header, (uint)headerSize) != 0) throw new InvalidOperationException("AUDIO_PREPARE_FAILED");
+            if (waveInPrepareHeader(hwi, header, (uint)headerSize) != 0) throw new InvalidOperationException("NO_AUDIO_DEVICE");
             prepared = true;
-            if (waveInAddBuffer(hwi, header, (uint)headerSize) != 0) throw new InvalidOperationException("AUDIO_ADD_BUFFER_FAILED");
-            if (waveInStart(hwi) != 0) throw new InvalidOperationException("AUDIO_START_FAILED");
+            if (waveInAddBuffer(hwi, header, (uint)headerSize) != 0) throw new InvalidOperationException("NO_AUDIO_DEVICE");
+            if (waveInStart(hwi) != 0) throw new InvalidOperationException("NO_AUDIO_DEVICE");
+            started = true;
 
             var sw = System.Diagnostics.Stopwatch.StartNew();
             bool speech = false;
             int processedBytes = 0;
             int chunkIndex = 0;
-            double noiseSum = 0;
+            double noiseMin = double.MaxValue;
             int noiseSamples = 0;
             double threshold = 320;
             int silenceMs = 0;
             int stepBytes = SAMPLE_RATE * 2 / 10; // 100 ms of 16 kHz mono 16-bit PCM
             const int CALIBRATION_CHUNKS = 3;
             const int PRE_ROLL_CHUNKS = 2;
+            bool readyNotified = false;
             int speechStartChunk = 0;
             int lastVoicedEnd = 0;
             byte[] chunk = new byte[stepBytes];
@@ -179,16 +209,30 @@ public static class BriefingVoiceRecorder
                     sum += (double)s * s;
                 }
                 double rms = Math.Sqrt(sum / samples);
+
+                if (chunkIndex < CALIBRATION_CHUNKS)
+                {
+                    // Noise floor = minimum RMS over the first 300 ms (robust to a sudden click/onset).
+                    // "ready" is emitted only after calibration so the UI prompt appears exactly when
+                    // speech detection starts, not before the device/calibration is actually ready.
+                    if (rms < noiseMin) noiseMin = rms;
+                    noiseSamples++;
+                    threshold = Math.Max(300, Math.Min(1500, noiseMin * 3.0));
+                    chunkIndex++;
+                    if (noiseSamples == CALIBRATION_CHUNKS && !readyNotified)
+                    {
+                        readyNotified = true;
+                        if (onReady != null)
+                        {
+                            try { onReady(); } catch { }
+                        }
+                    }
+                    continue;
+                }
+
                 if (!speech)
                 {
-                    if (chunkIndex < CALIBRATION_CHUNKS)
-                    {
-                        noiseSum += rms;
-                        noiseSamples++;
-                        double avg = noiseSum / noiseSamples;
-                        threshold = Math.Max(220, Math.Min(1400, avg * 2.6));
-                    }
-                    else if (rms > threshold)
+                    if (rms > threshold)
                     {
                         speech = true;
                         speechStartChunk = Math.Max(0, chunkIndex - PRE_ROLL_CHUNKS);
@@ -248,40 +292,19 @@ public static class BriefingVoiceRecorder
         }
         finally
         {
+            if (started)
+            {
+                try { waveInStop(hwi); } catch { }
+                try { waveInReset(hwi); } catch { }
+            }
             if (prepared)
             {
-                try { waveInUnprepareHeader(hwi, header, (uint)headerSize); } catch {}
+                try { waveInUnprepareHeader(hwi, header, (uint)headerSize); } catch { }
             }
-            try { waveInClose(hwi); } catch {}
+            try { waveInClose(hwi); } catch { }
             Marshal.FreeHGlobal(data);
             Marshal.FreeHGlobal(header);
         }
-    }
-}
-'@
-
-$pathHelperSource = @'
-using System;
-using System.Text;
-using System.Runtime.InteropServices;
-
-public static class BriefingPathHelper
-{
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    static extern uint GetShortPathName(string longPath, StringBuilder shortPath, uint size);
-
-    public static string ShortPath(string longPath)
-    {
-        var sb = new StringBuilder(1024);
-        uint n = GetShortPathName(longPath, sb, (uint)sb.Capacity);
-        if (n == 0) return "";
-        if (n >= sb.Capacity)
-        {
-            sb = new StringBuilder((int)n + 1);
-            n = GetShortPathName(longPath, sb, (uint)sb.Capacity);
-            if (n == 0) return "";
-        }
-        return sb.ToString();
     }
 }
 '@
@@ -297,18 +320,58 @@ try {
   $tokensPath = Join-Path $EngineDir 'model\tokens.txt'
   $modelPath = Join-Path $EngineDir 'model\model.int8.onnx'
   foreach ($p in @($sherpaExe, $tokensPath, $modelPath)) {
-    if (-not (Test-Path $p)) {
+    if (-not (Test-Path -LiteralPath $p)) {
       Write-Result @{ ok = $false; code = 'MODEL_MISSING' }
       exit 0
+    }
+  }
+  $enginePath = (Resolve-Path -LiteralPath $EngineDir).Path
+
+  $plannedTempWav = $TempWavPath
+  if (-not $InputWav -and -not $plannedTempWav) {
+    $plannedTempWav = Join-Path ([System.IO.Path]::GetTempPath()) ('briefing-voice-' + [guid]::NewGuid().ToString('N') + '.wav')
+  }
+
+  # sherpa-onnx CLI parses Windows argv as ANSI, so non-ASCII paths fail. Before recording,
+  # verify that a non-ASCII temp WAV can still be handled: either its directory has an ASCII
+  # 8.3 short path, or the engine dir is writable for the ASCII staging copy.
+  if (-not $InputWav -and ($plannedTempWav -cnotmatch '^[\x00-\x7F]+$')) {
+    $shortParent = ''
+    try {
+      if (-not ('BriefingPathHelper' -as [type])) {
+        Add-Type -TypeDefinition $pathHelperSource -Language CSharp
+      }
+      $shortParent = [BriefingPathHelper]::ShortPath([System.IO.Path]::GetDirectoryName($plannedTempWav))
+    } catch {
+      $shortParent = ''
+    }
+    $asciiCandidate = ''
+    if ($shortParent -and ($shortParent -cmatch '^[\x00-\x7F]+$')) {
+      $asciiCandidate = Join-Path $shortParent ([System.IO.Path]::GetFileName($plannedTempWav))
+    }
+    if (-not $asciiCandidate -or ($asciiCandidate -cnotmatch '^[\x00-\x7F]+$')) {
+      $probe = Join-Path $enginePath ('briefing-voice-probe-' + [guid]::NewGuid().ToString('N') + '.tmp')
+      $writable = $false
+      try {
+        [System.IO.File]::WriteAllBytes($probe, [byte[]]@(0))
+        $writable = $true
+      } catch {
+        $writable = $false
+      }
+      Remove-Item -LiteralPath $probe -Force -ErrorAction SilentlyContinue
+      if (-not $writable) {
+        Write-Result @{ ok = $false; code = 'TEMP_PATH_UNSUPPORTED' }
+        exit 0
+      }
     }
   }
 
   $wavPath = $InputWav
   if (-not $wavPath) {
     Add-Type -TypeDefinition $recorderSource -Language CSharp
-    Write-Ready
     try {
-      $cap = [BriefingVoiceRecorder]::Record($InitialSilenceTimeoutMs, $EndSilenceTimeoutMs, $MaxRecordMs)
+      $readyAction = [System.Action]{ Write-Ready }
+      $cap = [BriefingVoiceRecorder]::Record($InitialSilenceTimeoutMs, $EndSilenceTimeoutMs, $MaxRecordMs, $readyAction)
     } catch {
       $msg = $_.Exception.Message
       if ($msg -and $msg.StartsWith('NO_AUDIO_DEVICE')) {
@@ -322,20 +385,17 @@ try {
       Write-Result @{ ok = $false; code = 'NO_SPEECH' }
       exit 0
     }
-    $tempWav = if ($TempWavPath) { $TempWavPath } else { Join-Path ([System.IO.Path]::GetTempPath()) ('briefing-voice-' + [guid]::NewGuid().ToString('N') + '.wav') }
+    $tempWav = $plannedTempWav
     Write-WaveFile -Path $tempWav -Pcm $cap.Pcm -SampleRate $cap.SampleRate
     $wavPath = $tempWav
-  } elseif (-not (Test-Path $wavPath)) {
+  } elseif (-not (Test-Path -LiteralPath $wavPath)) {
     Write-Result @{ ok = $false; code = 'ENGINE_ERROR' }
     exit 0
   }
 
-  # sherpa-onnx CLI parses Windows argv as ANSI, so any non-ASCII path (for example a
-  # repository or user profile containing CJK characters) fails to open. Run it with its
-  # working directory set to the engine dir and pass ASCII-only relative paths for the
-  # executable/model/tokens; for a non-ASCII WAV path try the 8.3 short path first and
+  # Run sherpa-onnx with its working directory set to the engine dir and ASCII-only relative
+  # paths for executable/model/tokens. For a non-ASCII WAV path try the 8.3 short path first,
   # otherwise copy the short-lived WAV to an ASCII-named file inside the engine dir.
-  $enginePath = (Resolve-Path -LiteralPath $EngineDir).Path
   $inferenceWav = $wavPath
   if ($wavPath -cnotmatch '^[\x00-\x7F]+$') {
     $short = ''
@@ -351,7 +411,17 @@ try {
       $inferenceWav = $short
     } else {
       $engineTempWav = Join-Path $enginePath ('briefing-voice-' + [guid]::NewGuid().ToString('N') + '.wav')
-      Copy-Item -LiteralPath $wavPath -Destination $engineTempWav -Force
+      $copied = $false
+      try {
+        Copy-Item -LiteralPath $wavPath -Destination $engineTempWav -Force
+        $copied = $true
+      } catch {
+        $copied = $false
+      }
+      if (-not $copied) {
+        Write-Result @{ ok = $false; code = 'TEMP_PATH_UNSUPPORTED' }
+        exit 0
+      }
       $inferenceWav = [System.IO.Path]::GetFileName($engineTempWav)
     }
   }
@@ -394,7 +464,7 @@ try {
   Write-Result @{ ok = $false; code = 'ENGINE_ERROR' }
 } finally {
   if ($tempWav) {
-    Remove-Item -Path $tempWav -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $tempWav -Force -ErrorAction SilentlyContinue
   }
   if ($engineTempWav) {
     Remove-Item -LiteralPath $engineTempWav -Force -ErrorAction SilentlyContinue

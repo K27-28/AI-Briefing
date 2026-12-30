@@ -5,7 +5,7 @@
  *
  * 安全约束：
  * - 渲染进程开启 contextIsolation、关闭 nodeIntegration；
- * - 这里只暴露有限的业务方法与两个事件订阅，不暴露 ipcRenderer、令牌、
+ * - 这里只暴露有限的业务方法与固定事件订阅，不暴露 ipcRenderer、令牌、
  *   任意路径、任意 HTTP 或任意 IPC 通道；
  * - 所有方法都经 ipcRenderer.invoke 交给主进程处理与校验。
  */

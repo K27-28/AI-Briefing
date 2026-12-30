@@ -282,7 +282,14 @@ test('main.js: 安全与启动配置符合要求（静态检查）', () => {
   expectPattern(/scriptPath:\s*runtime\.voiceScriptPath/, '语音脚本使用运行时路径');
   expectPattern(/engineDir:\s*runtime\.voiceEngineDir/, '本地语音识别引擎使用运行时路径');
   expectPattern(/cleanupStaleVoiceTempDirs\(\)/, '启动时清理遗留语音临时目录');
+  expectPattern(
+    /cleanupStaleVoiceTempDirs\(\{\s*tmpDir:\s*runtime\.voiceEngineDir,\s*maxAgeMs:\s*0\s*\}\)/,
+    '启动时无条件清理引擎目录遗留回退 WAV',
+  );
   expectPattern(/powershellPath:\s*resolvePowerShellPath\(\)/, 'PowerShell 使用 System32 绝对路径解析');
+  expectPattern(/taskkillPath:\s*resolveTaskkillPath\(\)/, 'taskkill 使用 System32 绝对路径解析');
+  expectPattern(/function resolveTaskkillPath\(\)/, '提供 resolveTaskkillPath');
+  expectPattern(/sendToRenderer\(CHANNELS\.VOICE_STATE_EVENT,\s*\{\s*state:\s*'listening'\s*\}\)/, '语音状态复用 sendToRenderer');
   expectPattern(/disabled:\s*envFlag\('BRIEFING_DISABLE_VOICE'\)/, '支持 BRIEFING_DISABLE_VOICE 禁用语音');
   expectPattern(/voice:\s*voiceInput/, 'IPC 注入 voice');
   expectPattern(/notifyVoiceState:\s*\(next\) => \{/, 'IPC 注入语音状态推送');

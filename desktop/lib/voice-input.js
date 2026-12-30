@@ -16,20 +16,32 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 
 const DEFAULT_TIMEOUT_MS = 20000;
 const MAX_TRANSCRIPT_LENGTH = 500;
 const MAX_STDOUT_CHARS = 64 * 1024;
 const TEMP_PREFIX = 'briefing-voice-';
-const TEMP_RETRY_DELAY_MS = 2000;
+// 临时目录清理的有界重试退避（被子进程短暂占用时：finish 首次尝试 + close 尝试 + 这些定时重试）。
+const DEFAULT_TEMP_RETRY_DELAYS_MS = Object.freeze([2000, 4000, 8000]);
 const STALE_TEMP_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 // 脚本在真正开始录音前输出的就绪标记行（主进程据此通知界面“正在聆听”）。
 const READY_EVENT_MARKER = '{"event":"ready"}';
 
 function defaultCreateTempWav() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), TEMP_PREFIX));
+  // 目录名带主进程 PID：下次启动时可就地区分死亡进程遗留与仍存活实例的临时目录。
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), `${TEMP_PREFIX}${process.pid}-`));
   return { dir, wavPath: path.join(dir, 'audio.wav') };
+}
+
+function defaultIsProcessAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return Boolean(err && err.code === 'EPERM');
+  }
 }
 
 function defaultRemoveTempWav(dir) {
@@ -47,9 +59,10 @@ function defaultRemoveTempWav(dir) {
 }
 
 /**
- * 清理上次异常退出遗留的语音临时目录/文件（默认只清理 24 小时前的 `briefing-voice-*`）。
- * 仅操作 tmpDir 下带固定前缀的条目，失败时静默忽略。
- * @param {{tmpDir?: string, maxAgeMs?: number, fs?: object, now?: number}} [options]
+ * 清理语音临时条目（只处理 tmpDir 下以 `briefing-voice-` 开头的文件/目录，失败静默忽略）：
+ * - 带主进程 PID 前缀 `briefing-voice-<pid>-*` 的条目：所属进程已退出则立即清理，仍存活则跳过；
+ * - 其它同前缀条目（旧格式遗留或脚本回退 WAV）：mtime 超过 maxAgeMs 才清理（maxAgeMs=0 立即清理）。
+ * @param {{tmpDir?: string, maxAgeMs?: number, fs?: object, now?: number, isPidAlive?: (pid: number) => boolean, ownPid?: number}} [options]
  */
 function cleanupStaleVoiceTempDirs(options = {}) {
   const opts = options && typeof options === 'object' ? options : {};
@@ -58,6 +71,8 @@ function cleanupStaleVoiceTempDirs(options = {}) {
     Number.isFinite(opts.maxAgeMs) && opts.maxAgeMs >= 0 ? opts.maxAgeMs : STALE_TEMP_MAX_AGE_MS;
   const fsImpl = opts.fs || fs;
   const now = Number.isFinite(opts.now) ? opts.now : Date.now();
+  const isPidAlive = typeof opts.isPidAlive === 'function' ? opts.isPidAlive : defaultIsProcessAlive;
+  const ownPid = Number.isInteger(opts.ownPid) && opts.ownPid > 0 ? opts.ownPid : process.pid;
   let removed = 0;
   let entries = [];
   try {
@@ -68,14 +83,27 @@ function cleanupStaleVoiceTempDirs(options = {}) {
   for (const name of entries) {
     if (typeof name !== 'string' || !name.startsWith(TEMP_PREFIX)) continue;
     const full = path.join(tmpDir, name);
+    const pidMatch = /^briefing-voice-(\d+)-/.exec(name);
     try {
       const stat = fsImpl.statSync(full);
       if (!stat.isDirectory() && !stat.isFile()) continue;
-      if (now - stat.mtimeMs < maxAgeMs) continue;
+      if (pidMatch) {
+        const pid = Number(pidMatch[1]);
+        if (pid === ownPid) continue; // 本进程仍可能在用/清理中
+        let alive = false;
+        try {
+          alive = Boolean(isPidAlive(pid));
+        } catch {
+          alive = true; // 无法判断时保守跳过
+        }
+        if (alive) continue;
+      } else if (maxAgeMs > 0 && now - stat.mtimeMs < maxAgeMs) {
+        continue;
+      }
       fsImpl.rmSync(full, { recursive: stat.isDirectory(), force: true, maxRetries: 2, retryDelay: 100 });
       removed += 1;
     } catch {
-      /* 忽略单个目录失败 */
+      /* 忽略单个条目失败 */
     }
   }
   return removed;
@@ -120,6 +148,8 @@ const ERROR_MESSAGES = Object.freeze({
   VOICE_UNSUPPORTED: '当前系统不支持语音输入，可使用 Windows 语音键入（Win+H）',
   VOICE_UNAVAILABLE: '语音输入暂不可用，请稍后重试或手动输入',
   VOICE_MODEL_MISSING: '语音识别模型缺失，请重新安装应用或手动输入',
+  VOICE_TEMP_PATH_UNSUPPORTED:
+    '当前系统临时目录无法被语音引擎读取，且应用安装目录不可写；请将应用安装到用户目录或手动输入',
   VOICE_NO_AUDIO: '未检测到可用的麦克风，请检查系统录音设备',
   VOICE_NO_SPEECH: '没有听到清楚的内容，请重试',
   VOICE_TIMEOUT: '语音输入超时，请重试',
@@ -130,6 +160,7 @@ const ERROR_MESSAGES = Object.freeze({
 
 const ENGINE_FAILURE_CODES = Object.freeze({
   MODEL_MISSING: 'VOICE_MODEL_MISSING',
+  TEMP_PATH_UNSUPPORTED: 'VOICE_TEMP_PATH_UNSUPPORTED',
   NO_AUDIO_DEVICE: 'VOICE_NO_AUDIO',
   NO_SPEECH: 'VOICE_NO_SPEECH',
   ENGINE_ERROR: 'VOICE_FAILED',
@@ -223,6 +254,10 @@ class VoiceInputManager {
    * @param {{warn?: Function}|null} [options.logger]
    * @param {() => {dir: string, wavPath: string}} [options.createTempWav]
    * @param {(dir: string) => boolean} [options.removeTempWav]
+   * @param {number[]} [options.tempRetryDelaysMs]  临时目录清理失败后的退避序列（默认 [2000, 4000, 8000]）
+   * @param {string|null} [options.taskkillPath]     System32 下 taskkill.exe 绝对路径（用于终止子进程树）
+   * @param {(child: object) => void} [options.terminateProcessTree] 可注入的进程树终止实现（单测用）
+   * @param {Function} [options.spawnSync]           可注入的 spawnSync（单测用）
    */
   constructor(options = {}) {
     const opts = options && typeof options === 'object' ? options : {};
@@ -236,39 +271,125 @@ class VoiceInputManager {
       typeof opts.powershellPath === 'string' && opts.powershellPath.trim().length > 0
         ? opts.powershellPath.trim()
         : null;
+    this.taskkillPath =
+      typeof opts.taskkillPath === 'string' && opts.taskkillPath.trim().length > 0
+        ? opts.taskkillPath.trim()
+        : null;
     this.platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
     this.disabled = Boolean(opts.disabled);
     this.timeoutMs =
       Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? opts.timeoutMs : DEFAULT_TIMEOUT_MS;
     this.spawn = typeof opts.spawn === 'function' ? opts.spawn : spawn;
+    this._spawnSync = typeof opts.spawnSync === 'function' ? opts.spawnSync : spawnSync;
     this.fs = opts.fs || fs;
     this.logger = opts.logger || null;
     this.childEnv =
       opts.childEnv && typeof opts.childEnv === 'object' ? opts.childEnv : buildChildEnv(process.env);
     this.createTempWav = typeof opts.createTempWav === 'function' ? opts.createTempWav : defaultCreateTempWav;
     this.removeTempWav = typeof opts.removeTempWav === 'function' ? opts.removeTempWav : defaultRemoveTempWav;
+    const retryDelays = Array.isArray(opts.tempRetryDelaysMs)
+      ? opts.tempRetryDelaysMs.filter((n) => Number.isFinite(n) && n >= 0)
+      : [];
+    this.tempRetryDelaysMs = retryDelays.length > 0 ? retryDelays.slice() : DEFAULT_TEMP_RETRY_DELAYS_MS.slice();
+    this.terminateProcessTree =
+      typeof opts.terminateProcessTree === 'function' ? opts.terminateProcessTree : null;
     this.child = null;
     this._active = null;
   }
 
-  _cleanupTemp(tempDir) {
-    if (!tempDir) return true;
+  /**
+   * 终止识别子进程及其派生的引擎进程。Windows 下 Node 的 child.kill() 只杀 PowerShell 本身，
+   * 因此优先用可信 System32 taskkill.exe /T /F 结束整个进程树，再调用 child.kill() 兜底。
+   */
+  _killChild(child) {
+    if (!child) return;
     try {
-      return this.removeTempWav(tempDir) !== false;
+      if (this.terminateProcessTree) {
+        this.terminateProcessTree(child);
+      } else if (this.taskkillPath && Number.isInteger(child.pid) && child.pid > 0) {
+        this._spawnSync(this.taskkillPath, ['/PID', String(child.pid), '/T', '/F'], {
+          windowsHide: true,
+          stdio: 'ignore',
+          timeout: 5000,
+        });
+      }
     } catch {
-      return false;
+      /* ignore */
+    }
+    try {
+      if (typeof child.kill === 'function') child.kill();
+    } catch {
+      /* ignore */
     }
   }
 
-  _scheduleTempCleanup(tempDir) {
-    try {
-      const timer = setTimeout(() => {
-        this._cleanupTemp(tempDir);
-      }, TEMP_RETRY_DELAY_MS);
-      if (typeof timer.unref === 'function') timer.unref();
-    } catch {
-      /* 忽略定时器失败 */
+  /**
+   * 尝试清理一次性临时目录，同时兜底清理引擎目录中脚本非 ASCII 回退创建的同前缀文件
+   * （同一时间只允许一个会话，会话结束/关闭时引擎目录中的 briefing-voice-* 均属遗留）。
+   */
+  _cleanupTemp(tempDir) {
+    let removed = true;
+    if (tempDir) {
+      try {
+        removed = this.removeTempWav(tempDir) !== false;
+      } catch {
+        removed = false;
+      }
     }
+    try {
+      if (this.engineDir) cleanupStaleVoiceTempDirs({ tmpDir: this.engineDir, maxAgeMs: 0 });
+    } catch {
+      /* ignore */
+    }
+    return removed;
+  }
+
+  _clearTempRetries(active) {
+    if (!active || !Array.isArray(active.tempTimers)) return;
+    for (const timer of active.tempTimers) {
+      try {
+        clearTimeout(timer);
+      } catch {
+        /* ignore */
+      }
+    }
+    active.tempTimers = [];
+  }
+
+  /** 成功清理后停止所有重试；失败则按 tempRetryDelaysMs 依次安排有界退避重试。 */
+  _handleTempCleanup(active) {
+    if (!active) return true;
+    if (active.tempCleaned) return true;
+    if (this._cleanupTemp(active.tempDir)) {
+      active.tempCleaned = true;
+      this._clearTempRetries(active);
+      return true;
+    }
+    return false;
+  }
+
+  _scheduleTempRetries(active) {
+    if (!active || active.tempCleaned || active.tempRetryChainStarted) return;
+    active.tempRetryChainStarted = true;
+    const scheduleNext = () => {
+      if (active.tempCleaned) return;
+      const index = active.tempRetryIndex;
+      if (index >= this.tempRetryDelaysMs.length) return;
+      active.tempRetryIndex += 1;
+      let timer = null;
+      try {
+        timer = setTimeout(() => {
+          active.tempTimers = active.tempTimers.filter((item) => item !== timer);
+          if (active.tempCleaned) return;
+          if (!this._handleTempCleanup(active)) scheduleNext();
+        }, this.tempRetryDelaysMs[index]);
+        if (typeof timer.unref === 'function') timer.unref();
+        active.tempTimers.push(timer);
+      } catch {
+        /* 忽略定时器失败 */
+      }
+    };
+    scheduleNext();
   }
 
   _logFixed(message) {
@@ -355,7 +476,10 @@ class VoiceInputManager {
         timer: null,
         finish: null,
         tempDir: temp.dir,
-        tempRetryScheduled: false,
+        tempCleaned: false,
+        tempRetryChainStarted: false,
+        tempRetryIndex: 0,
+        tempTimers: [],
         onReady: typeof listenOptions.onReady === 'function' ? listenOptions.onReady : null,
         readyEmitted: false,
       };
@@ -369,11 +493,8 @@ class VoiceInputManager {
         }
         if (this._active === active) this._active = null;
         if (this.child === child) this.child = null;
-        // 正常/异常/超时/取消统一清理一次性临时目录；被子进程占用时安排延迟重试。
-        if (!this._cleanupTemp(active.tempDir) && !active.tempRetryScheduled) {
-          active.tempRetryScheduled = true;
-          this._scheduleTempCleanup(active.tempDir);
-        }
+        // 正常/异常/超时/取消统一清理一次性临时目录；仍被占用时按退避序列重试（close 时也会立即再试）。
+        if (!this._handleTempCleanup(active)) this._scheduleTempRetries(active);
         resolve(envelope);
       };
       active.finish = finish;
@@ -406,11 +527,8 @@ class VoiceInputManager {
           if (active.stdout.length > MAX_STDOUT_CHARS) {
             this._logFixed('[voice] recognition output too large');
             finish(failure('VOICE_FAILED'));
-            try {
-              child.kill();
-            } catch {
-              /* ignore */
-            }
+            this._killChild(child);
+            this._handleTempCleanup(active);
           }
         });
       }
@@ -427,7 +545,7 @@ class VoiceInputManager {
 
       child.on('close', (code) => {
         // 子进程退出后再尝试清理一次（超时/取消时文件句柄此时已释放）。
-        if (active.tempRetryScheduled) this._cleanupTemp(active.tempDir);
+        this._handleTempCleanup(active);
         if (active.settled) return;
         if (code !== 0 && !active.stdout.trim()) {
           this._logFixed('[voice] recognizer exited unexpectedly');
@@ -445,11 +563,8 @@ class VoiceInputManager {
       active.timer = setTimeout(() => {
         if (active.settled) return;
         finish(failure('VOICE_TIMEOUT'));
-        try {
-          child.kill();
-        } catch {
-          /* ignore */
-        }
+        this._killChild(child);
+        this._handleTempCleanup(active);
       }, this.timeoutMs);
     });
   }
@@ -462,11 +577,8 @@ class VoiceInputManager {
     const active = this._active;
     if (!active) return false;
     if (typeof active.finish === 'function') active.finish(failure('VOICE_CANCELLED'));
-    try {
-      if (active.child && typeof active.child.kill === 'function') active.child.kill();
-    } catch {
-      /* ignore */
-    }
+    this._killChild(active.child);
+    this._handleTempCleanup(active);
     return true;
   }
 }

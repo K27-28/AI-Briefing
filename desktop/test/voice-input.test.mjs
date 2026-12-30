@@ -265,6 +265,7 @@ test('voice-input: 脚本输出就绪标记时回调 onReady 一次，回调异�
 test('voice-input: 引擎错误码映射为固定中文文案，不泄露 stderr，且清理临时目录', async () => {
   const cases = [
     ['MODEL_MISSING', 'VOICE_MODEL_MISSING'],
+    ['TEMP_PATH_UNSUPPORTED', 'VOICE_TEMP_PATH_UNSUPPORTED'],
     ['NO_AUDIO_DEVICE', 'VOICE_NO_AUDIO'],
     ['NO_SPEECH', 'VOICE_NO_SPEECH'],
     ['ENGINE_ERROR', 'VOICE_FAILED'],
@@ -345,26 +346,145 @@ test('voice-input: 异常退出/畸形输出/spawn 失败/子进程 error 统一
   }
 });
 
-test('voice-input: 临时目录首次删除失败时在 close 或延迟定时器中重试清理', async () => {
+test('voice-input: 取消时终止进程树，临时目录首删失败会在 close 时重试清理', async () => {
+  let calls = 0;
+  const removed = [];
+  const treeKilled = [];
+  const { manager, spawned } = makeManager({
+    terminateProcessTree: (child) => treeKilled.push(child),
+    removeTempWav: (dir) => {
+      calls += 1;
+      removed.push(dir);
+      return calls >= 2;
+    },
+  });
+  const pending = manager.listen();
+  assert.equal(manager.cancel(), true);
+  const res = await pending;
+  assert.equal(res.error.code, 'VOICE_CANCELLED');
+  assert.equal(spawned[0].child.killed, true);
+  assert.equal(treeKilled.length, 1, '取消时必须请求终止整个进程树（含引擎子进程）');
+  assert.equal(treeKilled[0], spawned[0].child);
+  assert.ok(calls >= 2, '取消后应在 close 时再次尝试清理临时目录');
+  assert.ok(removed.every((dir) => dir === TEMP_DIR));
+});
+
+test('voice-input: 临时目录连续删除失败时按退避序列重试并在成功后停止', async () => {
+  let calls = 0;
+  const { manager, spawned } = makeManager({
+    tempRetryDelaysMs: [10, 20, 40],
+    removeTempWav: () => {
+      calls += 1;
+      return calls >= 4;
+    },
+  });
+  const pending = manager.listen();
+  const child = spawned[0].child;
+  child.stdout.write('{"ok":true,"text":"写周报"}');
+  child.stdout.end();
+  child.emit('close', 0);
+  assert.deepEqual(await pending, { ok: true, data: { text: '写周报' } });
+  // close 首次尝试(#1) + finish 尝试(#2) 均失败 → 第 3 次调用(#3, 10ms 后)失败 → 第 4 次(20ms 后)成功
+  assert.equal(calls, 2, '同步阶段仅 close 与 finish 各尝试一次，其余由定时器异步重试');
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  assert.equal(calls, 4, '定时器重试到成功后应停止后续重试');
+});
+
+test('voice-input: 重试退避全部用尽后停止重试（有界清理）', async () => {
+  let calls = 0;
+  const { manager, spawned } = makeManager({
+    tempRetryDelaysMs: [10, 20],
+    removeTempWav: () => {
+      calls += 1;
+      return false;
+    },
+  });
+  const pending = manager.listen();
+  const child = spawned[0].child;
+  child.stdout.write('{"ok":true,"text":"写周报"}');
+  child.stdout.end();
+  child.emit('close', 0);
+  await pending;
+  await new Promise((resolve) => setTimeout(resolve, 90));
+  // close(#1) + finish(#2) + 2 次定时重试 = 4，不再无限重试
+  assert.equal(calls, 4);
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(calls, 4);
+});
+
+test('voice-input: 超时/取消优先使用 System32 taskkill.exe /T /F 终止进程树', async () => {
+  const spawnSyncCalls = [];
+  const fakeSpawnSync = (...args) => {
+    spawnSyncCalls.push(args);
+    return { status: 0 };
+  };
   {
-    let calls = 0;
-    const removed = [];
     const { manager, spawned } = makeManager({
-      removeTempWav: (dir) => {
-        calls += 1;
-        removed.push(dir);
-        return calls >= 2;
+      timeoutMs: 25,
+      taskkillPath: 'C:\\Windows\\System32\\taskkill.exe',
+      spawnSync: fakeSpawnSync,
+    });
+    const pending = manager.listen();
+    spawned[0].child.pid = 4321;
+    const res = await pending;
+    assert.equal(res.error.code, 'VOICE_TIMEOUT');
+    assert.equal(spawnSyncCalls.length, 1);
+    assert.equal(spawnSyncCalls[0][0], 'C:\\Windows\\System32\\taskkill.exe');
+    assert.deepEqual(spawnSyncCalls[0][1], ['/PID', '4321', '/T', '/F']);
+    assert.equal(spawnSyncCalls[0][2].windowsHide, true);
+    assert.equal(spawnSyncCalls[0][2].stdio, 'ignore');
+    assert.equal(spawnSyncCalls[0][2].timeout, 5000);
+    assert.equal(spawned[0].child.killed, true);
+  }
+  {
+    spawnSyncCalls.length = 0;
+    const { manager, spawned } = makeManager({
+      taskkillPath: 'C:\\Windows\\System32\\taskkill.exe',
+      spawnSync: fakeSpawnSync,
+    });
+    const pending = manager.listen();
+    spawned[0].child.pid = 5555;
+    manager.cancel();
+    await pending;
+    assert.equal(spawnSyncCalls.length, 1);
+    assert.deepEqual(spawnSyncCalls[0][1], ['/PID', '5555', '/T', '/F']);
+  }
+  // 没有 pid 或 taskkill 抛错时回退 child.kill，不抛出
+  {
+    spawnSyncCalls.length = 0;
+    const { manager, spawned } = makeManager({
+      taskkillPath: 'C:\\Windows\\System32\\taskkill.exe',
+      spawnSync: () => {
+        throw new Error('taskkill failed');
       },
     });
     const pending = manager.listen();
-    // 超时先 finish（首次清理失败→安排重试），随后 kill 触发 close 再次清理
-    // 为可控地触发 close，这里直接调用 cancel 走同一路径。
-    assert.equal(manager.cancel(), true);
+    spawned[0].child.pid = 6666;
+    manager.cancel();
     const res = await pending;
     assert.equal(res.error.code, 'VOICE_CANCELLED');
     assert.equal(spawned[0].child.killed, true);
-    assert.ok(calls >= 2, '取消后应在 close 时再次尝试清理临时目录');
-    assert.ok(removed.every((dir) => dir === TEMP_DIR));
+  }
+});
+
+test('voice-input: 会话结束时同步兜底清理引擎目录中的 briefing-voice-* 回退 WAV', async () => {
+  const engineDir = fs.mkdtempSync(path.join(os.tmpdir(), 'briefing-voice-engine-test-'));
+  try {
+    const fallbackWav = path.join(engineDir, 'briefing-voice-abc123.wav');
+    fs.writeFileSync(fallbackWav, 'x');
+    const keepFile = path.join(engineDir, 'recognize.ps1');
+    fs.writeFileSync(keepFile, 'x');
+    const { manager, spawned } = makeManager({ engineDir });
+    const pending = manager.listen();
+    spawned[0].child.stdout.write('{"ok":true,"text":"写周报"}');
+    spawned[0].child.stdout.end();
+    spawned[0].child.emit('close', 0);
+    const res = await pending;
+    assert.equal(res.ok, true);
+    assert.equal(fs.existsSync(fallbackWav), false, '引擎目录中的回退 WAV 应被清理');
+    assert.equal(fs.existsSync(keepFile), true, '引擎目录其它文件不应被删除');
+  } finally {
+    fs.rmSync(engineDir, { recursive: true, force: true });
   }
 });
 
@@ -426,43 +546,83 @@ test('voice-input: 同一时间只允许一个会话，超时杀进程、清理�
   }
 });
 
-test('voice-input: 清理遗留临时目录仅删除超过时限的 briefing-voice-* 目录', () => {
+test('voice-input: 清理遗留条目按 PID 存活状态与期限处理，仅匹配 briefing-voice-* 前缀', () => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'briefing-voice-cleanup-test-'));
   try {
     const now = Date.now();
-    const oldDir = path.join(base, `${TEMP_PREFIX}old`);
-    const newDir = path.join(base, `${TEMP_PREFIX}new`);
-    const oldFile = path.join(base, `${TEMP_PREFIX}file.wav`);
-    const newFile = path.join(base, `${TEMP_PREFIX}new.wav`);
-    const otherOldDir = path.join(base, 'other-prefix-old');
-    const oldUnrelatedFile = path.join(base, 'other-file.wav');
-    fs.mkdirSync(oldDir);
-    fs.mkdirSync(newDir);
-    fs.mkdirSync(otherOldDir);
-    fs.writeFileSync(oldFile, 'x');
-    fs.writeFileSync(newFile, 'x');
-    fs.writeFileSync(oldUnrelatedFile, 'x');
-    fs.writeFileSync(path.join(oldDir, 'audio.wav'), 'x');
     const oldTime = new Date(now - 2 * 60 * 60 * 1000);
-    for (const entry of [oldDir, otherOldDir, oldFile, oldUnrelatedFile]) {
+    const liveDir = path.join(base, `${TEMP_PREFIX}4242-live`); // 存活 PID，即使过期也保留
+    const deadDir = path.join(base, `${TEMP_PREFIX}9999-dead`); // 已退出 PID，即使新鲜也清理
+    const deadFile = path.join(base, `${TEMP_PREFIX}9999-dead.wav`);
+    const ownDir = path.join(base, `${TEMP_PREFIX}1111-own`); // 本进程 PID，保留
+    const legacyOldDir = path.join(base, `${TEMP_PREFIX}legacy-old`);
+    const legacyNewDir = path.join(base, `${TEMP_PREFIX}legacy-new`);
+    const legacyOldFile = path.join(base, `${TEMP_PREFIX}old.wav`);
+    const legacyNewFile = path.join(base, `${TEMP_PREFIX}new.wav`);
+    const otherOldDir = path.join(base, 'other-prefix-old');
+    const otherOldFile = path.join(base, 'other-file.wav');
+    for (const dir of [liveDir, deadDir, ownDir, legacyOldDir, legacyNewDir, otherOldDir]) fs.mkdirSync(dir);
+    for (const file of [deadFile, legacyOldFile, legacyNewFile, otherOldFile]) fs.writeFileSync(file, 'x');
+    fs.writeFileSync(path.join(legacyOldDir, 'audio.wav'), 'x');
+    for (const entry of [liveDir, legacyOldDir, otherOldDir, legacyOldFile, otherOldFile]) {
       fs.utimesSync(entry, oldTime, oldTime);
     }
 
-    const removed = cleanupStaleVoiceTempDirs({ tmpDir: base, maxAgeMs: 60 * 60 * 1000, now });
-    assert.equal(removed, 2);
-    assert.equal(fs.existsSync(oldDir), false, '超过 1 小时的同前缀目录应被删除');
-    assert.equal(fs.existsSync(oldFile), false, '超过 1 小时的同前缀文件应被删除');
-    assert.equal(fs.existsSync(newDir), true, '未超时的目录不应删除');
-    assert.equal(fs.existsSync(newFile), true, '未超时的文件不应删除');
+    const removed = cleanupStaleVoiceTempDirs({
+      tmpDir: base,
+      maxAgeMs: 60 * 60 * 1000,
+      now,
+      ownPid: 1111,
+      isPidAlive: (pid) => pid === 4242,
+    });
+    // deadDir + deadFile + legacyOldDir + legacyOldFile
+    assert.equal(removed, 4);
+    assert.equal(fs.existsSync(deadDir), false, '已退出进程的 PID 前缀目录应立即清理');
+    assert.equal(fs.existsSync(deadFile), false, '已退出进程的 PID 前缀文件应立即清理');
+    assert.equal(fs.existsSync(legacyOldDir), false, '超过 1 小时的旧式同前缀目录应被删除');
+    assert.equal(fs.existsSync(legacyOldFile), false, '超过 1 小时的旧式同前缀文件应被删除');
+    assert.equal(fs.existsSync(liveDir), true, '存活 PID 的目录即使过期也不应删除');
+    assert.equal(fs.existsSync(ownDir), true, '本进程 PID 的目录不应被启动清理删除');
+    assert.equal(fs.existsSync(legacyNewDir), true, '未超时的旧式目录不应删除');
+    assert.equal(fs.existsSync(legacyNewFile), true, '未超时的旧式文件不应删除');
     assert.equal(fs.existsSync(otherOldDir), true, '非 briefing-voice- 前缀目录不应删除');
-    assert.equal(fs.existsSync(oldUnrelatedFile), true, '非 briefing-voice- 前缀文件不应删除');
+    assert.equal(fs.existsSync(otherOldFile), true, '非 briefing-voice- 前缀文件不应删除');
+
+    // maxAgeMs=0：引擎目录等已知无活跃会话的位置立即清理全部同前缀条目，但仍尊重 PID 存活/本进程判断
+    const removedAll = cleanupStaleVoiceTempDirs({
+      tmpDir: base,
+      maxAgeMs: 0,
+      now,
+      ownPid: 1111,
+      isPidAlive: (pid) => pid === 4242,
+    });
+    assert.equal(removedAll, 2); // legacyNewDir + legacyNewFile
+    assert.equal(fs.existsSync(legacyNewDir), false);
+    assert.equal(fs.existsSync(legacyNewFile), false);
+    assert.equal(fs.existsSync(liveDir), true);
+    assert.equal(fs.existsSync(ownDir), true);
 
     // 无效/不存在的目录静默返回 0
     assert.equal(cleanupStaleVoiceTempDirs({ tmpDir: path.join(base, 'missing') }), 0);
-    assert.equal(cleanupStaleVoiceTempDirs({ tmpDir: base, fsm: null, fs: { readdirSync: () => { throw new Error('denied'); } } }), 0);
+    assert.equal(
+      cleanupStaleVoiceTempDirs({ tmpDir: base, fs: { readdirSync: () => { throw new Error('denied'); } } }),
+      0,
+    );
     assert.equal(cleanupStaleVoiceTempDirs(null), 0);
   } finally {
     fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('voice-input: 脚本与准备脚本为纯 ASCII（PowerShell 5.1 编码安全）', () => {
+  const files = [
+    SCRIPT_PATH,
+    path.resolve(__dirname, '..', 'scripts', 'prepare-voice.ps1'),
+    FIXTURE_SCRIPT,
+  ];
+  for (const file of files) {
+    const text = fs.readFileSync(file, 'utf8');
+    assert.equal(/^[\x00-\x7f]*$/.test(text), true, `${path.basename(file)} 必须为纯 ASCII`);
   }
 });
 
@@ -557,13 +717,18 @@ test('voice-input: 识别脚本为纯 ASCII、使用本地 sherpa-onnx 与 waveI
   assert.match(script, /WAVE_MAPPER/);
   assert.match(script, /InitialSilenceTimeoutMs = 5000/);
   assert.match(script, /MaxRecordMs = 8000/);
-  assert.match(script, /Remove-Item -Path \$tempWav -Force/);
+  assert.match(script, /Remove-Item -LiteralPath \$tempWav -Force/);
   assert.match(script, /Remove-Item -LiteralPath \$engineTempWav -Force/);
+  assert.match(script, /Test-Path -LiteralPath \$p/);
+  assert.match(script, /Test-Path -LiteralPath \$wavPath/);
+  assert.equal(script.includes('Remove-Item -Path'), false, '删除临时 WAV 必须使用 -LiteralPath');
   assert.match(script, /Push-Location -LiteralPath \$enginePath/);
   assert.match(script, /Write-Ready/);
-  assert.ok(script.includes('{"event":"ready"}'), '脚本应在开始录音前输出就绪标记行');
+  assert.ok(script.includes('{"event":"ready"}'), '脚本应在完成设备打开/噪声校准后输出就绪标记行');
+  assert.match(script, /\[System\.Action\]\{ Write-Ready \}/);
   assert.match(script, /--tokens=model\\tokens\.txt/);
   assert.match(script, /--zipformer-ctc-model=model\\model\.int8\.onnx/);
+  assert.match(script, /TEMP_PATH_UNSUPPORTED/);
   assert.match(script, /finally \{/);
   assert.equal(script.includes('System.Speech'), false, '不应再使用旧版 SAPI 引擎');
   for (const forbidden of [
@@ -589,8 +754,9 @@ test('voice-input: 识别脚本为纯 ASCII、使用本地 sherpa-onnx 与 waveI
 test('voice-input: 默认超时常量与错误文案表完整', () => {
   assert.equal(DEFAULT_TIMEOUT_MS, 20000);
   assert.equal(MAX_TRANSCRIPT_LENGTH, 500);
-  assert.equal(Object.keys(ERROR_MESSAGES).length, 10);
+  assert.equal(Object.keys(ERROR_MESSAGES).length, 11);
   assert.ok(ERROR_MESSAGES.VOICE_MODEL_MISSING);
+  assert.ok(ERROR_MESSAGES.VOICE_TEMP_PATH_UNSUPPORTED);
   assert.equal('VOICE_NO_RECOGNIZER' in ERROR_MESSAGES, false);
   for (const message of Object.values(ERROR_MESSAGES)) {
     assert.ok(typeof message === 'string' && message.length > 0);

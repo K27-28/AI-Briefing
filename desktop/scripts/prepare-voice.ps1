@@ -3,6 +3,10 @@
 # desktop/build/voice (gitignored), so the app can bundle them via
 # electron-builder extraResources as resources/voice.
 #
+# Downloaded archives are cached in %TEMP%\briefing-dl-voice-*.tar.bz2 (about
+# 71 MiB) and reused while their SHA-256 matches; delete them to force a fresh
+# download. -Force re-verifies and re-extracts even when build/voice is ready.
+#
 # ASCII-only on purpose: Windows PowerShell 5.1 reads BOM-less scripts as ANSI.
 param(
   [switch]$Force
@@ -66,9 +70,9 @@ function Get-VerifiedArchive {
   }
 }
 
-$tempDir = Join-Path $env:TEMP ('briefing-voice-assets-' + [guid]::NewGuid().ToString('N'))
+# Use the briefing-dl-voice- prefix so the runtime cleanup for briefing-voice-* never touches these files.
+$tempDir = Join-Path $env:TEMP ('briefing-dl-voice-assets-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force -Path $tempDir | Out-Null
-# 使用独立前缀，避免与运行期语音临时文件清理（briefing-voice-*）冲突。
 $runtimeArchive = Join-Path $env:TEMP 'briefing-dl-voice-runtime-v1.13.5.tar.bz2'
 $modelArchive = Join-Path $env:TEMP 'briefing-dl-voice-model-zipformer-ctc-small-zh-int8-2025-07-16.tar.bz2'
 try {

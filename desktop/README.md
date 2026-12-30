@@ -9,12 +9,12 @@ AI-Briefing 的 Windows 桌面卡片：无边框、置顶、跳过任务栏，�
 ```powershell
 cd desktop
 npm.cmd install        # 首次会安装 Electron 45.8.2 与 electron-builder 26.18.0
-npm.cmd run prepare:voice  # 仅真实语音键入需要：下载并校验本地识别引擎与中文模型到 build/voice（约 79 MB）
+npm.cmd run prepare:voice  # 仅开发期真实语音键入需要：下载并校验本地识别引擎与中文模型到 build/voice（约 78.8 MiB）
 npm.cmd start          # 启动桌面端（会自动启动 Java 后端）
 ```
 
 首次需要 `server/target/briefing-server-0.1.0.jar` 已构建（或通过 `BRIEFING_SERVER_JAR` 指定）。
-`prepare:voice` 可按需执行（单元测试、mock 冒烟与打包脚本会自动准备/不需要手动执行）；它从 GitHub Release 下载固定版本的 sherpa-onnx 运行时与中文模型并按 SHA-256 校验，产物写入已忽略的 `desktop/build/voice/`。
+`prepare:voice` 仅在开发期需要真实语音输入时手动执行（单元测试、mock 冒烟不需要；打包脚本 `package-windows.ps1` 会自动调用）；它从 GitHub Release 下载固定版本的 sherpa-onnx 运行时与中文模型并按 SHA-256 校验，产物写入已忽略的 `desktop/build/voice/`，下载归档按 SHA-256 缓存在 `%TEMP%\briefing-dl-voice-*.tar.bz2`（约 71 MiB，可删除）。
 若 Electron 45 首次懒下载二进制失败，可设置镜像后重试：
 
 ```powershell
@@ -182,13 +182,13 @@ Electron 启动 Java 子进程时会继承当前环境，因此 `BRIEFING_LLM_AP
 
 ### 语音键入（只做识别录入）
 
-- 待办输入框旁的麦克风按钮（`#todo-voice`，`aria-pressed`/动态 `aria-label`）点击后先显示“正在准备麦克风…”，脚本真正开始录音后经推送事件 `voice:state`（`{state:'listening'}`）切换为“正在聆听，请说话…”；再点一次、按 `Esc` 或打开偏好弹窗时立即取消；识别完成后文字填入待办输入框并聚焦，由用户确认后手动按 Enter/“添加”保存，**不自动创建待办、不解析截止时间、不修改后端契约**。
-- 本地识别引擎：随应用分发 **sherpa-onnx v1.13.5**（`bin/sherpa-onnx-offline.exe` + `onnxruntime.dll` + `onnxruntime_providers_shared.dll`，约 20 MB）与 **zipformer-ctc-small-zh-int8-2025-07-16** 中文模型（`model/model.int8.onnx` + `model/tokens.txt`，约 63 MB），替代旧版 Windows SAPI 听写，完全离线运行；版本与 SHA-256 固定在 `scripts/prepare-voice.ps1`。`prepare:voice` 仅需在开发期真实使用语音前和打包前执行（`package-windows.ps1` 自动调用），产物在 gitignored 的 `desktop/build/voice/`，打包时通过 `extraResources` 复制到 `resources/voice/`（脚本 `recognize.ps1` + `bin/` + `model/`）。许可原文随包放在 `resources/third-party/`，汇总见 `THIRD-PARTY-NOTICES.txt`。
-- 主进程 `lib/voice-input.js` 的 `VoiceInputManager` 仅使用 System32 绝对路径 `powershell.exe`（找不到时失败关闭，不回退 PATH），以参数数组启动 `-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File <script> -EngineDir <dir> -TempWavPath <wav>` 运行 `lib/voice/recognize.ps1`，并只向子进程传递最小环境变量白名单（`SystemRoot`/`PATH`/`TEMP` 等系统字段，不继承 `DEEPSEEK_API_KEY`、`BRIEFING_*` 等）。`voice:start` 返回统一包络，`voice:cancel` 取消当前会话并终止子进程；同一时间仅允许一个会话，主进程硬超时 20s。脚本缺失/引擎目录缺失/模型缺失/无麦克风/无语音/超时/失败均映射为固定中文提示（`VOICE_UNAVAILABLE`、`VOICE_MODEL_MISSING`、`VOICE_NO_AUDIO`、`VOICE_NO_SPEECH`、`VOICE_TIMEOUT`、`VOICE_FAILED` 等）。
-- 录音与识别流程：PowerShell 脚本编译并调用 winmm `waveIn`（`WAVE_MAPPER`，16 kHz 单声道 16-bit PCM）默认麦克风；前 300ms 估计环境噪声阈值，检测到人声后最多录 8s、句尾静音 700ms 自动停止（初始 5s 无声返回 `NO_SPEECH`），并裁剪首尾静音（保留 200ms 前后缓冲）以提高速度与准确率。PCM 写入主进程用 `fs.mkdtempSync(%TEMP%/briefing-voice-*)` 创建的一次性 WAV，随后调用随包 sherpa-onnx（`greedy_search`，2 线程）解析最后一行 JSON 文本；脚本在 `finally` 中删除 WAV，主进程在所有结束路径（成功/错误/取消/超时/子进程异常）删除整个临时目录，删除失败（句柄未释放）时在 `close` 或 2s 延迟定时器重试，并在启动时清理超过 24 小时的同前缀遗留（同时扫描引擎目录）。脚本为纯 ASCII（避免 Windows PowerShell 5.1 编码问题）；sherpa-onnx CLI 在 Windows 按 ANSI 解析 argv，脚本通过 `Push-Location` 到引擎目录并使用 `bin\`、`model\` 相对路径规避非 ASCII 路径；非 ASCII 临时 WAV 先用 8.3 短路径，不可用时短时复制为引擎目录下 `briefing-voice-*.wav`（ASCII 名，`finally` 删除，主进程启动时兜底清理）。
-- 隐私与安全：识别完全在本机进行、不联网；不记录识别文本/原始 stderr（stderr 丢弃、日志只含固定文案），不把音频/文本发送给后端或 LLM；仅主进程持有临时目录路径，渲染进程只收到 `voice:state` 固定状态与最终文本。脚本与引擎放在真实文件系统 `resources/voice/`（PowerShell 与引擎无法读取 `app.asar` 内路径）。不新增渲染进程麦克风权限或 HTTP 请求/接口；`main.js` 在隐藏窗口、失焦隐藏、关闭到托盘、`before-quit`/`will-quit` 与冒烟退出前取消语音会话；语音取消中保留按钮焦点（`aria-disabled` 而非禁用丢焦）。
+- 待办输入框旁的麦克风按钮（`#todo-voice`，`aria-pressed`/动态 `aria-label`）点击后先显示“正在准备麦克风…”，脚本完成设备打开与噪声校准真正开始检测人声后经推送事件 `voice:state`（`{state:'listening'}`）切换为“正在聆听，请说话…”；再点一次、按 `Esc` 或打开偏好弹窗时立即取消；识别完成后文字填入待办输入框并聚焦，由用户确认后手动按 Enter/“添加”保存，**不自动创建待办、不解析截止时间、不修改后端契约**。
+- 本地识别引擎：随应用分发 **sherpa-onnx v1.13.5**（`bin/sherpa-onnx-offline.exe` + `onnxruntime.dll` + `onnxruntime_providers_shared.dll`，约 19 MiB）与 **zipformer-ctc-small-zh-int8-2025-07-16** 中文模型（`model/model.int8.onnx` + `model/tokens.txt`，约 60 MiB），替代旧版 Windows SAPI 听写，完全离线运行；版本与 SHA-256 固定在 `scripts/prepare-voice.ps1`。`prepare:voice` 仅开发期真实使用语音前需要手动执行（打包脚本 `package-windows.ps1` 会自动调用），产物在 gitignored 的 `desktop/build/voice/`（5 个文件约 78.8 MiB），打包时通过 `extraResources` 复制到 `resources/voice/`（脚本 `recognize.ps1` + `bin/` + `model/`）。下载归档缓存在 `%TEMP%\briefing-dl-voice-*.tar.bz2`（约 71 MiB，可随时删除；SHA-256 匹配时复用，`-Force` 重新校验并解压资产目录，只有缓存缺失或哈希不符才重新下载）。许可原文随包放在 `resources/third-party/`，汇总见 `THIRD-PARTY-NOTICES.txt`。
+- 主进程 `lib/voice-input.js` 的 `VoiceInputManager` 仅使用 System32 绝对路径 `powershell.exe` 与 `taskkill.exe`（找不到时失败关闭/回退，不回退 PATH），以参数数组启动 `-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File <script> -EngineDir <dir> -TempWavPath <wav>` 运行 `lib/voice/recognize.ps1`，并只向子进程传递最小环境变量白名单（`SystemRoot`/`PATH`/`TEMP` 等系统字段，不继承 `DEEPSEEK_API_KEY`、`BRIEFING_*` 等）。`voice:start` 返回统一包络；`voice:cancel` 取消当前会话，超时/取消/输出过大时通过 `taskkill.exe /PID <pid> /T /F` 终止 PowerShell 及其引擎子进程，再以 `child.kill()` 兜底；同一时间仅允许一个会话，主进程硬超时 20s。脚本缺失/引擎目录缺失/模型缺失/无麦克风/无语音/超时/失败均映射为固定中文提示（`VOICE_UNAVAILABLE`、`VOICE_MODEL_MISSING`、`VOICE_TEMP_PATH_UNSUPPORTED`、`VOICE_NO_AUDIO`、`VOICE_NO_SPEECH`、`VOICE_TIMEOUT`、`VOICE_FAILED` 等）。
+- 录音与识别流程：PowerShell 脚本编译并调用 winmm `waveIn`（`WAVE_MAPPER`，16 kHz 单声道 16-bit PCM）默认麦克风；设备打开/启动失败统一按无可用麦克风处理；前 300ms 取各 100ms 块 RMS 的最小值估计噪声下限（阈值 `clamp(噪声下限×3, 300, 1500)`），完成后才输出就绪标记；检测到人声后最多录 8s、句尾静音 700ms 自动停止（初始 5s 无声返回 `NO_SPEECH`），并裁剪首尾静音（保留 200ms 前后缓冲）以提高速度与准确率。PCM 写入主进程用 `fs.mkdtempSync(%TEMP%/briefing-voice-<pid>-*)` 创建的一次性 WAV，随后调用随包 sherpa-onnx（`greedy_search`，2 线程）解析最后一行 JSON 文本；脚本在 `finally` 中按 `-LiteralPath` 删除 WAV，主进程在所有结束路径（成功/错误/取消/超时/子进程异常）删除整个临时目录并同步兜底清理引擎目录中的 `briefing-voice-*` 条目；删除失败时在 `close` 立即重试，并按 2s/4s/8s 有界退避重试。启动时清理同前缀遗留：带 PID 前缀且所属进程已退出的立即清理、仍存活的 PID 跳过、旧式命名超过 24 小时清理；引擎目录启动时与每次会话结束时无条件清理（不存在活跃会话/单会话）。脚本为纯 ASCII（避免 Windows PowerShell 5.1 编码问题）；sherpa-onnx CLI 在 Windows 按 ANSI 解析 argv，脚本通过 `Push-Location` 到引擎目录并使用 `bin\`、`model\` 相对路径规避非 ASCII 引擎目录；非 ASCII WAV 先用 8.3 短路径，不可用时短时复制为引擎目录下 `briefing-voice-*.wav`（ASCII 名，`finally` 删除，主进程兜底清理）；录音前会预检该回退是否可行（目录短路径不可用且引擎目录不可写时，在开始录音前返回 `TEMP_PATH_UNSUPPORTED`）。
+- 隐私与安全：识别完全在本机进行、不联网；不记录识别文本/原始 stderr（stderr 丢弃、日志只含不含内容的固定 `[voice]` 诊断文案），不把音频/文本发送给后端或 LLM；仅主进程持有临时目录路径，渲染进程只收到 `voice:state` 固定状态与最终文本。脚本与引擎放在真实文件系统 `resources/voice/`（PowerShell 与引擎无法读取 `app.asar` 内路径）。不新增渲染进程麦克风权限或 HTTP 请求/接口；`main.js` 在隐藏窗口、失焦隐藏、关闭到托盘、`before-quit`/`will-quit` 与冒烟退出前取消语音会话；语音取消中保留按钮焦点（`aria-disabled` 而非禁用丢焦）。
 - 识别文本清洗后按码点截断到输入框 `maxlength=500`：拼接与容量逻辑由纯函数 `format.mergeVoiceTranscript` 实现（规范化已有文本尾随空白、恰好一个分隔空格、纯空白视为空、按码点精确计算剩余容量）；输入框已满时提示“输入框已达 500 字上限，语音内容未追加”且不修改输入框；部分截断提示“仅追加前 N 字”。如引擎结果附 `confidence` 且 `< 0.25` 仍填入但提示“识别置信度较低，请核对后添加”（sherpa-onnx 当前不输出 confidence）。`BRIEFING_DISABLE_VOICE=1` 可整体禁用。
-- 测试：`voice-input.test.mjs` 覆盖清洗/解析/错误映射/取消/超时/防重入/日志脱敏/子进程环境白名单/就绪事件 `onReady`/一次性临时目录创建与成功/错误/取消/超时/首删失败重试清理/遗留清理/真实 PowerShell 测试脚本端到端（仅 Windows，校验无残留临时目录）/`recognize.ps1` PowerShell AST 语法解析、纯 ASCII/本地引擎/无网络调用静态检查；`format.test.mjs` 覆盖正常/追加/部分截断/满 500 字/低置信度提示文案，以及 `mergeVoiceTranscript` 的尾随空白/纯空白/498+2 空格/emoji/499 边界；`ipc-handlers.test.mjs` 覆盖语音通道来源校验、统一包络与 `notifyVoiceState('listening')` 推送；`preload.test.mjs` 覆盖 `onVoiceState` 订阅与键集合；`smoke-hook.cjs` 在 `happy`/`real/happy` 中通过 `BRIEFING_VOICE_SCRIPT` 指向 `test/fixtures/voice-ok.ps1`（输出就绪标记与结果 JSON）走通“点击麦克风 → 准备态 → 收到 `voice:state` 后进入聆听态 → 文本填入输入框且不自动创建待办 → 截图 `12-voice-input.png` → 偏好弹窗取消在途语音且不写入 → Esc 取消并保留按钮焦点 → 输入框满 500 字明确提示未追加”；`states`/`backend-down` 与打包冒烟设置 `BRIEFING_DISABLE_VOICE=1`（打包冒烟/`verifyBundledLayout` 校验 `resources/voice/recognize.ps1`、引擎/模型 5 个文件与许可文件存在）。
+- 测试：`voice-input.test.mjs` 覆盖清洗/解析/错误映射/取消/超时/防重入/日志脱敏/子进程环境白名单/就绪事件 `onReady`/一次性临时目录创建与成功/错误/取消/超时/首删失败重试/退避定时器重试与用尽有界/PID 感知与期限遗留清理/引擎目录回退 WAV 兜底清理/taskkill 进程树终止（含 pid/超时/异常回退）/真实 PowerShell 测试脚本端到端（仅 Windows，校验无残留临时目录）/`recognize.ps1` PowerShell AST 语法解析、纯 ASCII（含 `prepare-voice.ps1` 与 fixture）/本地引擎/无网络调用/LiteralPath 静态检查；`format.test.mjs` 覆盖正常/追加/部分截断/满 500 字/低置信度提示文案，以及 `mergeVoiceTranscript` 的尾随空白/纯空白/498+2 空格/emoji/499 边界；`ipc-handlers.test.mjs` 覆盖语音通道来源校验、统一包络与 `notifyVoiceState('listening')` 推送；`preload.test.mjs` 覆盖 `onVoiceState` 订阅与键集合；`smoke-hook.cjs` 在 `happy`/`real/happy` 中通过 `BRIEFING_VOICE_SCRIPT` 指向 `test/fixtures/voice-ok.ps1`（输出就绪标记与结果 JSON）走通“点击麦克风 → 准备态 → 收到 `voice:state` 后进入聆听态 → 文本填入输入框且不自动创建待办 → 截图 `12-voice-input.png` → 偏好弹窗取消在途语音且不写入 → Esc 取消并保留按钮焦点 → 输入框满 500 字明确提示未追加”；`states`/`backend-down` 与打包冒烟设置 `BRIEFING_DISABLE_VOICE=1`（打包冒烟/`verifyBundledLayout` 校验 `resources/voice/recognize.ps1`、引擎/模型 5 个文件、许可文件与 `THIRD-PARTY-NOTICES.txt` 存在）。
 
 ## 测试
 
@@ -200,11 +200,11 @@ npm.cmd run test:smoke           # Electron + 真实 Java 后端；jar 不存在
 npm.cmd run test:smoke:packaged  # 打包产物 dist/win-unpacked 端到端冒烟（需先打包）
 ```
 
-- `npm test`（当前 129 项）覆盖：外链白名单（`url-policy`）、API 客户端请求头/无 `Origin`/包络与错误（本地 http 测试 server）、
+- `npm test`（当前 134 项）覆盖：外链白名单（`url-policy`）、API 客户端请求头/无 `Origin`/包络与错误（本地 http 测试 server）、
   `test/autostart.test.mjs`（打包/开发期登录项参数、Windows `launchItems` 状态匹配与错误回退；开发模式 `launchItems.args` 为空时仍能识别并关闭）、
   `test/preferences.test.mjs`（本地偏好文件、话题过滤、点击记录字段与输入校验、版本校验、emoji 安全截断、点击日志轮转）与内容偏好/点击 IPC 通道、
   到期提醒接口 `GET /api/todos/reminders/due`（带 token/无 Origin）与 `POST /api/todos/{id}/reminder-ack`（校验 ID、无 body、404 包络）、
-  语音键入（`voice-input.test.mjs`：文本清洗/按码点截断/引擎 JSON 解析与错误映射/就绪事件 `onReady`/一次性临时目录创建与成功/错误/取消/超时/首删失败重试/遗留清理/取消/超时/防重入/日志与 stderr 脱敏/子进程环境白名单/真实 PowerShell 测试脚本端到端（仅 Windows）/`recognize.ps1` AST 语法解析、纯 ASCII、本地 sherpa-onnx 引擎且无网络调用；`format.test.mjs` 覆盖正常/追加/截断/满 500 字/低置信度提示文案与 `mergeVoiceTranscript` 拼接/容量边界；`ipc-handlers.test.mjs` 覆盖 `notifyVoiceState('listening')` 推送；`preload.test.mjs` 覆盖 `onVoiceState` 订阅）、
+  语音键入（`voice-input.test.mjs`：文本清洗/按码点截断/引擎 JSON 解析与错误映射/就绪事件 `onReady`/一次性临时目录创建与成功/错误/取消/超时/首删失败重试/退避定时器重试与用尽有界/PID 感知与期限遗留清理/引擎目录回退 WAV 兜底清理/taskkill `/T /F` 进程树终止与回退/取消/超时/防重入/日志与 stderr 脱敏/子进程环境白名单/真实 PowerShell 测试脚本端到端（仅 Windows）/`recognize.ps1` AST 语法解析、纯 ASCII（含 `prepare-voice.ps1` 与 fixture）、本地 sherpa-onnx 引擎、LiteralPath 且无网络调用；`format.test.mjs` 覆盖正常/追加/截断/满 500 字/低置信度提示文案与 `mergeVoiceTranscript` 拼接/容量边界；`ipc-handlers.test.mjs` 覆盖 `notifyVoiceState('listening')` 推送；`preload.test.mjs` 覆盖 `onVoiceState` 订阅）、
   界面设计静态检查（本地 WOFF2 `@font-face`/`font-display: swap`/`unicode-range`/许可文件/无远程 URL/无字体 npm 依赖、
   Anthropic editorial tokens 与字体角色/语义色/暗色 tokens/无渐变旧配色/`focus-visible`/`prefers-reduced-motion`、`main.js` 窗口背景跟随系统亮暗与 `roundedCorners: true`）、
   `test/ui.test.mjs`（亮/暗主题按钮与禁用态对比度计算 ≥ 4.5:1、摘要无行数截断、小标签字号 ≥ 11px、未使用 italic 字体已清理）、
@@ -255,7 +255,7 @@ npm.cmd run test:smoke:packaged  # 打包产物 dist/win-unpacked 端到端冒�
 - Windows x64；Node.js ≥ 22.12（实测 Node 24.18，`npm.cmd install` 安装 `electron@45.8.2` 与 `electron-builder@26.18.0`）。
 - JDK 21+ 且包含 `jlink`（实测 Amazon Corretto 26；脚本优先 `JAVA_HOME\bin\jlink.exe`，否则 PATH 中的 `jlink`）。
 - Maven（构建 `server/` jar；默认命令 `mvn`，可用 `$env:MAVEN_CMD` 指向 `mvn.cmd`）。
-- 首次打包需联网下载 Electron、NSIS 等二进制以及固定版本的本地语音引擎/中文模型（`scripts/prepare-voice.ps1` 自动下载并按 SHA-256 校验，约 79 MB，缓存在 `desktop/build/voice/`）；产物不提交 git（`dist/`、`desktop/build/jre/`、`desktop/build/voice/` 已在 `.gitignore` 忽略）。
+- 首次打包需联网下载 Electron、NSIS 等二进制以及固定版本的本地语音引擎/中文模型（`scripts/prepare-voice.ps1` 自动下载并按 SHA-256 校验，约 78.8 MiB，缓存在 `desktop/build/voice/`）；产物不提交 git（`dist/`、`desktop/build/jre/`、`desktop/build/voice/` 已在 `.gitignore` 忽略）。
 
 ### 命令
 
@@ -285,7 +285,7 @@ npm.cmd run package:win
 ### 产物与布局
 
 - `dist/AI-Briefing-Setup-0.2.0.exe`：NSIS 安装包（x64，非一键安装、可选安装目录、创建桌面与开始菜单快捷方式；
-  实测约 233 MB；`dist/win-unpacked` 约 488 MB，其中 `resources/voice` 约 79 MB）。
+  实测约 233.4 MiB；`dist/win-unpacked` 约 488.3 MiB，其中 `resources/voice` 约 78.8 MiB）。
 - `dist/win-unpacked/AI-Briefing.exe`：免安装目录版（exe 名 `AI-Briefing.exe`，窗口/产品名为 AI Briefing）。
 - 打包后 `resources/` 布局（`app.asar` 仅包含 `main.js`、`preload.js`、`lib/`、`renderer/`、`assets/`、`package.json` 与
   `test/smoke-hook.cjs`，不包含 node_modules 源码或其它测试）：
@@ -392,8 +392,8 @@ resources/
 
 ## 已知边界
 
-- 语音键入依赖可用麦克风与本机 CPU：本地 sherpa-onnx 中文模型在 2 线程下识别 1–3 秒语音约 0.1–0.5s，含 PowerShell 启动、录音与引擎加载的单次总耗时约 2–5s（最长录音 8s + 初始静音等待 5s，主进程硬超时 20s）；安静环境噪声过低时偶发短促噪声可能被判为人声并返回无意义文本，识别结果仍需用户确认后才保存。缺少模型文件/引擎/麦克风/无语音/超时/失败时给出固定中文提示并回退手动输入，不影响其它功能。该功能只做“语音→文本填入输入框”，不解析截止时间、不自动保存。sherpa-onnx CLI 在 Windows 只接受 ANSI 路径：引擎目录/临时 WAV 包含中文等非 ASCII 字符时脚本会改用引擎目录相对路径、8.3 短路径或一次性 ASCII 临时副本（`finally` 删除，主进程启动时兜底清理超过 24 小时的遗留），若引擎目录不可写且 8.3 短路径不可用则返回识别失败；正常 ASCII 路径下不会在引擎目录写文件。
-- 识别脚本在开始录音前输出就绪标记，主进程收到后通过 `voice:state` 推送 `{state:'listening'}` 让界面从“正在准备麦克风…”切换为“正在聆听，请说话…”；该推送只含固定字符串，不包含识别文本或路径。
+- 语音键入依赖可用麦克风与本机 CPU：本地 sherpa-onnx 中文模型在 2 线程下识别 1–3 秒语音的引擎耗时约 0.1–0.5s，但每次会话都需要新启动 PowerShell 并创建 recognizer（本机实测创建约 2.7s），含录音与加载的单次总耗时约 3–7s（依机器性能/杀毒扫描/首次加载而定；最长录音 8s + 初始静音等待 5s，主进程硬超时 20s）；安静环境噪声过低时偶发短促噪声可能被判为人声并返回无意义文本，识别结果仍需用户确认后才保存。缺少模型文件/引擎/麦克风/无语音/超时/失败时给出固定中文提示并回退手动输入，不影响其它功能。该功能只做“语音→文本填入输入框”，不解析截止时间、不自动保存。sherpa-onnx CLI 在 Windows 只接受 ANSI 路径：引擎目录/临时 WAV 包含中文等非 ASCII 字符时脚本会改用引擎目录相对路径、8.3 短路径或一次性 ASCII 临时副本（`finally` 删除，主进程会话结束/启动时兜底清理）；若临时目录非 ASCII、8.3 短路径不可用且引擎目录不可写（例如安装到只读的 `Program Files`），会提前返回 `VOICE_TEMP_PATH_UNSUPPORTED` 并提示改用手动输入或安装到用户目录；正常 ASCII 路径下不会在引擎目录写文件。
+- 识别脚本在设备打开并完成 300ms 噪声校准后输出就绪标记，主进程收到后通过 `voice:state` 推送 `{state:'listening'}` 让界面从“正在准备麦克风…”切换为“正在聆听，请说话…”；该推送只含固定字符串，不包含识别文本或路径。`voice:state` 只在开始检测人声时发送一次，会话结束后界面通过 `voice:start` 的统一返回包络恢复，不额外推送 idle 状态。
 - Electron 45 不再在 `npm install` 时自动下载二进制（首次运行时懒下载）；失败时按上方镜像命令手动安装。
 - 托盘左键切换依赖窗口失焦事件与点击事件的先后顺序（250ms 保护窗口）；在极端缓慢的输入设备上行为可能表现为“总是显示”。
 - 通知在未安装开始菜单快捷方式的开发环境可能被 Windows 静默丢弃（`Notification.isSupported()` 为 true 但系统不展示），

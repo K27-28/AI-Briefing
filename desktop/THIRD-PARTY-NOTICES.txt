@@ -33,18 +33,22 @@ The desktop application bundles the following components under resources/voice/
 for offline, on-device speech recognition (no network access, no audio retention):
 
 1. sherpa-onnx v1.13.5 (Windows x64 shared runtime)
+   Copyright (c) Next-gen Kaldi / k2-fsa contributors
    https://github.com/k2-fsa/sherpa-onnx
    Files: bin/sherpa-onnx-offline.exe, bin/onnxruntime.dll, bin/onnxruntime_providers_shared.dll
    License: Apache License, Version 2.0 (see third-party/sherpa-onnx-LICENSE.txt)
 
 2. ONNX Runtime (bundled with sherpa-onnx)
+   Copyright (c) Microsoft Corporation
    https://github.com/microsoft/onnxruntime
    Files: bin/onnxruntime.dll, bin/onnxruntime_providers_shared.dll
    License: MIT License (see third-party/onnxruntime-LICENSE.txt)
 
 3. sherpa-onnx Chinese Zipformer CTC int8 model
    Model: sherpa-onnx-zipformer-ctc-small-zh-int8-2025-07-16
+   Copyright (c) k2-fsa / icefall contributors
    https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models
+   Model card: https://huggingface.co/csukuangfj/sherpa-onnx-zipformer-ctc-small-zh-int8-2025-07-16
    Files: model/model.int8.onnx, model/tokens.txt
    License: Apache License, Version 2.0
 

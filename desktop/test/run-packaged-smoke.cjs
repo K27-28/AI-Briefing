@@ -267,6 +267,7 @@ function verifyBundledLayout() {
     'resources/voice/model/tokens.txt',
     'resources/third-party/sherpa-onnx-LICENSE.txt',
     'resources/third-party/onnxruntime-LICENSE.txt',
+    'resources/THIRD-PARTY-NOTICES.txt',
     'resources/jre/bin/java.exe',
   ];
   const missing = required.filter((rel) => !fs.existsSync(path.join(UNPACKED_DIR, rel)));
