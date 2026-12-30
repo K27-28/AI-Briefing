@@ -19,7 +19,17 @@ const INVOKE_CHANNELS = Object.values(CHANNELS).filter(
 );
 
 function setup(overrides = {}) {
-  const calls = { api: [], openExternal: [], notify: [], hideWindow: 0, retry: 0, openLogs: 0 };
+  const calls = {
+    api: [],
+    openExternal: [],
+    notify: [],
+    hideWindow: 0,
+    retry: 0,
+    openLogs: 0,
+    getPreferences: 0,
+    savePreferences: 0,
+    recordClick: 0,
+  };
   const defaultApi = {
     getLatestBriefing: async (...args) => {
       calls.api.push(['getLatestBriefing', ...args]);
@@ -82,6 +92,22 @@ function setup(overrides = {}) {
       if (overrides.openLogsThrows) throw new Error('open logs failed');
       return overrides.openLogsResult !== undefined ? overrides.openLogsResult : true;
     },
+    getPreferences: () => {
+      calls.getPreferences += 1;
+      return {
+        onboarded: false,
+        topics: ['ai'],
+        topicCatalog: [{ id: 'ai', label: 'AI 与大模型' }],
+      };
+    },
+    savePreferences: (input) => {
+      calls.savePreferences += 1;
+      return { ok: true, data: { onboarded: true, topics: input.topics } };
+    },
+    recordNewsClick: (input) => {
+      calls.recordClick += 1;
+      return { ok: true, data: { recorded: Boolean(input && input.title) } };
+    },
     isTrusted:
       overrides.isTrusted ||
       ((event) => Boolean(event && event.sender === 'trusted')),
@@ -102,7 +128,7 @@ function setup(overrides = {}) {
 test('ipc: 注册全部业务通道，且不含事件推送通道', () => {
   const { ipcMain } = setup();
   const registered = [...ipcMain.handlers.keys()].sort();
-  assert.equal(registered.length, 13);
+  assert.equal(registered.length, 16);
   assert.deepEqual(registered, [...INVOKE_CHANNELS].sort());
   assert.ok(registered.includes(CHANNELS.OPEN_LOGS));
   assert.equal(CHANNELS.OPEN_LOGS, 'app:openLogs');
@@ -362,6 +388,29 @@ test('ipc: 后端状态、重试与隐藏窗口通道', async () => {
   assert.equal(calls.retry, 1);
   assert.deepEqual(await invoke(CHANNELS.HIDE_WINDOW), { ok: true, data: { hidden: true } });
   assert.equal(calls.hideWindow, 1);
+});
+
+test('ipc: 本地内容偏好与点击记录通道', async () => {
+  const { calls, invoke } = setup();
+  assert.deepEqual(await invoke(CHANNELS.PREFERENCES_GET), {
+    ok: true,
+    data: {
+      onboarded: false,
+      topics: ['ai'],
+      topicCatalog: [{ id: 'ai', label: 'AI 与大模型' }],
+    },
+  });
+  assert.deepEqual(await invoke(CHANNELS.PREFERENCES_SET, { topics: ['ai', 'dev'] }), {
+    ok: true,
+    data: { onboarded: true, topics: ['ai', 'dev'] },
+  });
+  assert.deepEqual(await invoke(CHANNELS.RECORD_NEWS_CLICK, { title: '标题' }), {
+    ok: true,
+    data: { recorded: true },
+  });
+  assert.equal(calls.getPreferences, 1);
+  assert.equal(calls.savePreferences, 1);
+  assert.equal(calls.recordClick, 1);
 });
 
 test('ipc: openLogs 只调用主进程日志能力，失败统一为 LOG_OPEN_FAILED', async () => {

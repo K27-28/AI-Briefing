@@ -8,6 +8,7 @@ import com.team.briefing.domain.BriefingSnapshot;
 import com.team.briefing.domain.NewsItem;
 import com.team.briefing.domain.SourceStatus;
 import com.team.briefing.domain.Weather;
+import com.team.briefing.personalize.PersonalizationService;
 import com.team.briefing.pipeline.CleanedBriefing;
 import com.team.briefing.pipeline.PipelineCandidate;
 import com.team.briefing.pipeline.PipelineService;
@@ -55,15 +56,18 @@ public class OnlineBriefingGenerator {
     private final RssCollector rssCollector;
     private final PipelineService pipelineService;
     private final LlmSummarizer llmSummarizer;
+    private final PersonalizationService personalizationService;
     private final ExecutorService weatherOrchestrator;
 
     public OnlineBriefingGenerator(BriefingProperties properties, WeatherCollector weatherCollector,
-            RssCollector rssCollector, PipelineService pipelineService, LlmSummarizer llmSummarizer) {
+            RssCollector rssCollector, PipelineService pipelineService, LlmSummarizer llmSummarizer,
+            PersonalizationService personalizationService) {
         this.properties = properties;
         this.weatherCollector = weatherCollector;
         this.rssCollector = rssCollector;
         this.pipelineService = pipelineService;
         this.llmSummarizer = llmSummarizer;
+        this.personalizationService = personalizationService;
         this.weatherOrchestrator = Executors.newSingleThreadExecutor(runnable -> {
             Thread thread = new Thread(runnable, "briefing-weather-orchestrator");
             thread.setDaemon(true);
@@ -112,7 +116,7 @@ public class OnlineBriefingGenerator {
         }
 
         CleanedBriefing cleaned = pipelineService.clean(now, slot, fetchResults, weather);
-        List<PipelineCandidate> candidates = cleaned.candidates();
+        List<PipelineCandidate> candidates = personalizationService.rank(cleaned.candidates());
         Integer tokens = null;
         BriefingSnapshot snapshot;
         if (properties.getLlm().isEnabled() && !candidates.isEmpty()) {
@@ -151,7 +155,7 @@ public class OnlineBriefingGenerator {
             }
         } else {
             // llm.enabled=false or no candidates: keep the 8.3 local strategy (no LLM call).
-            snapshot = pipelineService.localSnapshot(cleaned);
+            snapshot = pipelineService.localSnapshot(cleaned, candidates);
         }
 
         long elapsedMs = (System.nanoTime() - startedNanos) / 1_000_000L;

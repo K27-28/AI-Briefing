@@ -20,6 +20,7 @@ const EXPECTED_API_KEYS = [
   'getBackendStatus',
   'getJob',
   'getLatestBriefing',
+  'getPreferences',
   'hideWindow',
   'listTodos',
   'notifyReady',
@@ -27,8 +28,10 @@ const EXPECTED_API_KEYS = [
   'onWindowShown',
   'openExternal',
   'openLogs',
+  'recordNewsClick',
   'refresh',
   'retryBackend',
+  'savePreferences',
   'updateTodo',
 ];
 
@@ -120,6 +123,9 @@ test('preload: 每个业务方法映射到固定 IPC 通道与参数', async () 
     ['retryBackend', [], [CHANNELS.RETRY_BACKEND]],
     ['openLogs', [], [CHANNELS.OPEN_LOGS]],
     ['hideWindow', [], [CHANNELS.HIDE_WINDOW]],
+    ['getPreferences', [], [CHANNELS.PREFERENCES_GET]],
+    ['savePreferences', [{ topics: ['ai'] }], [CHANNELS.PREFERENCES_SET, { topics: ['ai'] }]],
+    ['recordNewsClick', [{ title: '标题' }], [CHANNELS.RECORD_NEWS_CLICK, { title: '标题' }]],
   ];
   const seenChannels = new Set();
   for (const [method, args, expected] of cases) {
@@ -225,13 +231,19 @@ test('main.js: 安全与启动配置符合要求（静态检查）', () => {
   expectPattern(/const WINDOW_WIDTH = 420/, '窗口宽度');
   expectPattern(/const WINDOW_HEIGHT = 680/, '窗口高度');
   expectPattern(/label: '显示卡片'/, '托盘菜单-显示卡片');
+  expectPattern(/label: '开机自启动'/, '托盘菜单-开机自启动');
   expectPattern(/label: '退出'/, '托盘菜单-退出');
+  expectPattern(/getAutoStart\(/, '托盘菜单-读取开机自启动状态');
+  expectPattern(/setAutoStart\(/, '托盘菜单-设置开机自启动状态');
   expectPattern(/TRAY_ICON_PATH/, '托盘图标路径引用');
   expectPattern(/const LOG_FILE_PATH = path\.join\(DATA_DIR, 'logs', 'server\.log'\)/, '固定日志文件路径');
   expectPattern(/function ensureServerLogFile\(\)/, '确保日志文件存在');
   expectPattern(/shell\.openPath\(logPath\)/, '用 shell.openPath 打开日志');
   expectPattern(/if \(envFlag\('BRIEFING_SMOKE_TEST'\)\) return true;/, '冒烟时不拉起外部编辑器');
   expectPattern(/openLogs: \(\) => openServerLog\(\)/, 'IPC 注入 openLogs');
+  expectPattern(/getPreferences: \(\) => getPreferencesForRenderer\(\)/, 'IPC 注入内容偏好读取');
+  expectPattern(/savePreferences: \(input\) => preferencesStore\.save\(input\)/, 'IPC 注入内容偏好保存');
+  expectPattern(/recordNewsClick: \(input\) => preferencesStore\.recordClick\(input\)/, 'IPC 注入新闻点击记录');
 
   // 主进程不得把令牌写进日志/状态
   assert.equal(/console\.(log|error|warn)\([^)]*token/i.test(mainSource), false);

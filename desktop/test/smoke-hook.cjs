@@ -426,6 +426,7 @@ function attach(context) {
       'getBackendStatus',
       'getJob',
       'getLatestBriefing',
+      'getPreferences',
       'hideWindow',
       'listTodos',
       'notifyReady',
@@ -433,8 +434,10 @@ function attach(context) {
       'onWindowShown',
       'openExternal',
       'openLogs',
+      'recordNewsClick',
       'refresh',
       'retryBackend',
+      'savePreferences',
       'updateTodo',
     ].sort();
     assert(JSON.stringify(bridge.keys) === JSON.stringify(expectedKeys), `window.briefing 暴露键不符：${JSON.stringify(bridge.keys)}`);

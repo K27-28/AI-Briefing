@@ -178,16 +178,25 @@ public class PipelineService {
      * summary as the item summary.
      */
     public BriefingSnapshot localSnapshot(CleanedBriefing cleaned) {
-        List<NewsItem> news = new ArrayList<>(cleaned.candidates().size());
-        for (PipelineCandidate candidate : cleaned.candidates()) {
+        return localSnapshot(cleaned, cleaned.candidates());
+    }
+
+    /**
+     * Same local snapshot, but allows the caller to supply a personalized ordering of the
+     * cleaned candidates (for example after local preference/click ranking).
+     */
+    public BriefingSnapshot localSnapshot(CleanedBriefing cleaned, List<PipelineCandidate> candidates) {
+        List<PipelineCandidate> ordered = candidates == null ? List.of() : candidates;
+        List<NewsItem> news = new ArrayList<>(ordered.size());
+        for (PipelineCandidate candidate : ordered) {
             news.add(new NewsItem(candidate.title(), candidate.summary(), candidate.source(),
                     candidate.url(), candidate.publishedAt()));
         }
         String headline;
-        if (cleaned.candidates().isEmpty()) {
+        if (ordered.isEmpty()) {
             headline = TextSanitizer.EMPTY_HEADLINE;
         } else {
-            headline = TextSanitizer.truncate(cleaned.candidates().get(0).title(), MAX_HEADLINE_LENGTH);
+            headline = TextSanitizer.truncate(ordered.get(0).title(), MAX_HEADLINE_LENGTH);
             if (headline.isBlank()) {
                 headline = TextSanitizer.EMPTY_HEADLINE;
             }

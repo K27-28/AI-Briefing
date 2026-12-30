@@ -8,7 +8,7 @@
   "main": "main.js",
   "scripts": {
     "start": "electron .",
-    "test": "node --test test/url-policy.test.mjs test/api-client.test.mjs test/backend-manager.test.mjs test/ipc-handlers.test.mjs test/preload.test.mjs test/format.test.mjs test/runtime-paths.test.mjs test/ui.test.mjs",
+    "test": "node --test test/url-policy.test.mjs test/autostart.test.mjs test/preferences.test.mjs test/api-client.test.mjs test/backend-manager.test.mjs test/ipc-handlers.test.mjs test/preload.test.mjs test/format.test.mjs test/runtime-paths.test.mjs test/ui.test.mjs",
     "test:smoke": "node test/run-smoke.cjs",
     "test:smoke:mock": "node test/run-smoke.cjs --mock",
     "test:smoke:packaged": "node test/run-packaged-smoke.cjs",

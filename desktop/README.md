@@ -20,6 +20,25 @@ $env:ELECTRON_MIRROR = "https://npmmirror.com/mirrors/electron/"
 node node_modules/electron/install.js
 ```
 
+## 开机自启动
+
+右键托盘图标，在菜单中选择“开机自启动”即可切换。该开关写入当前 Windows 用户的登录项。
+开发模式下名称为 `AI Briefing (Dev)`，打包版为 `AI Briefing`；关闭时会移除对应登录项。
+开启后应用按正常启动方式显示卡片，不会静默启动。
+
+## 内容偏好与点击记录
+
+首次启动会显示话题选择弹窗，默认勾选 AI/编程/产品；之后可点击卡片右上角的滑杆图标重新调整。
+偏好保存到 `<BRIEFING_DATA_DIR>/preferences.json`，新闻点击记录追加到同目录的 `interactions.jsonl`。
+
+在线采集生成简报时，本地 Java 后端会按已选话题和近期点击频率对候选新闻排序，再交给本地摘要或 LLM；
+偏好/点击字段不会作为结构化数据发送给模型，但模型会看到已排序的候选列表，列表顺序本身会体现个性化。
+整个过程不依赖推荐服务器；离线 fixture 是固定演示数据，个性化主要作用于启用 `BRIEFING_OFFLINE=false` 后的在线采集模式。
+点击记录只保留标题、摘要与来源，不保存结构化 URL 字段；摘要原文若包含 `https://` 等链接文本，会按文本原样保留。
+点击日志超过 1MB 时会轮转，只保留最近 1000 条；Java 后端每次读取最近 1000 条。
+偏好文件缺失但 `interactions.jsonl` 仍存在时，点击权重仍会参与排序，首次引导不会因此跳过。
+同一篇新闻命中多个已选话题时偏好分会累加；如果全选所有话题，基础偏好分会普遍提高。
+
 ## 界面设计（Anthropic editorial）
 
 桌面卡片采用 **Anthropic 产品设计 / calm frontier editorial** 方向：暖象牙纸面、石板灰结构、克制的 clay 强调与仅作辅助的 muted sky，
@@ -27,7 +46,7 @@ node node_modules/electron/install.js
 
 - **主题与版面（420×680 无边框置顶卡片）**：暖象牙纸面 `#F7F5EF` + 近白 tonal surface `#FCFBF8` + hairline 边框 `#D8D4C9` + 8–14px 柔和圆角；
   不用渐变按钮、玻璃拟态、厚重阴影/发光或旧蓝紫配色，层级由留白、tonal surface 与发丝线建立。
-  自上而下：报头（mono eyebrow + serif 品牌标题 + 右侧日期/slot 副标题 + 克制的隐藏按钮，可拖拽）→ 内容区纵向滚动：
+  自上而下：报头（mono eyebrow + serif 品牌标题 + 右侧日期/slot 副标题 + 克制的内容偏好/隐藏按钮，可拖拽）→ 内容区纵向滚动：
   日期/slot/生成时间 → 天气 metric strip（大号 mono 温度 + 城市/高低温/降水/AQI 三栏 hairline 分隔；不可用时显示说明）→
   serif 关键结论（`今日要点 / THE BRIEF`）→ 晚报待办提醒 note card → 今日要闻（mono 序号/来源/时间 → serif 标题 → sans 摘要 → 内联“查看原文”）→
   数据源状态（细线列表 + 状态点）→ 待办（输入框 + clay 添加按钮、小复选框、内联编辑/删除）→ 固定底栏（mono 更新状态 + clay“立即刷新”按钮）。
@@ -57,7 +76,7 @@ node node_modules/electron/install.js
   `--color-clay-strong #E08A6B` 配深色文字 `--color-on-clay #1B1A18`，danger/warn/ok/sky 同步提亮）。亮/暗两套配色的正文、次要文字、可用按钮与状态色均按 WCAG AA（≥ 4.5:1）核算；禁用/忙碌按钮使用不透明 token（不再整体叠加 opacity）；主按钮禁用态改用中性 tonal surface + muted 文字，与可用 clay 主按钮明确区分；状态文字同样保持 ≥ 4.5:1（WCAG 对禁用控件另有豁免）。
   已用 `nativeTheme.themeSource = 'dark'` 截图核对 tokens 与层级。`main.js` 按 `nativeTheme.shouldUseDarkColors` 设置窗口首帧背景并监听系统主题变化，避免暗色下首帧亮底。
 - **Windows 11 卡片适配**：无边框窗口保持 `roundedCorners: true` 与暖象牙底色，与系统圆角窗口协调；1px 内描边 + 10–14px 组件圆角；
-  报头/底栏贴边、内容区独立纵向滚动（克制的 8px 细滚动条）。不改变窗口尺寸、置顶、失焦隐藏、托盘、IPC 与路径逻辑。
+  报头/底栏贴边、内容区独立纵向滚动（克制的 8px 细滚动条）。不改变窗口尺寸、置顶、失焦隐藏与托盘逻辑；内容偏好/点击记录通过新增的本地 IPC 与文件存储接入。
 - **可访问性**：`:focus-visible` 统一为 clay 描边 2px + `outline-offset: 2px`（按钮、隐藏按钮、新闻条目、输入框、图标按钮）；
   新闻条目支持点击与 Enter/Space 打开原文（仍经 preload → 主进程外链白名单校验）；`prefers-reduced-motion: reduce` 下取消过渡/动画；
   错误/空/加载/禁用态完整；长文本使用 `overflow-wrap: anywhere`、来源状态合理省略；新闻摘要不截断（完整显示后端允许的 300 码点摘要），由内容区纵向滚动承载；中文/数据标签最小字号 11px。
@@ -82,8 +101,10 @@ npm.cmd run test:smoke        # Electron + 真实 Java 后端，同样支持首�
 | `main.js` | 主进程入口：数据目录/AppUserModelId、窗口、托盘、通知、打开固定日志文件、后端托管与 IPC 注册 |
 | `preload.js` | `contextBridge` 暴露有限的 `window.briefing` API（不暴露 `ipcRenderer`/令牌/路径） |
 | `lib/api-client.js` | 原生 `http` 客户端：`X-Briefing-Token`、无 `Origin`、统一包络解析、错误归一化 |
+| `lib/autostart.js` | 开机自启动：封装 Electron 登录项读写，区分打包版/开发期参数，兼容 Windows `launchItems` 状态 |
+| `lib/preferences.js` | 内容偏好与点击记录的本地文件存储、话题目录与输入校验 |
 | `lib/backend-manager.js` | 生成 64 位 hex 令牌、端口预检、启动 Java 子进程、归属确认式就绪探测、stderr 诊断、日志脱敏、超时/退出/重试、传递 `BRIEFING_LLM_PROMPT_PATH` |
-| `lib/ipc-handlers.js` | IPC 通道（含 `app:openLogs`）、入参校验、外链策略调用、通知文案、来源校验（与 Electron 解耦便于单测） |
+| `lib/ipc-handlers.js` | IPC 通道（含内容偏好、点击记录、`app:openLogs`）、入参校验、外链策略调用、通知文案、来源校验（与 Electron 解耦便于单测） |
 | `lib/url-policy.js` | 外链协议白名单（仅 `http:`/`https:`） |
 | `lib/runtime-paths.js` | 开发期/打包期资源路径解析（server jar、fixtures、prompt、bundled JRE、cwd 与显式 env 优先级） |
 | `renderer/` | 原生 HTML/CSS/JS 界面（无框架）；`style.css` 集中管理 `@font-face` 与设计 tokens；`format.js` 为可单测的纯展示逻辑 |
@@ -132,7 +153,9 @@ npm.cmd run test:smoke           # Electron + 真实 Java 后端；jar 不存在
 npm.cmd run test:smoke:packaged  # 打包产物 dist/win-unpacked 端到端冒烟（需先打包）
 ```
 
-- `npm test`（当前 75 项）覆盖：外链白名单（`url-policy`）、API 客户端请求头/无 `Origin`/包络与错误（本地 http 测试 server）、
+- `npm test`（当前 98 项）覆盖：外链白名单（`url-policy`）、API 客户端请求头/无 `Origin`/包络与错误（本地 http 测试 server）、
+  `test/autostart.test.mjs`（打包/开发期登录项参数、Windows `launchItems` 状态匹配与错误回退；开发模式 `launchItems.args` 为空时仍能识别并关闭）、
+  `test/preferences.test.mjs`（本地偏好文件、话题过滤、点击记录字段与输入校验、版本校验、emoji 安全截断、点击日志轮转）与内容偏好/点击 IPC 通道、
   界面设计静态检查（本地 WOFF2 `@font-face`/`font-display: swap`/`unicode-range`/许可文件/无远程 URL/无字体 npm 依赖、
   Anthropic editorial tokens 与字体角色/语义色/暗色 tokens/无渐变旧配色/`focus-visible`/`prefers-reduced-motion`、`main.js` 窗口背景跟随系统亮暗与 `roundedCorners: true`）、
   `test/ui.test.mjs`（亮/暗主题按钮与禁用态对比度计算 ≥ 4.5:1、摘要无行数截断、小标签字号 ≥ 11px、未使用 italic 字体已清理）、
