@@ -310,9 +310,7 @@ function getAutoStartContext() {
 
 function showAutoStartError(message) {
   try {
-    if (Notification.isSupported()) {
-      new Notification({ title: APP_TITLE, body: message }).show();
-    }
+    showReadyNotification({ title: APP_TITLE, body: message });
   } catch {
     /* ignore */
   }

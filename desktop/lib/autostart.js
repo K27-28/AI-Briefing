@@ -47,27 +47,17 @@ function samePath(left, right) {
   return path.win32.normalize(left).toLowerCase() === path.win32.normalize(right).toLowerCase();
 }
 
-function sameArgs(left, right) {
-  const a = Array.isArray(left) ? left : [];
-  const b = Array.isArray(right) ? right : [];
-  if (a.length !== b.length) return false;
-  return a.every((value, index) => String(value).toLowerCase() === String(b[index]).toLowerCase());
-}
-
 /**
  * Windows 上以 launchItems 为准：Electron 45 在已写入登录项时仍可能返回
- * openAtLogin=false，因此按 name/path/args 找到属于本应用的条目，并尊重任务管理器中的禁用状态。
+ * openAtLogin=false，且开发模式的 launchItems[].args 在部分版本上会返回空数组。
+ * name 已经区分打包版/开发版，因此只按 name/path 匹配，并尊重任务管理器中的禁用状态。
  */
 function findWindowsLoginItem(result, context) {
   if (!result || !Array.isArray(result.launchItems)) return false;
   const expected = buildLoginItemSettings(context, true);
   return result.launchItems.some((item) => {
     if (!item || item.enabled === false) return false;
-    return (
-      item.name === expected.name &&
-      samePath(item.path, expected.path) &&
-      sameArgs(item.args, expected.args)
-    );
+    return item.name === expected.name && samePath(item.path, expected.path);
   });
 }
 

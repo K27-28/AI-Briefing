@@ -49,7 +49,9 @@ function fakeApp({ failSet = false, reportOpenAtLogin = null } = {}) {
           ? {
               name: state.settings.name,
               path: state.settings.path,
-              args: state.settings.args || [],
+              // Electron 45.8.2 在 Windows 上实测 launchItems[].args 为空数组，
+              // 即使 setLoginItemSettings 传入了开发期 args。
+              args: [],
               scope: 'user',
               enabled: true,
             }
@@ -118,14 +120,14 @@ test('autostart: Windows 通过 launchItems 识别自己的注册项', () => {
   const matching = {
     name: expected.name,
     path: expected.path,
-    args: expected.args,
+    args: [],
     scope: 'user',
     enabled: true,
   };
 
   assert.equal(getAutoStart(makeApp(matching), devContext), true);
   assert.equal(
-    getAutoStart(makeApp({ ...matching, args: ['C:\\另一份应用'] }), devContext),
+    getAutoStart(makeApp({ ...matching, path: 'C:\\另一个\\electron.exe' }), devContext),
     false,
   );
   assert.equal(
@@ -133,6 +135,16 @@ test('autostart: Windows 通过 launchItems 识别自己的注册项', () => {
     false,
   );
   assert.equal(getAutoStart(makeApp({ ...matching, enabled: false }), devContext), false);
+});
+
+test('autostart: Windows 开发模式 launchItems.args 为空时仍能识别并关闭', () => {
+  const app = fakeApp();
+
+  assert.deepEqual(setAutoStart(app, devContext, true), { ok: true, enabled: true });
+  assert.equal(getAutoStart(app, devContext), true);
+
+  assert.deepEqual(setAutoStart(app, devContext, false), { ok: true, enabled: false });
+  assert.equal(getAutoStart(app, devContext), false);
 });
 
 test('autostart: macOS 使用 openAtLogin 状态', () => {

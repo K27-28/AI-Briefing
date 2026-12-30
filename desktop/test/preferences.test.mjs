@@ -141,6 +141,53 @@ test('preferences: 点击记录拒绝空标题和非法结构', () => {
   }
 });
 
+test('preferences: 忽略未知版本的偏好文件', () => {
+  const { dir, store } = tempStore();
+  try {
+    fs.writeFileSync(
+      path.join(dir, 'preferences.json'),
+      JSON.stringify({ version: 99, onboarded: true, topics: ['science'] }),
+      'utf8',
+    );
+    const data = store.read();
+    assert.equal(data.onboarded, false);
+    assert.deepEqual(data.topics, [...DEFAULT_TOPICS]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('preferences: 文本按 code point 截断，不切开 emoji', () => {
+  const { dir, store } = tempStore();
+  try {
+    // 299 个 a + 1 个 emoji：按 UTF-16 slice(0, 300) 会留下半个代理对。
+    const title = 'a'.repeat(299) + '😀' + 'b';
+    assert.equal(store.recordClick({ title }).ok, true);
+    const line = fs.readFileSync(path.join(dir, 'interactions.jsonl'), 'utf8').trim();
+    const record = JSON.parse(line);
+    assert.equal(record.title, 'a'.repeat(299) + '😀');
+    assert.equal([...record.title].length, 300);
+    assert.equal(record.title.length, 301);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('preferences: 点击日志超过阈值时只保留最近 N 条', () => {
+  const { dir, store } = tempStore({ maxInteractionBytes: 1, maxInteractionEvents: 3 });
+  try {
+    for (let index = 0; index < 5; index += 1) {
+      assert.equal(store.recordClick({ title: `点击 ${index}` }).ok, true);
+    }
+    const lines = fs.readFileSync(path.join(dir, 'interactions.jsonl'), 'utf8').trim().split('\n');
+    assert.equal(lines.length, 3);
+    assert.equal(JSON.parse(lines[0]).title, '点击 2');
+    assert.equal(JSON.parse(lines[2]).title, '点击 4');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('preferences: normalizeTopics 去重并保持已知话题顺序', () => {
   assert.deepEqual(normalizeTopics(['life', 'ai', 'life', 'unknown', null, 2]), ['life', 'ai']);
   assert.deepEqual(normalizeTopics('ai'), []);

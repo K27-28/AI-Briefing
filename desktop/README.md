@@ -32,9 +32,12 @@ node node_modules/electron/install.js
 偏好保存到 `<BRIEFING_DATA_DIR>/preferences.json`，新闻点击记录追加到同目录的 `interactions.jsonl`。
 
 在线采集生成简报时，本地 Java 后端会按已选话题和近期点击频率对候选新闻排序，再交给本地摘要或 LLM；
-偏好与点击记录不会作为数据发送给模型，也不依赖推荐服务器。离线 fixture 是固定演示数据，
-个性化主要作用于启用 `BRIEFING_OFFLINE=false` 后的在线采集模式。
-点击记录只保留标题、摘要与来源，不保存 URL，最多读取最近 1000 条。
+偏好/点击字段不会作为结构化数据发送给模型，但模型会看到已排序的候选列表，列表顺序本身会体现个性化。
+整个过程不依赖推荐服务器；离线 fixture 是固定演示数据，个性化主要作用于启用 `BRIEFING_OFFLINE=false` 后的在线采集模式。
+点击记录只保留标题、摘要与来源，不保存结构化 URL 字段；摘要原文若包含 `https://` 等链接文本，会按文本原样保留。
+点击日志超过 1MB 时会轮转，只保留最近 1000 条；Java 后端每次读取最近 1000 条。
+偏好文件缺失但 `interactions.jsonl` 仍存在时，点击权重仍会参与排序，首次引导不会因此跳过。
+同一篇新闻命中多个已选话题时偏好分会累加；如果全选所有话题，基础偏好分会普遍提高。
 
 ## 界面设计（Anthropic editorial）
 
@@ -150,9 +153,9 @@ npm.cmd run test:smoke           # Electron + 真实 Java 后端；jar 不存在
 npm.cmd run test:smoke:packaged  # 打包产物 dist/win-unpacked 端到端冒烟（需先打包）
 ```
 
-- `npm test`（当前 94 项）覆盖：外链白名单（`url-policy`）、API 客户端请求头/无 `Origin`/包络与错误（本地 http 测试 server）、
-  `test/autostart.test.mjs`（打包/开发期登录项参数、Windows `launchItems` 状态匹配与错误回退）、
-  `test/preferences.test.mjs`（本地偏好文件、话题过滤、点击记录字段与输入校验）与内容偏好/点击 IPC 通道、
+- `npm test`（当前 98 项）覆盖：外链白名单（`url-policy`）、API 客户端请求头/无 `Origin`/包络与错误（本地 http 测试 server）、
+  `test/autostart.test.mjs`（打包/开发期登录项参数、Windows `launchItems` 状态匹配与错误回退；开发模式 `launchItems.args` 为空时仍能识别并关闭）、
+  `test/preferences.test.mjs`（本地偏好文件、话题过滤、点击记录字段与输入校验、版本校验、emoji 安全截断、点击日志轮转）与内容偏好/点击 IPC 通道、
   界面设计静态检查（本地 WOFF2 `@font-face`/`font-display: swap`/`unicode-range`/许可文件/无远程 URL/无字体 npm 依赖、
   Anthropic editorial tokens 与字体角色/语义色/暗色 tokens/无渐变旧配色/`focus-visible`/`prefers-reduced-motion`、`main.js` 窗口背景跟随系统亮暗与 `roundedCorners: true`）、
   `test/ui.test.mjs`（亮/暗主题按钮与禁用态对比度计算 ≥ 4.5:1、摘要无行数截断、小标签字号 ≥ 11px、未使用 italic 字体已清理）、
