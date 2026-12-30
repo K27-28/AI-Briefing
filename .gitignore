@@ -30,6 +30,7 @@ node_modules/
 target/
 dist/
 desktop/build/jre/
+desktop/build/voice/
 
 # Local runtime data and logs
 logs/*

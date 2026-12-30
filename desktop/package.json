@@ -13,6 +13,7 @@
     "test:smoke:mock": "node test/run-smoke.cjs --mock",
     "test:smoke:packaged": "node test/run-packaged-smoke.cjs",
     "generate:jre": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-jre.ps1",
+    "prepare:voice": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/prepare-voice.ps1",
     "package:win": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package-windows.ps1",
     "package:dir": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package-windows.ps1 -DirOnly"
   },
@@ -48,8 +49,20 @@
         "to": "THIRD-PARTY-NOTICES.txt"
       },
       {
-        "from": "lib/voice/sapi-recognize.ps1",
-        "to": "voice/sapi-recognize.ps1"
+        "from": "third-party",
+        "to": "third-party"
+      },
+      {
+        "from": "lib/voice/recognize.ps1",
+        "to": "voice/recognize.ps1"
+      },
+      {
+        "from": "build/voice/bin",
+        "to": "voice/bin"
+      },
+      {
+        "from": "build/voice/model",
+        "to": "voice/model"
       },
       {
         "from": "../server/target/briefing-server-0.1.0.jar",

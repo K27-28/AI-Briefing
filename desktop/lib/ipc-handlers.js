@@ -32,6 +32,7 @@ const CHANNELS = Object.freeze({
   // 主进程 -> 渲染进程的推送通道
   BACKEND_STATUS_EVENT: 'backend:status',
   WINDOW_SHOWN_EVENT: 'app:shown',
+  VOICE_STATE_EVENT: 'voice:state',
 });
 
 const NOTIFICATION_TITLE = '简报已更新';
@@ -187,7 +188,8 @@ function buildReadyNotification(payload) {
  * @param {() => object} deps.getPreferences 读取本地内容偏好与话题目录
  * @param {(input: unknown) => object} deps.savePreferences 保存本地内容偏好
  * @param {(input: unknown) => object} deps.recordNewsClick 追加本地新闻点击记录
- * @param {{listen: () => Promise<object>, cancel: () => boolean}} [deps.voice] 语音键入管理器（返回统一包络）
+ * @param {{listen: (options?: {onReady?: () => void}) => Promise<object>, cancel: () => boolean}} [deps.voice] 语音键入管理器（返回统一包络）
+ * @param {(state: 'listening') => void} [deps.notifyVoiceState] 语音状态推送（仅固定字符串）
  */
 function createIpcHandlers(deps) {
   const {
@@ -202,6 +204,7 @@ function createIpcHandlers(deps) {
     savePreferences,
     recordNewsClick,
     voice,
+    notifyVoiceState,
   } = deps;
 
   return {
@@ -235,7 +238,15 @@ function createIpcHandlers(deps) {
       if (!voice || typeof voice.listen !== 'function') {
         return fail('VOICE_UNAVAILABLE', '语音输入暂不可用，请稍后重试或手动输入');
       }
-      const result = await voice.listen();
+      const onReady = () => {
+        if (typeof notifyVoiceState !== 'function') return;
+        try {
+          notifyVoiceState('listening');
+        } catch {
+          /* 状态推送失败不影响识别 */
+        }
+      };
+      const result = await voice.listen({ onReady });
       if (result && typeof result === 'object' && typeof result.ok === 'boolean') {
         if (result.ok) return result;
         if (

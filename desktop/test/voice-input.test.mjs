@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
@@ -13,15 +14,20 @@ const {
   VoiceInputManager,
   DEFAULT_TIMEOUT_MS,
   MAX_TRANSCRIPT_LENGTH,
+  TEMP_PREFIX,
   ERROR_MESSAGES,
   sanitizeTranscript,
   parseEngineOutput,
   buildChildEnv,
+  cleanupStaleVoiceTempDirs,
 } = require('../lib/voice-input.js');
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const SCRIPT_PATH = path.resolve(__dirname, '..', 'lib', 'voice', 'sapi-recognize.ps1');
+const SCRIPT_PATH = path.resolve(__dirname, '..', 'lib', 'voice', 'recognize.ps1');
 const FIXTURE_SCRIPT = path.resolve(__dirname, 'fixtures', 'voice-ok.ps1');
+const ENGINE_DIR = 'C:\\Program Files\\AI Briefing\\resources\\voice';
+const TEMP_DIR = 'C:\\Temp\\briefing-voice-test';
+const TEMP_WAV = path.join(TEMP_DIR, 'audio.wav');
 
 class FakeChild extends EventEmitter {
   constructor() {
@@ -40,6 +46,7 @@ class FakeChild extends EventEmitter {
 function makeManager(overrides = {}) {
   const spawned = [];
   const logs = [];
+  const removedTemps = [];
   const spawnFn =
     overrides.spawn ||
     ((command, args, options) => {
@@ -50,14 +57,20 @@ function makeManager(overrides = {}) {
   // 显式注入的 PowerShell 路径（单测/调用方负责）；空值走失败关闭逻辑
   const manager = new VoiceInputManager({
     scriptPath: SCRIPT_PATH,
+    engineDir: ENGINE_DIR,
     powershellPath: 'powershell.exe',
     platform: 'win32',
     spawn: spawnFn,
     fs: { existsSync: () => true },
     logger: { warn: (msg) => logs.push(String(msg)) },
+    createTempWav: () => ({ dir: TEMP_DIR, wavPath: TEMP_WAV }),
+    removeTempWav: (dir) => {
+      removedTemps.push(dir);
+      return true;
+    },
     ...overrides,
   });
-  return { manager, spawned, logs };
+  return { manager, spawned, logs, removedTemps };
 }
 
 test('voice-input: sanitizeTranscript 清洗空白/控制字符并按码点截断', () => {
@@ -86,6 +99,12 @@ test('voice-input: parseEngineOutput 解析成功/失败/警告前缀输出', ()
   assert.equal(noisy.text, '整理会议纪要');
   assert.equal('confidence' in noisy, false);
 
+  // 就绪事件行（{"event":"ready"}）不影响最终结果解析
+  const withReady = parseEngineOutput('{"event":"ready"}\n{"ok":true,"text":"买牛奶和鸡蛋"}');
+  assert.equal(withReady.ok, true);
+  assert.equal(withReady.text, '买牛奶和鸡蛋');
+  assert.deepEqual(parseEngineOutput('{"event":"ready"}\n'), { ok: false, code: 'ENGINE_ERROR' });
+
   assert.deepEqual(parseEngineOutput('{"ok":true,"text":"   "}'), { ok: false, code: 'NO_SPEECH' });
   assert.deepEqual(parseEngineOutput('{"ok":false,"code":"NO_AUDIO_DEVICE"}'), {
     ok: false,
@@ -98,13 +117,14 @@ test('voice-input: parseEngineOutput 解析成功/失败/警告前缀输出', ()
   assert.deepEqual(parseEngineOutput('{"ok":true,"text":123}'), { ok: false, code: 'NO_SPEECH' });
 });
 
-test('voice-input: 禁用/非 Windows/脚本缺失时直接返回错误且不 spawn', async () => {
+test('voice-input: 禁用/非 Windows/脚本缺失/引擎目录缺失时不 spawn', async () => {
   const disabled = makeManager({ disabled: true });
   assert.deepEqual(await disabled.manager.listen(), {
     ok: false,
     error: { code: 'VOICE_DISABLED', message: ERROR_MESSAGES.VOICE_DISABLED },
   });
   assert.equal(disabled.spawned.length, 0);
+  assert.equal(disabled.removedTemps.length, 0);
 
   const mac = makeManager({ platform: 'darwin' });
   assert.equal((await mac.manager.listen()).error.code, 'VOICE_UNSUPPORTED');
@@ -117,6 +137,11 @@ test('voice-input: 禁用/非 Windows/脚本缺失时直接返回错误且不 sp
   const emptyPath = makeManager({ scriptPath: '' });
   assert.equal((await emptyPath.manager.listen()).error.code, 'VOICE_UNAVAILABLE');
 
+  // 缺少本地识别引擎目录时失败关闭，不启动子进程
+  const noEngine = makeManager({ engineDir: '' });
+  assert.equal((await noEngine.manager.listen()).error.code, 'VOICE_UNAVAILABLE');
+  assert.equal(noEngine.spawned.length, 0);
+
   // 找不到可信 System32 PowerShell 时失败关闭，不回退 PATH 查找
   const noPowerShell = makeManager({ powershellPath: null });
   assert.equal((await noPowerShell.manager.listen()).error.code, 'VOICE_UNAVAILABLE');
@@ -126,6 +151,7 @@ test('voice-input: 禁用/非 Windows/脚本缺失时直接返回错误且不 sp
   let defaultSpawnCalled = false;
   const noInjected = new VoiceInputManager({
     scriptPath: SCRIPT_PATH,
+    engineDir: ENGINE_DIR,
     platform: 'win32',
     fs: { existsSync: () => true },
     spawn: () => {
@@ -137,8 +163,24 @@ test('voice-input: 禁用/非 Windows/脚本缺失时直接返回错误且不 sp
   assert.equal(defaultSpawnCalled, false);
 });
 
-test('voice-input: 成功路径启动 PowerShell 识别脚本并返回清洗后的文本', async () => {
-  const { manager, spawned } = makeManager();
+test('voice-input: 无法创建临时目录时返回 VOICE_FAILED 且不 spawn', async () => {
+  const { manager, spawned } = makeManager({
+    createTempWav: () => {
+      throw new Error('mkdtemp failed: SECRET_PATH');
+    },
+  });
+  const res = await manager.listen();
+  assert.equal(res.error.code, 'VOICE_FAILED');
+  assert.equal(res.error.message.includes('SECRET'), false);
+  assert.equal(spawned.length, 0);
+
+  const badShape = makeManager({ createTempWav: () => ({ dir: '', wavPath: '' }) });
+  assert.equal((await badShape.manager.listen()).error.code, 'VOICE_FAILED');
+  assert.equal(badShape.spawned.length, 0);
+});
+
+test('voice-input: 成功路径启动 PowerShell 识别脚本、传入引擎与临时 WAV 参数并清理临时目录', async () => {
+  const { manager, spawned, removedTemps } = makeManager();
   const pending = manager.listen();
   assert.equal(manager.isActive(), true);
   assert.equal(spawned.length, 1);
@@ -149,6 +191,8 @@ test('voice-input: 成功路径启动 PowerShell 识别脚本并返回清洗后�
   assert.ok(args.includes('-ExecutionPolicy'));
   assert.ok(args.includes('Bypass'));
   assert.equal(args[args.indexOf('-File') + 1], SCRIPT_PATH);
+  assert.equal(args[args.indexOf('-EngineDir') + 1], ENGINE_DIR);
+  assert.equal(args[args.indexOf('-TempWavPath') + 1], TEMP_WAV);
   assert.equal(options.windowsHide, true);
   assert.equal(typeof options.env, 'object');
   assert.equal(Object.prototype.hasOwnProperty.call(options.env, 'DEEPSEEK_API_KEY'), false);
@@ -163,6 +207,7 @@ test('voice-input: 成功路径启动 PowerShell 识别脚本并返回清洗后�
   assert.deepEqual(result, { ok: true, data: { text: '写周报 明天交', confidence: 0.75 } });
   assert.equal(manager.isActive(), false);
   assert.equal(manager.child, null);
+  assert.deepEqual(removedTemps, [TEMP_DIR]);
 
   // 可注入 PowerShell 绝对路径（主进程传入 System32 路径）
   const custom = makeManager({ powershellPath: 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe' });
@@ -172,18 +217,61 @@ test('voice-input: 成功路径启动 PowerShell 识别脚本并返回清洗后�
   custom.spawned[0].child.stdout.end();
   custom.spawned[0].child.emit('close', 0);
   assert.equal((await customPending).ok, true);
+  assert.deepEqual(custom.removedTemps, [TEMP_DIR]);
 });
 
-test('voice-input: 引擎错误码映射为固定中文文案，不泄露 stderr', async () => {
+test('voice-input: 脚本输出就绪标记时回调 onReady 一次，回调异常不影响识别', async () => {
+  {
+    const { manager, spawned } = makeManager();
+    let ready = 0;
+    const pending = manager.listen({
+      onReady: () => {
+        ready += 1;
+      },
+    });
+    const child = spawned[0].child;
+    // 标记跨 chunk 到达也能识别
+    child.stdout.write('{"event":');
+    assert.equal(ready, 0);
+    child.stdout.write('"ready"}\n');
+    assert.equal(ready, 1);
+    child.stdout.write('{"event":"ready"}\n');
+    assert.equal(ready, 1, '同一会话只回调一次');
+    child.stdout.write('{"ok":true,"text":"写周报"}');
+    child.stdout.end();
+    child.emit('close', 0);
+    const res = await pending;
+    assert.equal(res.ok, true);
+    assert.equal(ready, 1);
+  }
+  {
+    const { manager, spawned } = makeManager();
+    let ready = 0;
+    const pending = manager.listen({
+      onReady: () => {
+        ready += 1;
+        throw new Error('SECRET_READY_ERROR');
+      },
+    });
+    spawned[0].child.stdout.write('{"event":"ready"}\n{"ok":true,"text":"买牛奶"}');
+    spawned[0].child.stdout.end();
+    spawned[0].child.emit('close', 0);
+    const res = await pending;
+    assert.equal(ready, 1);
+    assert.deepEqual(res, { ok: true, data: { text: '买牛奶' } });
+  }
+});
+
+test('voice-input: 引擎错误码映射为固定中文文案，不泄露 stderr，且清理临时目录', async () => {
   const cases = [
-    ['NO_ZH_RECOGNIZER', 'VOICE_NO_RECOGNIZER'],
+    ['MODEL_MISSING', 'VOICE_MODEL_MISSING'],
     ['NO_AUDIO_DEVICE', 'VOICE_NO_AUDIO'],
     ['NO_SPEECH', 'VOICE_NO_SPEECH'],
     ['ENGINE_ERROR', 'VOICE_FAILED'],
     ['SOMETHING_UNKNOWN', 'VOICE_FAILED'],
   ];
   for (const [engineCode, expectedCode] of cases) {
-    const { manager, spawned } = makeManager();
+    const { manager, spawned, removedTemps } = makeManager();
     const pending = manager.listen();
     const child = spawned[0].child;
     child.stderr.write('SECRET_STDERR C:\\Users\\someone\\private');
@@ -196,12 +284,13 @@ test('voice-input: 引擎错误码映射为固定中文文案，不泄露 stderr
     assert.equal(res.error.message, ERROR_MESSAGES[expectedCode]);
     assert.equal(res.error.message.includes('SECRET_STDERR'), false);
     assert.equal(res.error.message.includes('C:\\'), false);
+    assert.deepEqual(removedTemps, [TEMP_DIR], `引擎错误 ${engineCode} 后应清理临时目录`);
   }
 });
 
-test('voice-input: 异常退出/畸形输出/spawn 失败/子进程 error 统一为 VOICE_FAILED 且日志脱敏', async () => {
+test('voice-input: 异常退出/畸形输出/spawn 失败/子进程 error 统一为 VOICE_FAILED、日志脱敏并清理临时目录', async () => {
   {
-    const { manager, spawned, logs } = makeManager();
+    const { manager, spawned, logs, removedTemps } = makeManager();
     const pending = manager.listen();
     spawned[0].child.stdout.write('SECRET_TRANSCRIPT_写周报');
     spawned[0].child.stdout.end();
@@ -214,17 +303,19 @@ test('voice-input: 异常退出/畸形输出/spawn 失败/子进程 error 统一
       assert.equal(line.includes('SECRET'), false);
       assert.equal(line.includes('写周报'), false);
     }
+    assert.deepEqual(removedTemps, [TEMP_DIR]);
   }
   {
-    const { manager, spawned } = makeManager();
+    const { manager, spawned, removedTemps } = makeManager();
     const pending = manager.listen();
     spawned[0].child.stdout.write('<html>bad</html>');
     spawned[0].child.stdout.end();
     spawned[0].child.emit('close', 0);
     assert.equal((await pending).error.code, 'VOICE_FAILED');
+    assert.deepEqual(removedTemps, [TEMP_DIR]);
   }
   {
-    const { manager } = makeManager({
+    const { manager, removedTemps } = makeManager({
       spawn: () => {
         throw new Error('spawn ENOENT');
       },
@@ -232,30 +323,64 @@ test('voice-input: 异常退出/畸形输出/spawn 失败/子进程 error 统一
     const res = await manager.listen();
     assert.equal(res.error.code, 'VOICE_FAILED');
     assert.equal(res.error.message.includes('ENOENT'), false);
+    assert.deepEqual(removedTemps, [TEMP_DIR], 'spawn 抛错时也要清理临时目录');
   }
   {
-    const { manager, spawned, logs } = makeManager();
+    const { manager, removedTemps } = makeManager({
+      spawn: () => null,
+    });
+    const res = await manager.listen();
+    assert.equal(res.error.code, 'VOICE_FAILED');
+    assert.deepEqual(removedTemps, [TEMP_DIR]);
+  }
+  {
+    const { manager, spawned, logs, removedTemps } = makeManager();
     const pending = manager.listen();
     spawned[0].child.emit('error', new Error('SECRET_ERROR'));
     const res = await pending;
     assert.equal(res.error.code, 'VOICE_FAILED');
     assert.equal(res.error.message.includes('SECRET'), false);
     assert.ok(logs.every((line) => line.startsWith('[voice]') && !line.includes('SECRET')));
+    assert.deepEqual(removedTemps, [TEMP_DIR]);
   }
 });
 
-test('voice-input: stdout 过大时终止并返回 VOICE_FAILED', async () => {
-  const { manager, spawned } = makeManager();
+test('voice-input: 临时目录首次删除失败时在 close 或延迟定时器中重试清理', async () => {
+  {
+    let calls = 0;
+    const removed = [];
+    const { manager, spawned } = makeManager({
+      removeTempWav: (dir) => {
+        calls += 1;
+        removed.push(dir);
+        return calls >= 2;
+      },
+    });
+    const pending = manager.listen();
+    // 超时先 finish（首次清理失败→安排重试），随后 kill 触发 close 再次清理
+    // 为可控地触发 close，这里直接调用 cancel 走同一路径。
+    assert.equal(manager.cancel(), true);
+    const res = await pending;
+    assert.equal(res.error.code, 'VOICE_CANCELLED');
+    assert.equal(spawned[0].child.killed, true);
+    assert.ok(calls >= 2, '取消后应在 close 时再次尝试清理临时目录');
+    assert.ok(removed.every((dir) => dir === TEMP_DIR));
+  }
+});
+
+test('voice-input: stdout 过大时终止并返回 VOICE_FAILED 且清理临时目录', async () => {
+  const { manager, spawned, removedTemps } = makeManager();
   const pending = manager.listen();
   const child = spawned[0].child;
   child.stdout.write('x'.repeat(70 * 1024));
   const res = await pending;
   assert.equal(res.error.code, 'VOICE_FAILED');
   assert.equal(child.killed, true);
+  assert.deepEqual(removedTemps, [TEMP_DIR]);
 });
 
-test('voice-input: 取消当前会话返回 VOICE_CANCELLED、杀死子进程且可重新开始', async () => {
-  const { manager, spawned } = makeManager();
+test('voice-input: 取消当前会话返回 VOICE_CANCELLED、杀死子进程、清理临时目录且可重新开始', async () => {
+  const { manager, spawned, removedTemps } = makeManager();
   assert.equal(manager.cancel(), false, '没有会话时 cancel 返回 false');
   const pending = manager.listen();
   assert.equal(manager.cancel(), true);
@@ -265,6 +390,7 @@ test('voice-input: 取消当前会话返回 VOICE_CANCELLED、杀死子进程且
   assert.equal(res.error.message, ERROR_MESSAGES.VOICE_CANCELLED);
   assert.equal(manager.isActive(), false);
   assert.equal(manager.cancel(), false, '重复 cancel 返回 false');
+  assert.deepEqual(removedTemps, [TEMP_DIR]);
 
   const next = manager.listen();
   assert.equal(spawned.length, 2);
@@ -272,26 +398,71 @@ test('voice-input: 取消当前会话返回 VOICE_CANCELLED、杀死子进程且
   spawned[1].child.stdout.end();
   spawned[1].child.emit('close', 0);
   assert.deepEqual(await next, { ok: true, data: { text: '第二次' } });
+  assert.equal(removedTemps.length, 2);
 });
 
-test('voice-input: 同一时间只允许一个会话，超时杀进程并返回 VOICE_TIMEOUT', async () => {
+test('voice-input: 同一时间只允许一个会话，超时杀进程、清理临时目录并返回 VOICE_TIMEOUT', async () => {
   {
-    const { manager, spawned } = makeManager();
+    const { manager, spawned, removedTemps } = makeManager();
     const first = manager.listen();
     const second = await manager.listen();
     assert.equal(second.error.code, 'VOICE_BUSY');
     assert.equal(spawned.length, 1);
+    // 忙时拒绝的请求不应创建或清理临时目录
+    assert.equal(removedTemps.length, 0);
     manager.cancel();
     await first;
+    assert.deepEqual(removedTemps, [TEMP_DIR]);
   }
   {
-    const { manager, spawned } = makeManager({ timeoutMs: 30 });
+    const { manager, spawned, removedTemps } = makeManager({ timeoutMs: 30 });
     const pending = manager.listen();
     const res = await pending;
     assert.equal(res.error.code, 'VOICE_TIMEOUT');
     assert.equal(res.error.message, ERROR_MESSAGES.VOICE_TIMEOUT);
     assert.equal(spawned[0].child.killed, true);
     assert.equal(manager.isActive(), false);
+    assert.deepEqual(removedTemps, [TEMP_DIR]);
+  }
+});
+
+test('voice-input: 清理遗留临时目录仅删除超过时限的 briefing-voice-* 目录', () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'briefing-voice-cleanup-test-'));
+  try {
+    const now = Date.now();
+    const oldDir = path.join(base, `${TEMP_PREFIX}old`);
+    const newDir = path.join(base, `${TEMP_PREFIX}new`);
+    const oldFile = path.join(base, `${TEMP_PREFIX}file.wav`);
+    const newFile = path.join(base, `${TEMP_PREFIX}new.wav`);
+    const otherOldDir = path.join(base, 'other-prefix-old');
+    const oldUnrelatedFile = path.join(base, 'other-file.wav');
+    fs.mkdirSync(oldDir);
+    fs.mkdirSync(newDir);
+    fs.mkdirSync(otherOldDir);
+    fs.writeFileSync(oldFile, 'x');
+    fs.writeFileSync(newFile, 'x');
+    fs.writeFileSync(oldUnrelatedFile, 'x');
+    fs.writeFileSync(path.join(oldDir, 'audio.wav'), 'x');
+    const oldTime = new Date(now - 2 * 60 * 60 * 1000);
+    for (const entry of [oldDir, otherOldDir, oldFile, oldUnrelatedFile]) {
+      fs.utimesSync(entry, oldTime, oldTime);
+    }
+
+    const removed = cleanupStaleVoiceTempDirs({ tmpDir: base, maxAgeMs: 60 * 60 * 1000, now });
+    assert.equal(removed, 2);
+    assert.equal(fs.existsSync(oldDir), false, '超过 1 小时的同前缀目录应被删除');
+    assert.equal(fs.existsSync(oldFile), false, '超过 1 小时的同前缀文件应被删除');
+    assert.equal(fs.existsSync(newDir), true, '未超时的目录不应删除');
+    assert.equal(fs.existsSync(newFile), true, '未超时的文件不应删除');
+    assert.equal(fs.existsSync(otherOldDir), true, '非 briefing-voice- 前缀目录不应删除');
+    assert.equal(fs.existsSync(oldUnrelatedFile), true, '非 briefing-voice- 前缀文件不应删除');
+
+    // 无效/不存在的目录静默返回 0
+    assert.equal(cleanupStaleVoiceTempDirs({ tmpDir: path.join(base, 'missing') }), 0);
+    assert.equal(cleanupStaleVoiceTempDirs({ tmpDir: base, fsm: null, fs: { readdirSync: () => { throw new Error('denied'); } } }), 0);
+    assert.equal(cleanupStaleVoiceTempDirs(null), 0);
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
   }
 });
 
@@ -303,23 +474,33 @@ test('voice-input: 子进程环境白名单不继承 API key 或 BRIEFING_* 变�
     DEEPSEEK_API_KEY: 'secret-deepseek',
     BRIEFING_LLM_API_KEY: 'secret-llm',
     BRIEFING_VOICE_SCRIPT: 'C:\\evil.ps1',
+    BRIEFING_VOICE_ENGINE_DIR: 'C:\\evil-engine',
     BRIEFING_DISABLE_VOICE: '0',
     RANDOM_USER_VAR: 'x',
   });
   assert.equal(env.SystemRoot, 'C:\\Windows');
   assert.equal(env.PATH, 'C:\\Windows\\System32');
   assert.equal(env.TEMP, 'C:\\Temp');
-  for (const key of ['DEEPSEEK_API_KEY', 'BRIEFING_LLM_API_KEY', 'BRIEFING_VOICE_SCRIPT', 'BRIEFING_DISABLE_VOICE', 'RANDOM_USER_VAR']) {
+  for (const key of [
+    'DEEPSEEK_API_KEY',
+    'BRIEFING_LLM_API_KEY',
+    'BRIEFING_VOICE_SCRIPT',
+    'BRIEFING_VOICE_ENGINE_DIR',
+    'BRIEFING_DISABLE_VOICE',
+    'RANDOM_USER_VAR',
+  ]) {
     assert.equal(Object.prototype.hasOwnProperty.call(env, key), false, `${key} 不应传给识别子进程`);
   }
   assert.deepEqual(buildChildEnv(null), {});
   assert.deepEqual(buildChildEnv({ A: 1, SystemRoot: 'C:\\Windows' }), { SystemRoot: 'C:\\Windows' });
 });
 
-test('voice-input: 真实 PowerShell 测试脚本端到端识别（不依赖麦克风，仅 Windows）', { skip: process.platform !== 'win32' }, async () => {
+test('voice-input: 真实 PowerShell 测试脚本端到端识别与临时目录清理（不依赖麦克风/引擎，仅 Windows）', { skip: process.platform !== 'win32' }, async () => {
   assert.equal(fs.existsSync(FIXTURE_SCRIPT), true);
+  const before = new Set(fs.readdirSync(os.tmpdir()).filter((name) => name.startsWith(TEMP_PREFIX)));
   const manager = new VoiceInputManager({
     scriptPath: FIXTURE_SCRIPT,
+    engineDir: ENGINE_DIR,
     powershellPath: path.join(
       process.env.SystemRoot || 'C:\\Windows',
       'System32',
@@ -331,13 +512,21 @@ test('voice-input: 真实 PowerShell 测试脚本端到端识别（不依赖麦�
     timeoutMs: 15000,
     logger: { warn: () => {} },
   });
-  const res = await manager.listen();
+  let readyCount = 0;
+  const res = await manager.listen({
+    onReady: () => {
+      readyCount += 1;
+    },
+  });
   assert.equal(res.ok, true, `应识别成功：${JSON.stringify(res)}`);
   assert.equal(res.data.text, '语音录入测试待办');
   assert.equal(res.data.confidence, 0.9);
+  assert.equal(readyCount, 1, '测试脚本输出的就绪标记应触发 onReady 一次');
+  const leftovers = fs.readdirSync(os.tmpdir()).filter((name) => name.startsWith(TEMP_PREFIX) && !before.has(name));
+  assert.deepEqual(leftovers, [], '识别结束后不应遗留 briefing-voice-* 临时目录');
 });
 
-test('voice-input: SAPI 脚本通过 PowerShell AST 语法解析（仅 Windows）', { skip: process.platform !== 'win32' }, () => {
+test('voice-input: 识别脚本通过 PowerShell AST 语法解析（仅 Windows）', { skip: process.platform !== 'win32' }, () => {
   const ps = path.join(
     process.env.SystemRoot || 'C:\\Windows',
     'System32',
@@ -357,14 +546,26 @@ test('voice-input: SAPI 脚本通过 PowerShell AST 语法解析（仅 Windows�
   assert.equal(res.status, 0, `PowerShell 语法解析失败：${res.stderr || (res.error && res.error.message)}`);
 });
 
-test('voice-input: SAPI 脚本为纯 ASCII、仅调用本地 System.Speech、无网络/落盘调用', () => {
+test('voice-input: 识别脚本为纯 ASCII、使用本地 sherpa-onnx 与 waveIn、无网络调用且清理临时 WAV', () => {
   const script = fs.readFileSync(SCRIPT_PATH, 'utf8');
   assert.equal(/^[\x00-\x7f]*$/.test(script), true, '脚本必须为 ASCII，避免 Windows PowerShell 5.1 编码问题');
-  assert.match(script, /Add-Type -AssemblyName System\.Speech/);
-  assert.match(script, /SetInputToDefaultAudioDevice/);
-  assert.match(script, /DictationGrammar/);
+  assert.match(script, /sherpa-onnx-offline\.exe/);
+  assert.match(script, /--zipformer-ctc-model=/);
+  assert.match(script, /model\.int8\.onnx/);
+  assert.match(script, /tokens\.txt/);
+  assert.match(script, /waveInOpen/);
+  assert.match(script, /WAVE_MAPPER/);
   assert.match(script, /InitialSilenceTimeoutMs = 5000/);
-  assert.match(script, /BabbleTimeoutMs = 4000/);
+  assert.match(script, /MaxRecordMs = 8000/);
+  assert.match(script, /Remove-Item -Path \$tempWav -Force/);
+  assert.match(script, /Remove-Item -LiteralPath \$engineTempWav -Force/);
+  assert.match(script, /Push-Location -LiteralPath \$enginePath/);
+  assert.match(script, /Write-Ready/);
+  assert.ok(script.includes('{"event":"ready"}'), '脚本应在开始录音前输出就绪标记行');
+  assert.match(script, /--tokens=model\\tokens\.txt/);
+  assert.match(script, /--zipformer-ctc-model=model\\model\.int8\.onnx/);
+  assert.match(script, /finally \{/);
+  assert.equal(script.includes('System.Speech'), false, '不应再使用旧版 SAPI 引擎');
   for (const forbidden of [
     'Invoke-WebRequest',
     'Invoke-RestMethod',
@@ -378,7 +579,6 @@ test('voice-input: SAPI 脚本为纯 ASCII、仅调用本地 System.Speech、无
     'Out-File',
     'Set-Content',
     'Add-Content',
-    'System.IO.File',
     'http://',
     'https://',
   ]) {
@@ -387,9 +587,11 @@ test('voice-input: SAPI 脚本为纯 ASCII、仅调用本地 System.Speech、无
 });
 
 test('voice-input: 默认超时常量与错误文案表完整', () => {
-  assert.equal(DEFAULT_TIMEOUT_MS, 12000);
+  assert.equal(DEFAULT_TIMEOUT_MS, 20000);
   assert.equal(MAX_TRANSCRIPT_LENGTH, 500);
   assert.equal(Object.keys(ERROR_MESSAGES).length, 10);
+  assert.ok(ERROR_MESSAGES.VOICE_MODEL_MISSING);
+  assert.equal('VOICE_NO_RECOGNIZER' in ERROR_MESSAGES, false);
   for (const message of Object.values(ERROR_MESSAGES)) {
     assert.ok(typeof message === 'string' && message.length > 0);
   }

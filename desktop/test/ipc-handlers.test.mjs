@@ -16,7 +16,10 @@ const {
 } = require('../lib/ipc-handlers.js');
 
 const INVOKE_CHANNELS = Object.values(CHANNELS).filter(
-  (channel) => channel !== CHANNELS.BACKEND_STATUS_EVENT && channel !== CHANNELS.WINDOW_SHOWN_EVENT,
+  (channel) =>
+    channel !== CHANNELS.BACKEND_STATUS_EVENT &&
+    channel !== CHANNELS.WINDOW_SHOWN_EVENT &&
+    channel !== CHANNELS.VOICE_STATE_EVENT,
 );
 
 function setup(overrides = {}) {
@@ -32,6 +35,7 @@ function setup(overrides = {}) {
     recordClick: 0,
     voiceListen: 0,
     voiceCancel: 0,
+    voiceState: [],
   };
   const defaultApi = {
     getLatestBriefing: async (...args) => {
@@ -124,6 +128,10 @@ function setup(overrides = {}) {
               return overrides.voiceCancelResult !== undefined ? overrides.voiceCancelResult : true;
             },
           },
+    notifyVoiceState: (state) => {
+      calls.voiceState.push(state);
+      if (overrides.notifyVoiceStateThrows) throw new Error('SECRET_VOICE_STATE');
+    },
     isTrusted:
       overrides.isTrusted ||
       ((event) => Boolean(event && event.sender === 'trusted')),
@@ -586,6 +594,36 @@ test('ipc: 语音键入通道返回统一包络，取消结果布尔归一化，
     assert.equal(failed.error.code, 'INTERNAL_ERROR');
     assert.equal(JSON.stringify(failed).includes('SECRET'), false);
     assert.deepEqual(await invoke(CHANNELS.VOICE_CANCEL), { ok: true, data: { cancelled: false } });
+  }
+  {
+    // 语音管理器在真正开始录音时通过 onReady 通知，IPC 只推送固定 'listening' 状态
+    const { calls, invoke } = setup({
+      voice: {
+        listen: async (options) => {
+          assert.equal(typeof options.onReady, 'function');
+          options.onReady();
+          return { ok: true, data: { text: '明天交周报' } };
+        },
+        cancel: () => true,
+      },
+    });
+    assert.deepEqual(await invoke(CHANNELS.VOICE_START), { ok: true, data: { text: '明天交周报' } });
+    assert.deepEqual(calls.voiceState, ['listening']);
+    assert.equal(CHANNELS.VOICE_STATE_EVENT, 'voice:state');
+
+    // 状态推送抛错不影响识别结果
+    const throwing = setup({
+      notifyVoiceStateThrows: true,
+      voice: {
+        listen: async (options) => {
+          options.onReady();
+          return { ok: true, data: { text: '买牛奶' } };
+        },
+        cancel: () => true,
+      },
+    });
+    assert.deepEqual(await throwing.invoke(CHANNELS.VOICE_START), { ok: true, data: { text: '买牛奶' } });
+    assert.deepEqual(throwing.calls.voiceState, ['listening']);
   }
 });
 

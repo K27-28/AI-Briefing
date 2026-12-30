@@ -1189,7 +1189,7 @@
     els.todoVoice.setAttribute('aria-pressed', listening ? 'true' : 'false');
     const label = listening ? '停止语音输入' : '语音输入待办';
     els.todoVoice.setAttribute('aria-label', label);
-    els.todoVoice.title = listening ? '停止语音输入' : '语音输入（Windows 本地识别）';
+    els.todoVoice.title = listening ? '停止语音输入' : '语音输入（本地离线识别）';
     els.todoVoice.disabled = state.creatingTodo;
     if (state.voiceStopping) els.todoVoice.setAttribute('aria-disabled', 'true');
     else els.todoVoice.removeAttribute('aria-disabled');
@@ -1266,7 +1266,7 @@
     state.voiceListening = true;
     state.voiceStopping = false;
     renderVoiceButton();
-    setVoiceStatus('正在聆听，请说话…（再点一次麦克风停止）');
+    setVoiceStatus('正在准备麦克风…（再点一次麦克风停止）');
 
     const res = await safeCall(() => api.startVoiceInput());
     state.voiceListening = false;
@@ -1827,6 +1827,13 @@
 
     api.onBackendStatus((status) => applyBackendStatus(status));
     api.onWindowShown(() => maybeReloadOnShow());
+    if (typeof api.onVoiceState === 'function') {
+      api.onVoiceState((payload) => {
+        if (!payload || payload.state !== 'listening') return;
+        if (!state.voiceListening || state.voiceStopping) return;
+        setVoiceStatus('正在聆听，请说话…（再点一次麦克风停止）');
+      });
+    }
 
     safeCall(() => api.getBackendStatus()).then((res) => {
       if (res.ok && res.data) {

@@ -3,9 +3,10 @@
 /**
  * 语音键入管理器（主进程能力，不依赖 Electron，便于单测）。
  *
- * 只做「语音 → 文本」录入：调用 Windows 自带的 System.Speech（SAPI）中文
- * 听写引擎读取默认麦克风并返回一段文字；音频由操作系统在内存中处理，
- * 不落盘、不联网、不写日志，也不把识别文本写入日志或发送给后端。
+ * 只做「语音 → 文本」录入：由 PowerShell 脚本用 Windows waveIn 录制默认麦克风、
+ * 通过随应用分发的 sherpa-onnx + 中文 zipformer-ctc 模型在本机离线识别并返回一段
+ * 文字；音频仅写入主进程创建的一次性临时目录，识别结束（含取消/超时/异常）后
+ * 立即删除；不联网、不写日志，也不把识别文本写入日志或发送给后端。
  *
  * 所有结果统一为 { ok: true, data } 或 { ok: false, error: { code, message } }，
  * 与 IPC/API 包络一致；错误消息只使用固定中文文案，不泄露 PowerShell stderr
@@ -13,11 +14,72 @@
  */
 
 const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const { spawn } = require('node:child_process');
 
-const DEFAULT_TIMEOUT_MS = 12000;
+const DEFAULT_TIMEOUT_MS = 20000;
 const MAX_TRANSCRIPT_LENGTH = 500;
 const MAX_STDOUT_CHARS = 64 * 1024;
+const TEMP_PREFIX = 'briefing-voice-';
+const TEMP_RETRY_DELAY_MS = 2000;
+const STALE_TEMP_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+// 脚本在真正开始录音前输出的就绪标记行（主进程据此通知界面“正在聆听”）。
+const READY_EVENT_MARKER = '{"event":"ready"}';
+
+function defaultCreateTempWav() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), TEMP_PREFIX));
+  return { dir, wavPath: path.join(dir, 'audio.wav') };
+}
+
+function defaultRemoveTempWav(dir) {
+  if (typeof dir !== 'string' || !dir) return true;
+  try {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 2, retryDelay: 100 });
+  } catch {
+    /* 可能仍被正在退出的子进程占用，由调用方安排重试 */
+  }
+  try {
+    return !fs.existsSync(dir);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 清理上次异常退出遗留的语音临时目录/文件（默认只清理 24 小时前的 `briefing-voice-*`）。
+ * 仅操作 tmpDir 下带固定前缀的条目，失败时静默忽略。
+ * @param {{tmpDir?: string, maxAgeMs?: number, fs?: object, now?: number}} [options]
+ */
+function cleanupStaleVoiceTempDirs(options = {}) {
+  const opts = options && typeof options === 'object' ? options : {};
+  const tmpDir = typeof opts.tmpDir === 'string' && opts.tmpDir ? opts.tmpDir : os.tmpdir();
+  const maxAgeMs =
+    Number.isFinite(opts.maxAgeMs) && opts.maxAgeMs >= 0 ? opts.maxAgeMs : STALE_TEMP_MAX_AGE_MS;
+  const fsImpl = opts.fs || fs;
+  const now = Number.isFinite(opts.now) ? opts.now : Date.now();
+  let removed = 0;
+  let entries = [];
+  try {
+    entries = fsImpl.readdirSync(tmpDir);
+  } catch {
+    return 0;
+  }
+  for (const name of entries) {
+    if (typeof name !== 'string' || !name.startsWith(TEMP_PREFIX)) continue;
+    const full = path.join(tmpDir, name);
+    try {
+      const stat = fsImpl.statSync(full);
+      if (!stat.isDirectory() && !stat.isFile()) continue;
+      if (now - stat.mtimeMs < maxAgeMs) continue;
+      fsImpl.rmSync(full, { recursive: stat.isDirectory(), force: true, maxRetries: 2, retryDelay: 100 });
+      removed += 1;
+    } catch {
+      /* 忽略单个目录失败 */
+    }
+  }
+  return removed;
+}
 
 // 传给识别子进程的最小环境变量白名单：不继承任何 API key、BRIEFING_* 或用户自定义密钥。
 const CHILD_ENV_WHITELIST = new Set([
@@ -57,7 +119,7 @@ const ERROR_MESSAGES = Object.freeze({
   VOICE_DISABLED: '语音输入已禁用',
   VOICE_UNSUPPORTED: '当前系统不支持语音输入，可使用 Windows 语音键入（Win+H）',
   VOICE_UNAVAILABLE: '语音输入暂不可用，请稍后重试或手动输入',
-  VOICE_NO_RECOGNIZER: '当前系统未安装中文语音识别引擎，可使用 Windows 语音键入（Win+H）或手动输入',
+  VOICE_MODEL_MISSING: '语音识别模型缺失，请重新安装应用或手动输入',
   VOICE_NO_AUDIO: '未检测到可用的麦克风，请检查系统录音设备',
   VOICE_NO_SPEECH: '没有听到清楚的内容，请重试',
   VOICE_TIMEOUT: '语音输入超时，请重试',
@@ -67,7 +129,7 @@ const ERROR_MESSAGES = Object.freeze({
 });
 
 const ENGINE_FAILURE_CODES = Object.freeze({
-  NO_ZH_RECOGNIZER: 'VOICE_NO_RECOGNIZER',
+  MODEL_MISSING: 'VOICE_MODEL_MISSING',
   NO_AUDIO_DEVICE: 'VOICE_NO_AUDIO',
   NO_SPEECH: 'VOICE_NO_SPEECH',
   ENGINE_ERROR: 'VOICE_FAILED',
@@ -151,6 +213,7 @@ class VoiceInputManager {
   /**
    * @param {object} options
    * @param {string} options.scriptPath           PowerShell 识别脚本绝对路径
+   * @param {string} [options.engineDir]           本地识别引擎目录（含 bin/ 与 model/）
    * @param {string} [options.powershellPath]       powershell.exe 路径（默认从 PATH 查找；主进程传入 System32 绝对路径）
    * @param {string} [options.platform]
    * @param {boolean} [options.disabled]           BRIEFING_DISABLE_VOICE=1
@@ -158,10 +221,16 @@ class VoiceInputManager {
    * @param {Function} [options.spawn]
    * @param {object} [options.fs]
    * @param {{warn?: Function}|null} [options.logger]
+   * @param {() => {dir: string, wavPath: string}} [options.createTempWav]
+   * @param {(dir: string) => boolean} [options.removeTempWav]
    */
   constructor(options = {}) {
     const opts = options && typeof options === 'object' ? options : {};
     this.scriptPath = typeof opts.scriptPath === 'string' ? opts.scriptPath : '';
+    this.engineDir =
+      typeof opts.engineDir === 'string' && opts.engineDir.trim().length > 0
+        ? opts.engineDir.trim()
+        : '';
     // 必须由主进程显式注入可信 PowerShell 绝对路径；未提供/null/空值时失败关闭，不回退 PATH。
     this.powershellPath =
       typeof opts.powershellPath === 'string' && opts.powershellPath.trim().length > 0
@@ -176,8 +245,30 @@ class VoiceInputManager {
     this.logger = opts.logger || null;
     this.childEnv =
       opts.childEnv && typeof opts.childEnv === 'object' ? opts.childEnv : buildChildEnv(process.env);
+    this.createTempWav = typeof opts.createTempWav === 'function' ? opts.createTempWav : defaultCreateTempWav;
+    this.removeTempWav = typeof opts.removeTempWav === 'function' ? opts.removeTempWav : defaultRemoveTempWav;
     this.child = null;
     this._active = null;
+  }
+
+  _cleanupTemp(tempDir) {
+    if (!tempDir) return true;
+    try {
+      return this.removeTempWav(tempDir) !== false;
+    } catch {
+      return false;
+    }
+  }
+
+  _scheduleTempCleanup(tempDir) {
+    try {
+      const timer = setTimeout(() => {
+        this._cleanupTemp(tempDir);
+      }, TEMP_RETRY_DELAY_MS);
+      if (typeof timer.unref === 'function') timer.unref();
+    } catch {
+      /* 忽略定时器失败 */
+    }
   }
 
   _logFixed(message) {
@@ -197,9 +288,10 @@ class VoiceInputManager {
 
   /**
    * 开始一次语音识别并等待结果。同一时间只允许一个会话。
+   * @param {{onReady?: () => void}} [options] onReady：识别脚本真正开始录音时回调一次
    * @returns {Promise<{ok: true, data: {text: string, confidence?: number}} | {ok: false, error: {code: string, message: string}}>}
    */
-  listen() {
+  listen(options = {}) {
     if (this.disabled) return Promise.resolve(failure('VOICE_DISABLED'));
     if (this.platform !== 'win32') return Promise.resolve(failure('VOICE_UNSUPPORTED'));
     if (!this.scriptPath) return Promise.resolve(failure('VOICE_UNAVAILABLE'));
@@ -211,7 +303,18 @@ class VoiceInputManager {
     }
     if (!exists) return Promise.resolve(failure('VOICE_UNAVAILABLE'));
     if (!this.powershellPath) return Promise.resolve(failure('VOICE_UNAVAILABLE'));
+    if (!this.engineDir) return Promise.resolve(failure('VOICE_UNAVAILABLE'));
     if (this._active) return Promise.resolve(failure('VOICE_BUSY'));
+
+    let temp = null;
+    try {
+      temp = this.createTempWav();
+    } catch {
+      temp = null;
+    }
+    if (!temp || typeof temp.dir !== 'string' || typeof temp.wavPath !== 'string' || !temp.dir) {
+      return Promise.resolve(failure('VOICE_FAILED'));
+    }
 
     return new Promise((resolve) => {
       let child;
@@ -226,24 +329,35 @@ class VoiceInputManager {
             'Bypass',
             '-File',
             this.scriptPath,
+            '-EngineDir',
+            this.engineDir,
+            '-TempWavPath',
+            temp.wavPath,
           ],
           { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: this.childEnv },
         );
       } catch {
+        this._cleanupTemp(temp.dir);
         resolve(failure('VOICE_FAILED'));
         return;
       }
       if (!child || typeof child.on !== 'function') {
+        this._cleanupTemp(temp.dir);
         resolve(failure('VOICE_FAILED'));
         return;
       }
 
+      const listenOptions = options && typeof options === 'object' ? options : {};
       const active = {
         child,
         settled: false,
         stdout: '',
         timer: null,
         finish: null,
+        tempDir: temp.dir,
+        tempRetryScheduled: false,
+        onReady: typeof listenOptions.onReady === 'function' ? listenOptions.onReady : null,
+        readyEmitted: false,
       };
 
       const finish = (envelope) => {
@@ -255,6 +369,11 @@ class VoiceInputManager {
         }
         if (this._active === active) this._active = null;
         if (this.child === child) this.child = null;
+        // 正常/异常/超时/取消统一清理一次性临时目录；被子进程占用时安排延迟重试。
+        if (!this._cleanupTemp(active.tempDir) && !active.tempRetryScheduled) {
+          active.tempRetryScheduled = true;
+          this._scheduleTempCleanup(active.tempDir);
+        }
         resolve(envelope);
       };
       active.finish = finish;
@@ -276,6 +395,14 @@ class VoiceInputManager {
         child.stdout.on('data', (chunk) => {
           if (active.settled) return;
           active.stdout += toStringChunk(chunk);
+          if (active.onReady && !active.readyEmitted && active.stdout.includes(READY_EVENT_MARKER)) {
+            active.readyEmitted = true;
+            try {
+              active.onReady();
+            } catch {
+              /* 就绪回调异常不影响识别流程 */
+            }
+          }
           if (active.stdout.length > MAX_STDOUT_CHARS) {
             this._logFixed('[voice] recognition output too large');
             finish(failure('VOICE_FAILED'));
@@ -299,6 +426,8 @@ class VoiceInputManager {
       });
 
       child.on('close', (code) => {
+        // 子进程退出后再尝试清理一次（超时/取消时文件句柄此时已释放）。
+        if (active.tempRetryScheduled) this._cleanupTemp(active.tempDir);
         if (active.settled) return;
         if (code !== 0 && !active.stdout.trim()) {
           this._logFixed('[voice] recognizer exited unexpectedly');
@@ -346,9 +475,11 @@ module.exports = {
   VoiceInputManager,
   DEFAULT_TIMEOUT_MS,
   MAX_TRANSCRIPT_LENGTH,
+  TEMP_PREFIX,
   ERROR_MESSAGES,
   sanitizeTranscript,
   parseEngineOutput,
   engineFailureToEnvelope,
   buildChildEnv,
+  cleanupStaleVoiceTempDirs,
 };

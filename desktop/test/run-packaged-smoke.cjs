@@ -259,7 +259,14 @@ function verifyBundledLayout() {
     'resources/server/briefing-server-0.1.0.jar',
     'resources/data/fixtures/briefing-latest.json',
     'resources/prompts/morning.txt',
-    'resources/voice/sapi-recognize.ps1',
+    'resources/voice/recognize.ps1',
+    'resources/voice/bin/sherpa-onnx-offline.exe',
+    'resources/voice/bin/onnxruntime.dll',
+    'resources/voice/bin/onnxruntime_providers_shared.dll',
+    'resources/voice/model/model.int8.onnx',
+    'resources/voice/model/tokens.txt',
+    'resources/third-party/sherpa-onnx-LICENSE.txt',
+    'resources/third-party/onnxruntime-LICENSE.txt',
     'resources/jre/bin/java.exe',
   ];
   const missing = required.filter((rel) => !fs.existsSync(path.join(UNPACKED_DIR, rel)));

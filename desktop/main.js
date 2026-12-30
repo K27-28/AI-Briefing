@@ -31,7 +31,7 @@ const { PreferencesStore } = require('./lib/preferences');
 const { CHANNELS, registerIpcHandlers } = require('./lib/ipc-handlers');
 const { resolveRuntimePaths } = require('./lib/runtime-paths');
 const { ReminderManager, DEFAULT_INTERVAL_MS: DEFAULT_REMINDER_POLL_MS } = require('./lib/reminder-manager');
-const { VoiceInputManager } = require('./lib/voice-input');
+const { VoiceInputManager, cleanupStaleVoiceTempDirs } = require('./lib/voice-input');
 
 const APP_NAME = 'briefing-card';
 const APP_USER_MODEL_ID = 'com.aibriefing.briefingcard';
@@ -574,8 +574,13 @@ function resolvePowerShellPath() {
 
 function setupVoiceInput() {
   const runtime = getRuntimePaths();
+  // 清理上次异常退出可能遗留的语音临时目录/文件（仅匹配 briefing-voice-* 且超过 24 小时）；
+  // 同时扫描引擎目录，覆盖非 ASCII 路径回退时在引擎目录创建的一次性 WAV。
+  cleanupStaleVoiceTempDirs();
+  cleanupStaleVoiceTempDirs({ tmpDir: runtime.voiceEngineDir });
   voiceInput = new VoiceInputManager({
     scriptPath: runtime.voiceScriptPath,
+    engineDir: runtime.voiceEngineDir,
     powershellPath: resolvePowerShellPath(),
     platform: process.platform,
     disabled: envFlag('BRIEFING_DISABLE_VOICE'),
@@ -604,6 +609,12 @@ function setupIpc() {
     savePreferences: (input) => preferencesStore.save(input),
     recordNewsClick: (input) => preferencesStore.recordClick(input),
     voice: voiceInput,
+    // 推送固定状态给渲染进程（仅 'listening'），不包含识别文本、路径或错误详情。
+    notifyVoiceState: (next) => {
+      if (!mainWindow || mainWindow.isDestroyed()) return;
+      const payload = { state: next === 'listening' ? 'listening' : 'idle' };
+      mainWindow.webContents.send(CHANNELS.VOICE_STATE_EVENT, payload);
+    },
     isTrusted: (event) =>
       Boolean(mainWindow && !mainWindow.isDestroyed() && event && event.sender === mainWindow.webContents),
   });

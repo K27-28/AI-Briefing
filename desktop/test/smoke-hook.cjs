@@ -286,13 +286,15 @@ function attach(context) {
     const expectedJar = path.join(resources, 'server', 'briefing-server-0.1.0.jar');
     const expectedFixtures = path.join(resources, 'data', 'fixtures');
     const expectedPrompt = options.expectedPrompt || path.join(resources, 'prompts', 'morning.txt');
-    const expectedVoiceScript = path.join(resources, 'voice', 'sapi-recognize.ps1');
+    const expectedVoiceScript = path.join(resources, 'voice', 'recognize.ps1');
+    const expectedVoiceEngineDir = path.join(resources, 'voice');
     const promptSource = options.promptLabel || 'bundled resources';
 
     assert(info.serverJar === expectedJar, `serverJar 应来自 bundled resources：${info.serverJar}`);
     assert(info.fixturesDir === expectedFixtures, `fixturesDir 应来自 bundled resources：${info.fixturesDir}`);
     assert(info.promptPath === expectedPrompt, `promptPath 应来自 ${promptSource}：${info.promptPath}`);
     assert(info.voiceScriptPath === expectedVoiceScript, `voiceScriptPath 应来自 bundled resources：${info.voiceScriptPath}`);
+    assert(info.voiceEngineDir === expectedVoiceEngineDir, `voiceEngineDir 应来自 bundled resources：${info.voiceEngineDir}`);
     assert(path.isAbsolute(info.promptPath), `runtimeInfo.promptPath 应为绝对路径：${info.promptPath}`);
     assert(info.javaPath === expectedJava, `javaPath 应为 bundled JRE：${info.javaPath}`);
     assert(info.cwd === resources, `打包期 cwd 应为 resourcesPath：${info.cwd}`);
@@ -304,6 +306,11 @@ function attach(context) {
       ['fixture briefing-latest.json', path.join(expectedFixtures, 'briefing-latest.json')],
       ['bundled java.exe', expectedJava],
       ['bundled voice script', expectedVoiceScript],
+      ['bundled sherpa-onnx engine', path.join(expectedVoiceEngineDir, 'bin', 'sherpa-onnx-offline.exe')],
+      ['bundled onnxruntime.dll', path.join(expectedVoiceEngineDir, 'bin', 'onnxruntime.dll')],
+      ['bundled onnxruntime_providers_shared.dll', path.join(expectedVoiceEngineDir, 'bin', 'onnxruntime_providers_shared.dll')],
+      ['bundled voice model', path.join(expectedVoiceEngineDir, 'model', 'model.int8.onnx')],
+      ['bundled voice tokens', path.join(expectedVoiceEngineDir, 'model', 'tokens.txt')],
     ];
     if (!options.skipPromptExists) resourceFiles.push(['prompt morning.txt', expectedPrompt]);
     for (const [name, file] of resourceFiles) {
@@ -446,6 +453,7 @@ function attach(context) {
       'listTodos',
       'notifyReady',
       'onBackendStatus',
+      'onVoiceState',
       'onWindowShown',
       'openExternal',
       'openLogs',
