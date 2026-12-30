@@ -179,7 +179,8 @@ function createMainWindow() {
     y,
     frame: false,
     transparent: false,
-    backgroundColor: '#F3F5F9',
+    // 与 renderer/style.css 的 --color-bg 暖象牙纸面保持一致（Anthropic editorial 主题）。
+    backgroundColor: '#F7F5EF',
     resizable: false,
     maximizable: false,
     minimizable: false,
@@ -189,6 +190,7 @@ function createMainWindow() {
     show: false,
     title: APP_TITLE,
     icon: fs.existsSync(APP_ICON_PATH) ? APP_ICON_PATH : undefined,
+    // Windows 11 柔和的系统圆角，与纸面卡片与轻量 8–14px 内圆角协调。
     roundedCorners: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),

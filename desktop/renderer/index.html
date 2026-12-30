@@ -7,16 +7,13 @@
       content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'"
     />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
     <title>AI 简报</title>
     <link rel="stylesheet" href="style.css" />
   </head>
   <body>
-    <!-- 图标符号表：仅静态 SVG 路径，不含任何用户数据 -->
+    <!-- 图标符号表：仅静态 SVG 路径，不含任何用户数据；图标只作辅助，不承载语义 -->
     <svg class="icon-sprite" aria-hidden="true" focusable="false">
-      <symbol id="i-spark" viewBox="0 0 24 24">
-        <path d="M12 2.6l2.2 6.3 6.4 2.3-6.4 2.3L12 19.8l-2.2-6.3L3.4 11.2l6.4-2.3z" />
-        <path d="M19 16.5l.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7z" />
-      </symbol>
       <symbol id="i-chevron-down" viewBox="0 0 24 24">
         <path d="M6 9.5l6 6 6-6" />
       </symbol>
@@ -25,9 +22,9 @@
         <path d="M20 4.5V9h-4.5" />
       </symbol>
       <symbol id="i-alert" viewBox="0 0 24 24">
-        <path d="M12 3.6L2.6 19.6h18.8z" />
-        <path d="M12 9.6v4.6" />
-        <path d="M12 17.1h.01" />
+        <path d="M12 3.8L2.8 19.4h18.4z" />
+        <path d="M12 9.6v4.4" />
+        <path d="M12 16.9h.01" />
       </symbol>
       <symbol id="i-plug" viewBox="0 0 24 24">
         <path d="M9 7.5V3.5" />
@@ -57,17 +54,13 @@
       <symbol id="i-check" viewBox="0 0 24 24">
         <path d="M5 12.5l4.4 4.4L19 7.5" />
       </symbol>
-      <symbol id="i-close" viewBox="0 0 24 24">
-        <path d="M6.5 6.5l11 11" />
-        <path d="M17.5 6.5l-11 11" />
-      </symbol>
       <symbol id="i-clock" viewBox="0 0 24 24">
         <circle cx="12" cy="12" r="8.4" />
         <path d="M12 7.4V12l3 1.9" />
       </symbol>
       <symbol id="i-link" viewBox="0 0 24 24">
-        <path d="M7.5 16.5l9-9" />
-        <path d="M9 7.5h7.5V15" />
+        <path d="M7 17L17 7" />
+        <path d="M8.5 7H17v8.5" />
       </symbol>
       <symbol id="i-cloud" viewBox="0 0 24 24">
         <path d="M7.3 18.5a4.3 4.3 0 0 1-.5-8.6 5.7 5.7 0 0 1 11 1.2 3.7 3.7 0 0 1-.6 7.4z" />
@@ -86,59 +79,67 @@
 
     <div id="app" class="app">
       <header class="app-header">
-        <div class="brand">
-          <div class="brand-mark" aria-hidden="true">
-            <svg class="icon icon-fill"><use href="#i-spark"></use></svg>
-          </div>
-          <div class="brand-text">
-            <h1 class="brand-title">AI 简报</h1>
-            <p id="header-subtitle" class="brand-subtitle">你的每日信息速览</p>
-          </div>
-        </div>
-        <div class="header-actions">
+        <div class="masthead-row">
+          <p class="masthead-kicker">AI BRIEFING <span class="masthead-sep">/</span> 每日简报</p>
           <button
             id="hide-button"
-            class="icon-button header-button"
+            class="hide-button"
             type="button"
             title="隐藏到托盘（Esc）"
             aria-label="隐藏到托盘"
           >
-            <svg class="icon"><use href="#i-chevron-down"></use></svg>
+            <svg class="icon" aria-hidden="true"><use href="#i-chevron-down"></use></svg>
           </button>
+        </div>
+        <div class="masthead-main">
+          <h1 class="brand-title">AI 简报</h1>
+          <p id="header-subtitle" class="brand-subtitle">你的每日信息速览</p>
         </div>
       </header>
 
       <main id="content" class="content" tabindex="-1">
         <!-- 启动中 -->
         <section id="startup-state" class="state-panel" hidden aria-live="polite">
-          <div class="spinner-ring" aria-hidden="true"></div>
-          <h2 class="state-title">正在启动本地服务…</h2>
-          <p id="startup-detail" class="state-text">首次启动需要几秒钟，请稍候。</p>
+          <div class="state-card">
+            <p class="eyebrow">STARTING <span>/ 启动中</span></p>
+            <div class="state-loading">
+              <span class="spinner spinner-lg" aria-hidden="true"></span>
+              <span>正在连接本地服务</span>
+            </div>
+            <h2 class="state-title">正在启动本地服务…</h2>
+            <p id="startup-detail" class="state-text">首次启动需要几秒钟，请稍候。</p>
+          </div>
         </section>
 
         <!-- 后端不可用 / 致命错误 -->
         <section id="fatal-state" class="state-panel" hidden role="alert">
-          <div class="state-icon danger" aria-hidden="true">
-            <svg class="icon"><use href="#i-plug"></use></svg>
+          <div class="state-card state-card-danger">
+            <div class="state-icon danger" aria-hidden="true">
+              <svg class="icon"><use href="#i-plug"></use></svg>
+            </div>
+            <p class="eyebrow eyebrow-danger">CONNECTION LOST <span>/ 连接失败</span></p>
+            <h2 class="state-title">后端不可用</h2>
+            <p id="fatal-detail" class="state-text">无法连接本地简报服务。</p>
+            <div class="state-actions">
+              <button id="retry-backend-button" class="button primary" type="button">重试</button>
+              <button id="open-logs-button" class="button secondary" type="button" data-testid="open-logs-button">
+                <svg class="icon" aria-hidden="true"><use href="#i-doc"></use></svg>
+                <span>查看日志</span>
+              </button>
+            </div>
+            <p class="state-hint">重试会重新启动本地服务；仍失败时可查看日志（logs/server.log）或稍后再试。</p>
           </div>
-          <h2 class="state-title">后端不可用</h2>
-          <p id="fatal-detail" class="state-text">无法连接本地简报服务。</p>
-          <div class="state-actions">
-            <button id="retry-backend-button" class="button primary" type="button">重试</button>
-            <button id="open-logs-button" class="button" type="button" data-testid="open-logs-button">
-              <svg class="icon" aria-hidden="true"><use href="#i-doc"></use></svg>
-              <span>查看日志</span>
-            </button>
-          </div>
-          <p class="state-hint">重试会重新启动本地服务；仍失败时可查看日志（logs/server.log）或稍后再试。</p>
         </section>
 
         <div id="workspace" hidden>
           <!-- 简报 -->
           <section id="briefing-region" aria-label="简报">
             <div id="briefing-loading" class="skeleton-card" hidden aria-label="正在加载简报">
+              <div class="skeleton-label">
+                <span class="spinner" aria-hidden="true"></span>
+                <span>正在加载简报…</span>
+              </div>
               <div class="skeleton skeleton-title"></div>
-              <div class="skeleton skeleton-pill"></div>
               <div class="skeleton skeleton-line"></div>
               <div class="skeleton skeleton-line short"></div>
               <div class="skeleton-block"></div>
@@ -146,6 +147,7 @@
             </div>
 
             <div id="briefing-error" class="inline-error" hidden role="alert">
+              <svg class="icon" aria-hidden="true"><use href="#i-alert"></use></svg>
               <span id="briefing-error-text" class="inline-error-text"></span>
               <button id="briefing-error-retry" class="link-button" type="button">重试</button>
             </div>
@@ -171,18 +173,24 @@
                 </div>
               </div>
 
-              <article class="hero-card">
-                <div class="hero-top">
-                  <div class="date-block">
-                    <span id="briefing-date" class="hero-date"></span>
-                    <span id="briefing-slot" class="slot-pill"></span>
-                  </div>
+              <article class="hero">
+                <div class="issue-meta">
+                  <span id="briefing-date" class="hero-date"></span>
+                  <span id="briefing-slot" class="slot-tag"></span>
                   <span id="briefing-generated" class="generated-at"></span>
                 </div>
 
-                <div id="weather-panel" class="weather-panel"></div>
+                <section class="weather-section" aria-label="天气">
+                  <div class="weather-head">
+                    <span class="eyebrow">WEATHER <span>/ 天气</span></span>
+                  </div>
+                  <div id="weather-panel" class="weather-panel"></div>
+                </section>
 
-                <h2 id="briefing-heading" class="headline" data-testid="briefing-headline"></h2>
+                <div class="headline-block">
+                  <p class="eyebrow headline-eyebrow">今日要点 <span>/ THE BRIEF</span></p>
+                  <h2 id="briefing-heading" class="headline" data-testid="briefing-headline"></h2>
+                </div>
 
                 <!-- 晚报待办提醒：由本地模板根据未完成数量拼接，不来自简报 payload -->
                 <div
@@ -196,7 +204,10 @@
                   <span class="evening-reminder-icon" aria-hidden="true">
                     <svg class="icon"><use id="evening-todo-reminder-icon" href="#i-clock"></use></svg>
                   </span>
-                  <span id="evening-todo-reminder-text" class="evening-reminder-text"></span>
+                  <span class="evening-reminder-body">
+                    <span class="evening-reminder-label">晚报待办</span>
+                    <span id="evening-todo-reminder-text" class="evening-reminder-text"></span>
+                  </span>
                 </div>
               </article>
 
@@ -225,6 +236,7 @@
                 <div id="empty-icon" class="empty-icon" aria-hidden="true">
                   <svg class="icon"><use href="#i-inbox"></use></svg>
                 </div>
+                <p id="empty-kicker" class="eyebrow empty-kicker">NO BRIEFING <span>/ 暂无简报</span></p>
                 <h2 id="empty-title" class="empty-title">暂无简报</h2>
                 <p id="empty-detail" class="empty-detail"></p>
                 <p id="empty-error" class="empty-error" hidden></p>
@@ -253,14 +265,15 @@
                 maxlength="500"
                 data-testid="todo-input"
               />
-              <button id="todo-add" class="button primary compact" type="submit" data-testid="todo-add">
-                <svg class="icon"><use href="#i-plus"></use></svg>
+              <button id="todo-add" class="button primary compact todo-add" type="submit" data-testid="todo-add">
+                <svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg>
                 <span id="todo-add-label">添加</span>
               </button>
             </form>
             <p id="todo-form-error" class="form-error" role="alert" hidden></p>
 
             <div id="todo-error" class="inline-error compact" hidden role="alert">
+              <svg class="icon" aria-hidden="true"><use href="#i-alert"></use></svg>
               <span id="todo-error-text" class="inline-error-text"></span>
               <button id="todo-error-retry" class="link-button" type="button" hidden>重试</button>
             </div>
@@ -287,8 +300,8 @@
           type="button"
           data-testid="refresh-button"
         >
-          <span id="refresh-spinner" class="spinner light" hidden aria-hidden="true"></span>
-          <svg id="refresh-icon" class="icon"><use href="#i-refresh"></use></svg>
+          <span id="refresh-spinner" class="spinner spinner-sm" hidden aria-hidden="true"></span>
+          <svg id="refresh-icon" class="icon" aria-hidden="true"><use href="#i-refresh"></use></svg>
           <span id="refresh-label">立即刷新</span>
         </button>
       </footer>

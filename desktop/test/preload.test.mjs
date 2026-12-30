@@ -320,3 +320,130 @@ test('渲染进程: 不使用 innerHTML 等危险注入方式，HTML 无内联�
   assert.match(css, /-webkit-app-region:\s*drag/);
   assert.match(css, /::-webkit-scrollbar/);
 });
+
+test('界面设计（Anthropic editorial）: 三套字体完全本地自托管且 CSP/许可完整', () => {
+  const rendererDir = path.join(DESKTOP_DIR, 'renderer');
+  const css = fs.readFileSync(path.join(rendererDir, 'style.css'), 'utf8');
+  const html = fs.readFileSync(path.join(rendererDir, 'index.html'), 'utf8');
+  const fontsDir = path.join(rendererDir, 'fonts');
+
+  // 三套字体均有 @font-face，font-display: swap，src 仅指向本地 renderer/fonts/*.woff2
+  for (const family of ['Newsreader', 'Instrument Sans', 'IBM Plex Mono']) {
+    assert.ok(
+      new RegExp(`@font-face\\s*\\{[^}]*font-family:\\s*'${family}'`).test(css),
+      `style.css 缺少 ${family} 的 @font-face`,
+    );
+  }
+  const faces = [...css.matchAll(/@font-face\s*\{([^}]*)\}/g)].map((m) => m[1]);
+  assert.ok(faces.length >= 6, '应声明 Newsreader/Instrument Sans 常规+斜体与 IBM Plex Mono 400/500');
+  for (const face of faces) {
+    assert.match(face, /font-display:\s*swap/, '@font-face 必须使用 font-display: swap');
+    const urls = [...face.matchAll(/url\(['"]?([^'")]+)['"]?\)/g)].map((m) => m[1]);
+    assert.ok(urls.length > 0, '@font-face 缺少 src url');
+    for (const url of urls) {
+      assert.match(url, /^fonts\/[a-z0-9-]+\.woff2$/, `字体必须来自本地 renderer/fonts：${url}`);
+      assert.equal(fs.existsSync(path.join(rendererDir, url)), true, `字体文件不存在：${url}`);
+      const buf = fs.readFileSync(path.join(rendererDir, url));
+      assert.equal(buf.subarray(0, 4).toString('latin1'), 'wOF2', `${url} 不是合法 WOFF2`);
+      assert.ok(buf.length > 1024, `${url} 体积异常`);
+    }
+    assert.match(face, /unicode-range:/, '@font-face 应声明 latin unicode-range');
+  }
+  // CSS/HTML 不引用任何远程字体或外部网络地址（不使用 Google Fonts）
+  assert.equal(/https?:\/\//i.test(css), false, 'style.css 不应包含外部 URL');
+  assert.equal(/fonts\.googleapis|fonts\.gstatic|@import\s+url/i.test(css + html), false, '不应使用 Google Fonts/@import');
+  assert.match(html, /font-src 'self'/, 'CSP 必须保持 font-src self');
+  // 许可文件与来源说明
+  for (const name of ['LICENSE-Newsreader.txt', 'LICENSE-InstrumentSans.txt', 'LICENSE-IBMPlexMono.txt', 'README.md']) {
+    const file = path.join(fontsDir, name);
+    assert.equal(fs.existsSync(file), true, `renderer/fonts 缺少 ${name}`);
+  }
+  assert.match(fs.readFileSync(path.join(fontsDir, 'LICENSE-Newsreader.txt'), 'utf8'), /SIL Open Font License/);
+  assert.match(fs.readFileSync(path.join(fontsDir, 'LICENSE-InstrumentSans.txt'), 'utf8'), /SIL Open Font License/);
+  assert.match(fs.readFileSync(path.join(fontsDir, 'LICENSE-IBMPlexMono.txt'), 'utf8'), /SIL Open Font License/);
+  // desktop/package.json 不引入字体 npm 运行时依赖
+  const pkg = JSON.parse(fs.readFileSync(path.join(DESKTOP_DIR, 'package.json'), 'utf8'));
+  for (const field of ['dependencies', 'devDependencies', 'optionalDependencies']) {
+    const deps = pkg[field] || {};
+    assert.equal(Object.keys(deps).some((key) => /fontsource|font/i.test(key)), false, `package.json ${field} 不应包含字体依赖`);
+  }
+});
+
+test('界面设计（Anthropic editorial）: tokens、字体角色、色彩语义与窗口背景一致', () => {
+  const rendererDir = path.join(DESKTOP_DIR, 'renderer');
+  const css = fs.readFileSync(path.join(rendererDir, 'style.css'), 'utf8');
+  const mainSource = fs.readFileSync(path.join(DESKTOP_DIR, 'main.js'), 'utf8');
+  const rootMatch = /:root\s*\{([\s\S]*?)\n\}/.exec(css);
+  assert.ok(rootMatch, '缺少 :root tokens');
+  const root = rootMatch[1];
+  const token = (name) => {
+    const match = new RegExp(`${name}:\\s*([^;]+);`).exec(root);
+    assert.ok(match, `缺少 token ${name}`);
+    return match[1].trim();
+  };
+
+  // 字体角色：Newsreader（serif）/ Instrument Sans（sans）/ IBM Plex Mono（mono）且带 CJK 回退
+  assert.match(token('--font-serif'), /^'Newsreader'/);
+  assert.match(token('--font-sans'), /^'Instrument Sans'/);
+  assert.match(token('--font-mono'), /^'IBM Plex Mono'/);
+  assert.match(token('--font-serif'), /SimSun|Songti|serif/);
+  assert.match(token('--font-sans'), /YaHei|PingFang|sans-serif/);
+
+  // 暖象牙纸面 / 石板文字 / clay 克制强调 / muted sky 辅助 / 独立错误色
+  assert.equal(token('--color-bg').toLowerCase(), '#f7f5ef');
+  assert.equal(token('--color-surface').toLowerCase(), '#fcfbf8');
+  assert.equal(token('--color-text').toLowerCase(), '#1f1f1d');
+  assert.equal(token('--color-text-muted').toLowerCase(), '#625f58');
+  assert.equal(token('--color-border').toLowerCase(), '#d8d4c9');
+  assert.equal(token('--color-clay').toLowerCase(), '#c96442');
+  assert.equal(token('--color-clay-strong').toLowerCase(), '#b4552f');
+  assert.equal(token('--color-sky').toLowerCase(), '#6a8fa8');
+  const danger = token('--color-danger').toLowerCase();
+  assert.notEqual(danger, token('--color-clay').toLowerCase(), '错误态不得复用 clay');
+  assert.notEqual(danger, token('--color-clay-strong').toLowerCase(), '错误态不得复用 clay');
+  assert.equal(token('--color-focus').toLowerCase(), '#b4552f');
+
+  // 暗色 warm-black desk tokens 与亮色结构一致
+  const darkMatch = /@media\s*\(prefers-color-scheme:\s*dark\)\s*\{([\s\S]*?)\n\}/.exec(css);
+  assert.ok(darkMatch, '缺少 prefers-color-scheme: dark tokens');
+  assert.match(darkMatch[1], /--color-bg:\s*#1b1a18/);
+  assert.match(darkMatch[1], /--color-text:\s*#ede9e0/);
+  assert.match(darkMatch[1], /--color-clay-strong:\s*#e08a6b/);
+  assert.match(darkMatch[1], /--color-on-clay:\s*#1b1a18/);
+  assert.match(darkMatch[1], /--color-danger:\s*#eb9c8c/);
+
+  // 无渐变/重阴影/发光/玻璃拟态；不保留旧蓝紫配色
+  assert.equal(/linear-gradient|radial-gradient|conic-gradient|backdrop-filter/i.test(css), false, '不应使用渐变/玻璃拟态');
+  assert.equal(/#2563eb|#3b82f6|#4f46e5|#6366f1|#7c3aed|#8b5cf6|#f3f5f9/i.test(css), false, '不应保留旧蓝紫配色');
+
+  // 字体角色落到实际选择器：serif 标题 / sans 操作 / mono 数据 + tabular-nums
+  const rule = (selector) => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const match = new RegExp(`${escaped}\\s*\\{([^}]*)\\}`).exec(css);
+    assert.ok(match, `缺少样式规则 ${selector}`);
+    return match[1];
+  };
+  assert.match(rule('.headline'), /font-family:\s*var\(--font-serif\)/);
+  assert.match(rule('.news-title'), /font-family:\s*var\(--font-serif\)/);
+  assert.match(rule('.section-title'), /font-family:\s*var\(--font-serif\)/);
+  assert.match(rule('.button'), /font-family:\s*var\(--font-sans\)/);
+  assert.match(rule('.news-summary'), /font-family:\s*var\(--font-sans\)/);
+  assert.match(rule('.weather-temp'), /font-family:\s*var\(--font-mono\)/);
+  assert.match(rule('.weather-temp'), /font-variant-numeric:\s*tabular-nums/);
+  assert.match(rule('.generated-at'), /font-family:\s*var\(--font-mono\)/);
+  assert.match(rule('.news-time'), /font-variant-numeric:\s*tabular-nums/);
+  assert.match(rule('.footer-status-text'), /font-family:\s*var\(--font-mono\)/);
+  assert.ok((css.match(/font-variant-numeric:\s*tabular-nums/g) || []).length >= 8, 'mono 数据元素应启用 tabular-nums');
+
+  // 可访问性：focus-visible、reduced-motion、非纯直角（Anthropic 产品感）
+  assert.match(css, /:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--color-focus\)[^}]*outline-offset:\s*2px/);
+  assert.match(css, /@media\s*\(prefers-reduced-motion:\s*reduce\)/);
+  assert.match(css, /--radius-md:\s*10px/);
+  assert.match(css, /--radius-lg:\s*14px/);
+  assert.ok((css.match(/box-shadow:/g) || []).length <= 4, '仅允许极轻的 toast/边缘阴影');
+
+  // 窗口背景与渲染层一致，并保持 Windows 11 柔和圆角
+  assert.match(mainSource, /backgroundColor:\s*'#F7F5EF'/);
+  assert.match(mainSource, /roundedCorners:\s*true/);
+  assert.equal(mainSource.includes('#F3F5F9'), false, 'main.js 不应保留旧蓝灰背景');
+});

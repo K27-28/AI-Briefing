@@ -221,6 +221,9 @@ function attach(context) {
     try {
       const win = getWindow();
       if (!win || win.isDestroyed()) return;
+      // 等待 CSS 过渡（例如按钮 disabled → enabled 的 opacity 过渡）稳定后再截图
+      await sleep(220);
+      if (win.isDestroyed()) return;
       const image = await win.webContents.capturePage();
       fs.mkdirSync(screenshotDir, { recursive: true });
       fs.writeFileSync(path.join(screenshotDir, `${name}.png`), image.toPNG());
@@ -380,6 +383,8 @@ function attach(context) {
       assert(ui.weatherState === 'available' || ui.weatherText.includes('天气暂不可用'), '天气区域应有内容');
       record('真实后端首屏简报已渲染（宽松断言）');
     }
+    // 可选截图：BRIEFING_SMOKE_SCREENSHOT_DIR 设置时保存首屏（用于视觉验收）
+    await capture('00-happy-initial');
 
     // 2. preload 暴露面与进程隔离
     const bridge = await exec(`(() => {

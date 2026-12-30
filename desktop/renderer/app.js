@@ -523,11 +523,13 @@
       show(els.staleBanner, true);
       const error = attempt && typeof attempt.error === 'string' && attempt.error.trim() ? attempt.error.trim() : '';
       els.staleDetail.textContent = error ? `失败原因：${error}` : '最近一次更新未能完成，内容可能不是最新。';
-      const parts = [`上一份简报生成于 ${generatedFull}`];
+      // 每个时间片段保持完整（nowrap span），换行只发生在片段之间，避免日期在连字符处被拆开。
+      els.staleTime.replaceChildren(createEl('span', 'nowrap', `上一份简报生成于 ${generatedFull}`));
       if (attempt && attempt.finished_at) {
-        parts.push(`更新失败于 ${F.formatDateTime(attempt.finished_at, { seconds: true })}`);
+        els.staleTime.append(
+          createEl('span', 'nowrap', `· 更新失败于 ${F.formatDateTime(attempt.finished_at, { seconds: true })}`),
+        );
       }
-      els.staleTime.textContent = parts.join(' · ');
     } else {
       show(els.staleBanner, false);
     }
@@ -536,7 +538,11 @@
     if (mode.mode === 'refreshing') {
       show(els.refreshingBanner, true);
       els.refreshingTitle.textContent = '正在刷新简报…';
-      els.refreshingDetail.textContent = `正在生成新内容，当前显示的是上一份简报（生成于 ${generatedFull}）。`;
+      els.refreshingDetail.replaceChildren(
+        document.createTextNode('正在生成新内容，当前显示的是上一份简报（'),
+        createEl('span', 'nowrap', `生成于 ${generatedFull}`),
+        document.createTextNode('）。'),
+      );
     } else {
       show(els.refreshingBanner, false);
     }
@@ -564,13 +570,15 @@
       panel.dataset.state = 'unavailable';
       panel.title = '天气暂不可用';
       const wrap = createEl('div', 'weather-unavailable');
-      wrap.append(createIcon('cloud'));
+      const icon = createEl('span', 'weather-unavailable-icon');
+      icon.setAttribute('aria-hidden', 'true');
+      icon.append(createIcon('cloud'));
       const texts = createEl('div', 'weather-unavailable-text');
       texts.append(
         createEl('span', 'weather-unavailable-title', view.unavailableText),
         createEl('span', 'weather-unavailable-hint', view.hint),
       );
-      wrap.append(texts);
+      wrap.append(icon, texts);
       panel.append(wrap);
       return;
     }
@@ -578,21 +586,22 @@
     panel.dataset.state = 'available';
     panel.title = `天气更新于 ${view.updatedText}`;
 
+    // 编辑式数据条：大号 mono 温度 / 城市与高低温 / 降水与 AQI，三栏以 hairline 分隔。
     const wrap = createEl('div', 'weather-available');
 
-    const main = createEl('div', 'weather-main');
+    const tempCol = createEl('div', 'weather-temp-col');
     const temp = createEl('span', 'weather-temp', view.tempText);
     temp.dataset.testid = 'weather-temp';
-    const loc = createEl('div', 'weather-loc');
-    loc.append(
+    tempCol.append(temp);
+
+    const placeCol = createEl('div', 'weather-place');
+    placeCol.append(
       createEl('span', 'weather-city', view.city),
-      createEl('span', 'weather-range', `${view.highText} / ${view.lowText}`),
+      createEl('span', 'weather-range', `${view.highText} · ${view.lowText}`),
     );
-    main.append(temp, loc);
 
-    const side = createEl('div', 'weather-side');
-    side.append(createEl('span', 'weather-precip', view.precipText));
-
+    const factsCol = createEl('div', 'weather-facts');
+    const precip = createEl('span', 'weather-precip', view.precipText);
     const aqi = createEl('span', `aqi-badge tone-${view.aqiTone}`);
     aqi.dataset.aqiAvailable = view.aqiAvailable ? 'true' : 'false';
     aqi.title = view.aqiAvailable ? `空气质量指数 ${view.aqiText}（${view.aqiLabel}）` : '空气质量数据暂不可用';
@@ -603,9 +612,9 @@
     if (view.aqiLabel) {
       aqi.append(createEl('span', 'aqi-label', view.aqiLabel));
     }
-    side.append(aqi);
+    factsCol.append(precip, aqi);
 
-    wrap.append(main, side);
+    wrap.append(tempCol, placeCol, factsCol);
     panel.append(wrap);
   }
 
@@ -615,9 +624,11 @@
     show(els.newsEmpty, news.length === 0);
 
     const fragment = document.createDocumentFragment();
+    let rendered = 0;
     for (const raw of news) {
       if (!raw || typeof raw !== 'object') continue;
       const item = raw;
+      rendered += 1;
       const titleText = typeof item.title === 'string' ? item.title : '';
       const sourceText = typeof item.source === 'string' && item.source ? item.source : '未知来源';
       const summaryText = typeof item.summary === 'string' ? item.summary : '';
@@ -630,9 +641,11 @@
       article.title = '点击打开原文';
 
       const top = createEl('div', 'news-top');
+      const index = createEl('span', 'news-index', String(rendered).padStart(2, '0'));
+      index.setAttribute('aria-hidden', 'true');
       const source = createEl('span', 'news-source', sourceText);
       source.dataset.testid = 'news-source';
-      top.append(source);
+      top.append(index, source);
       const timeText = F.formatShortDate(item.published_at);
       if (timeText) top.append(createEl('span', 'news-time', timeText));
 
@@ -678,14 +691,15 @@
       li.title = view.title;
       li.setAttribute('aria-label', view.title);
 
-      const symbol = createEl('span', 'source-symbol', view.symbol);
-      symbol.setAttribute('aria-hidden', 'true');
+      // 状态标记由 CSS 依据 data-status 着色（ok 实心、empty 空心、error 错误色），文本仍完整可读。
+      const dot = createEl('span', 'source-dot');
+      dot.setAttribute('aria-hidden', 'true');
       const name = createEl('span', 'source-name', typeof source.name === 'string' ? source.name : '未知来源');
       name.dataset.testid = 'source-name';
       const text = createEl('span', 'source-text', view.text);
       text.dataset.testid = 'source-status-text';
 
-      li.append(symbol, name, text);
+      li.append(dot, name, text);
       fragment.append(li);
     }
     els.sourcesList.append(fragment);
@@ -698,6 +712,7 @@
     const attempt = latest.last_attempt && typeof latest.last_attempt === 'object' ? latest.last_attempt : null;
     let iconName = 'inbox';
     let dangerIcon = false;
+    let kickerText = 'NO BRIEFING / 暂无简报';
     let title = '暂无简报';
     let detail = '';
     let errorText = '';
@@ -706,12 +721,14 @@
     if (mode.mode === 'first-failed') {
       iconName = 'alert';
       dangerIcon = true;
+      kickerText = 'GENERATION FAILED / 首次生成失败';
       title = '首次生成失败';
       detail = '还没有可展示的简报内容。可以点击下方“立即刷新”重新生成。';
       const error = mode.error || (attempt && attempt.error) || '';
       errorText = error ? `失败原因：${error}` : '最近一次生成未能完成。';
     } else if (mode.mode === 'generating') {
       iconName = 'inbox';
+      kickerText = 'GENERATING / 正在生成';
       title = '正在生成简报…';
       detail = '首份简报正在生成，完成后会自动显示在这里。';
       generatingText = F.generationStatusText(mode.attemptStatus);
@@ -723,6 +740,7 @@
 
     els.emptyIcon.replaceChildren(createIcon(iconName));
     els.emptyIcon.classList.toggle('danger', dangerIcon);
+    els.emptyKicker.textContent = kickerText;
     els.emptyTitle.textContent = title;
     els.emptyDetail.textContent = detail;
 
@@ -1305,6 +1323,7 @@
 
     els.emptyView = byId('empty-view');
     els.emptyIcon = byId('empty-icon');
+    els.emptyKicker = byId('empty-kicker');
     els.emptyTitle = byId('empty-title');
     els.emptyDetail = byId('empty-detail');
     els.emptyError = byId('empty-error');
