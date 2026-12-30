@@ -500,9 +500,10 @@ button {
 }
 
 .button.primary:disabled {
-  color: var(--color-on-clay);
-  background: var(--color-clay-strong);
-  border-color: var(--color-clay-strong);
+  /* 主按钮禁用态：中性不透明 surface + muted 文字（≥4.5:1），与可用 clay 主按钮明确区分 */
+  color: var(--color-text-muted);
+  background: var(--color-surface-2);
+  border-color: var(--color-border);
 }
 
 .button.primary:hover:not(:disabled) {
@@ -526,7 +527,7 @@ button {
   height: 14px;
 }
 
-.button.primary .spinner {
+.button.primary:not(:disabled) .spinner {
   border-color: var(--color-on-clay-track);
   border-top-color: var(--color-on-clay);
 }

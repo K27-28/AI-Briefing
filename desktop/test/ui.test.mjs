@@ -51,17 +51,22 @@ test('UI: 亮/暗主题按钮与禁用态颜色保持 AA（>=4.5:1）', () => {
     ['light', light],
     ['dark', dark],
   ]) {
-    assertContrast(tokens, '--color-clay-strong', '--color-on-clay', theme, '主按钮文字');
-    assertContrast(tokens, '--color-on-clay', '--color-clay-strong', theme, '主按钮文字（反向）');
-    assertContrast(tokens, '--color-text-muted', '--color-surface-2', theme, '普通禁用按钮');
+    assertContrast(tokens, '--color-on-clay', '--color-clay-strong', theme, '主按钮文字');
+    assertContrast(tokens, '--color-clay-strong', '--color-on-clay', theme, '主按钮文字（反向）');
+    assertContrast(tokens, '--color-text-muted', '--color-surface-2', theme, '禁用按钮（含主按钮）');
     assertContrast(tokens, '--color-text-faint', '--color-surface', theme, '禁用图标按钮');
     assertContrast(tokens, '--color-text', '--color-bg', theme, '正文');
     assertContrast(tokens, '--color-text-muted', '--color-surface', theme, '次要正文');
   }
-  // 禁用/忙碌按钮不再整体叠加 opacity
+  // 禁用/忙碌按钮不再整体叠加 opacity；主按钮禁用态与可用 clay 主按钮明确区分
   assert.match(css, /\.button:disabled\s*\{[^}]*opacity:\s*1/);
   assert.equal(/\.button(?:\.busy)?:disabled\s*\{[^}]*opacity:\s*0\.\d/.test(css), false);
-  assert.match(css, /\.button\.primary:disabled\s*\{[^}]*color:\s*var\(--color-on-clay\)/);
+  const primaryDisabled = /\.button\.primary:disabled\s*\{([^}]*)\}/.exec(css)?.[1] || '';
+  assert.match(primaryDisabled, /color:\s*var\(--color-text-muted\)/);
+  assert.match(primaryDisabled, /background:\s*var\(--color-surface-2\)/);
+  assert.match(primaryDisabled, /border-color:\s*var\(--color-border\)/);
+  assert.equal(/--color-clay-strong|--color-on-clay/.test(primaryDisabled), false, '禁用主按钮不得复用可用主按钮的 clay 配色');
+  assert.match(css, /\.button\.primary:not\(:disabled\)\s+\.spinner/, '禁用主按钮 spinner 应回退中性配色');
 });
 
 test('UI: 摘要不静默截断，小字号标签提升至至少 11px', () => {

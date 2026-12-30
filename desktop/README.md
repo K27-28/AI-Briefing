@@ -54,7 +54,7 @@ node node_modules/electron/install.js
   - 语义色：`--color-danger #9E3B2D`（错误态，独立红棕）、`--color-warn #8A5A2B`（旧快照）、`--color-ok #4C6B4F`（正常/完成）及各自 `-soft/-border`；
     `--color-focus #B4552F`；`--shadow-toast` 为唯一投影（极轻）。
 - **暗色模式**：`@media (prefers-color-scheme: dark)` 定义 warm-black desk tokens（`--color-bg #1B1A18`、`--color-surface #22211E`、`--color-text #EDE9E0`、
-  `--color-clay-strong #E08A6B` 配深色文字 `--color-on-clay #1B1A18`，danger/warn/ok/sky 同步提亮）。亮/暗两套配色的正文、次要文字、可用按钮与状态色均按 WCAG AA（≥ 4.5:1）核算；禁用/忙碌按钮使用不透明 token（不再整体叠加 opacity），状态文字同样保持 ≥ 4.5:1（WCAG 对禁用控件另有豁免）。
+  `--color-clay-strong #E08A6B` 配深色文字 `--color-on-clay #1B1A18`，danger/warn/ok/sky 同步提亮）。亮/暗两套配色的正文、次要文字、可用按钮与状态色均按 WCAG AA（≥ 4.5:1）核算；禁用/忙碌按钮使用不透明 token（不再整体叠加 opacity）；主按钮禁用态改用中性 tonal surface + muted 文字，与可用 clay 主按钮明确区分；状态文字同样保持 ≥ 4.5:1（WCAG 对禁用控件另有豁免）。
   已用 `nativeTheme.themeSource = 'dark'` 截图核对 tokens 与层级。`main.js` 按 `nativeTheme.shouldUseDarkColors` 设置窗口首帧背景并监听系统主题变化，避免暗色下首帧亮底。
 - **Windows 11 卡片适配**：无边框窗口保持 `roundedCorners: true` 与暖象牙底色，与系统圆角窗口协调；1px 内描边 + 10–14px 组件圆角；
   报头/底栏贴边、内容区独立纵向滚动（克制的 8px 细滚动条）。不改变窗口尺寸、置顶、失焦隐藏、托盘、IPC 与路径逻辑。
@@ -302,7 +302,5 @@ resources/
 - 托盘左键切换依赖窗口失焦事件与点击事件的先后顺序（250ms 保护窗口）；在极端缓慢的输入设备上行为可能表现为“总是显示”。
 - 通知在未安装开始菜单快捷方式的开发环境可能被 Windows 静默丢弃（`Notification.isSupported()` 为 true 但系统不展示），
   不影响 IPC 返回与业务闭环。
-- 系统处于深色主题时渲染层会切换到 warm-black desk tokens，但 `main.js` 的窗口底色固定为亮色暖象牙 `#F7F5EF`，
-  首帧绘制前可能短暂看到亮色底；这是为保持窗口配置简单而保留的小限制，不影响功能与可读性。
 - Newsreader / Instrument Sans / IBM Plex Mono 仅包含 latin 子集，不含中日韩字形；中文标题/正文/标签按 `style.css` 的字体栈回退到系统 CJK 字体
   （本机为 Noto Serif SC / Noto Sans SC；缺失时回退宋体/微软雅黑），拉丁字母、数字与符号仍使用三套自托管字体。
