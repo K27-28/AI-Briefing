@@ -74,16 +74,6 @@
     return node;
   }
 
-  function createIcon(name, extraClass) {
-    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    svg.setAttribute('class', extraClass ? `icon ${extraClass}` : 'icon');
-    svg.setAttribute('aria-hidden', 'true');
-    const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
-    use.setAttribute('href', `#i-${name}`);
-    svg.appendChild(use);
-    return svg;
-  }
-
   function delay(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
   }
@@ -125,8 +115,7 @@
     const tone = kind || 'info';
     const toast = createEl('div', tone === 'info' ? 'toast' : `toast ${tone}`);
     toast.setAttribute('role', tone === 'error' ? 'alert' : 'status');
-    const iconName = tone === 'success' ? 'check' : tone === 'error' || tone === 'warn' ? 'alert' : 'bell';
-    toast.append(createIcon(iconName), createEl('span', '', text));
+    toast.append(createEl('span', '', text));
     els.toastRegion.append(toast);
     while (els.toastRegion.children.length > 3) {
       els.toastRegion.firstElementChild.remove();
@@ -464,7 +453,6 @@
     show(els.eveningReminder, view.visible);
     els.eveningReminder.dataset.tone = view.visible ? view.tone : 'none';
     els.eveningReminderText.textContent = view.visible ? view.text : '';
-    els.eveningReminderIcon.setAttribute('href', view.tone === 'done' ? '#i-check' : '#i-clock');
   }
 
   function renderBriefing() {
@@ -544,7 +532,11 @@
     // 头部信息
     els.briefingDate.textContent = F.formatDateCn(briefing.date);
     els.briefingSlot.textContent = F.slotLabel(briefing.slot);
-    els.briefingSlot.dataset.slot = briefing.slot === 'morning' || briefing.slot === 'evening' ? briefing.slot : 'manual';
+    const slotKey = briefing.slot === 'morning' || briefing.slot === 'evening' ? briefing.slot : 'manual';
+    els.briefingSlot.dataset.slot = slotKey;
+    // 英文前缀通过 CSS ::before 展示，DOM 文本仍保持“晨报 / 晚报 / 手动刷新”以兼容测试与无障碍朗读。
+    els.briefingSlot.dataset.en =
+      slotKey === 'morning' ? 'MORNING /' : slotKey === 'evening' ? 'EVENING /' : 'MANUAL /';
     els.briefingGenerated.textContent = `生成于 ${generatedFull}`;
     els.briefingGenerated.title = `简报生成时间：${generatedFull}`;
 
@@ -564,13 +556,10 @@
       panel.dataset.state = 'unavailable';
       panel.title = '天气暂不可用';
       const wrap = createEl('div', 'weather-unavailable');
-      wrap.append(createIcon('cloud'));
-      const texts = createEl('div', 'weather-unavailable-text');
-      texts.append(
+      wrap.append(
         createEl('span', 'weather-unavailable-title', view.unavailableText),
         createEl('span', 'weather-unavailable-hint', view.hint),
       );
-      wrap.append(texts);
       panel.append(wrap);
       return;
     }
@@ -578,22 +567,32 @@
     panel.dataset.state = 'available';
     panel.title = `天气更新于 ${view.updatedText}`;
 
+    // 12 栏网格收缩版：温度 4 栏 / 城市与高低温 4 栏 / 降水与 AQI 4 栏，分栏用 1px 竖线。
     const wrap = createEl('div', 'weather-available');
 
-    const main = createEl('div', 'weather-main');
+    const tempCol = createEl('div', 'weather-temp-col');
     const temp = createEl('span', 'weather-temp', view.tempText);
     temp.dataset.testid = 'weather-temp';
-    const loc = createEl('div', 'weather-loc');
-    loc.append(
+    tempCol.append(temp);
+
+    const cityCol = createEl('div', 'weather-city-col');
+    cityCol.append(
+      createEl('span', 'weather-label', 'CITY / 城市'),
       createEl('span', 'weather-city', view.city),
       createEl('span', 'weather-range', `${view.highText} / ${view.lowText}`),
     );
-    main.append(temp, loc);
 
-    const side = createEl('div', 'weather-side');
-    side.append(createEl('span', 'weather-precip', view.precipText));
+    const metricsCol = createEl('div', 'weather-metrics-col');
 
-    const aqi = createEl('span', `aqi-badge tone-${view.aqiTone}`);
+    const precipMetric = createEl('div', 'weather-metric');
+    precipMetric.append(
+      createEl('span', 'weather-label', 'PRECIP / 降水'),
+      createEl('span', 'weather-precip', view.precipText),
+    );
+
+    const aqiMetric = createEl('div', 'weather-metric');
+    aqiMetric.append(createEl('span', 'weather-label', 'AIR / 空气'));
+    const aqi = createEl('span', `aqi-cell tone-${view.aqiTone}`);
     aqi.dataset.aqiAvailable = view.aqiAvailable ? 'true' : 'false';
     aqi.title = view.aqiAvailable ? `空气质量指数 ${view.aqiText}（${view.aqiLabel}）` : '空气质量数据暂不可用';
     aqi.append(createEl('span', 'aqi-key', 'AQI'));
@@ -603,9 +602,10 @@
     if (view.aqiLabel) {
       aqi.append(createEl('span', 'aqi-label', view.aqiLabel));
     }
-    side.append(aqi);
+    aqiMetric.append(aqi);
 
-    wrap.append(main, side);
+    metricsCol.append(precipMetric, aqiMetric);
+    wrap.append(tempCol, cityCol, metricsCol);
     panel.append(wrap);
   }
 
@@ -615,9 +615,11 @@
     show(els.newsEmpty, news.length === 0);
 
     const fragment = document.createDocumentFragment();
+    let rendered = 0;
     for (const raw of news) {
       if (!raw || typeof raw !== 'object') continue;
       const item = raw;
+      rendered += 1;
       const titleText = typeof item.title === 'string' ? item.title : '';
       const sourceText = typeof item.source === 'string' && item.source ? item.source : '未知来源';
       const summaryText = typeof item.summary === 'string' ? item.summary : '';
@@ -628,6 +630,12 @@
       article.tabIndex = 0;
       article.setAttribute('aria-label', `打开原文：${titleText}`);
       article.title = '点击打开原文';
+
+      // 红色行编号 01/02/...：结构列表行的索引标记
+      const indexNo = createEl('span', 'news-index', String(rendered).padStart(2, '0'));
+      indexNo.setAttribute('aria-hidden', 'true');
+
+      const content = createEl('div', 'news-content');
 
       const top = createEl('div', 'news-top');
       const source = createEl('span', 'news-source', sourceText);
@@ -642,11 +650,11 @@
       summary.dataset.testid = 'news-summary';
 
       const footer = createEl('div', 'news-footer');
-      const openHint = createEl('span', 'news-open');
-      openHint.append(document.createTextNode('查看原文'), createIcon('link'));
+      const openHint = createEl('span', 'news-open', '查看原文 ↗');
       footer.append(openHint);
 
-      article.append(top, title, summary, footer);
+      content.append(top, title, summary, footer);
+      article.append(indexNo, content);
 
       const activate = () => {
         handleOpenExternal(item.url);
@@ -672,20 +680,21 @@
     const fragment = document.createDocumentFragment();
     for (const source of valid) {
       const view = F.sourceView(source);
-      const li = createEl('li', 'source-chip');
+      // 紧凑栏线列表：方形标记 + 来源名 + 状态/错误原因；不再使用胶囊标签。
+      const li = createEl('li', 'source-row');
       li.dataset.testid = 'source-chip';
       li.dataset.status = view.tone;
       li.title = view.title;
       li.setAttribute('aria-label', view.title);
 
-      const symbol = createEl('span', 'source-symbol', view.symbol);
-      symbol.setAttribute('aria-hidden', 'true');
+      const mark = createEl('span', 'source-mark');
+      mark.setAttribute('aria-hidden', 'true');
       const name = createEl('span', 'source-name', typeof source.name === 'string' ? source.name : '未知来源');
       name.dataset.testid = 'source-name';
       const text = createEl('span', 'source-text', view.text);
       text.dataset.testid = 'source-status-text';
 
-      li.append(symbol, name, text);
+      li.append(mark, name, text);
       fragment.append(li);
     }
     els.sourcesList.append(fragment);
@@ -696,33 +705,36 @@
     show(els.emptyView, true);
 
     const attempt = latest.last_attempt && typeof latest.last_attempt === 'object' ? latest.last_attempt : null;
-    let iconName = 'inbox';
     let dangerIcon = false;
+    let indexText = '00';
+    let kickerText = 'NO BRIEFING / 暂无简报';
     let title = '暂无简报';
     let detail = '';
     let errorText = '';
     let generatingText = '';
 
     if (mode.mode === 'first-failed') {
-      iconName = 'alert';
       dangerIcon = true;
+      indexText = '!';
+      kickerText = 'GENERATION FAILED / 首次生成失败';
       title = '首次生成失败';
       detail = '还没有可展示的简报内容。可以点击下方“立即刷新”重新生成。';
       const error = mode.error || (attempt && attempt.error) || '';
       errorText = error ? `失败原因：${error}` : '最近一次生成未能完成。';
     } else if (mode.mode === 'generating') {
-      iconName = 'inbox';
+      kickerText = 'GENERATING / 正在生成';
       title = '正在生成简报…';
       detail = '首份简报正在生成，完成后会自动显示在这里。';
       generatingText = F.generationStatusText(mode.attemptStatus);
     } else {
-      iconName = 'inbox';
       title = '暂无简报';
       detail = '还没有生成过简报。点击下方“立即刷新”，生成第一份简报。';
     }
 
-    els.emptyIcon.replaceChildren(createIcon(iconName));
+    // 编辑式排版：用大号序号/感叹号代替装饰图标，全部左对齐。
+    els.emptyIcon.textContent = indexText;
     els.emptyIcon.classList.toggle('danger', dangerIcon);
+    els.emptyKicker.textContent = kickerText;
     els.emptyTitle.textContent = title;
     els.emptyDetail.textContent = detail;
 
@@ -1156,12 +1168,12 @@
 
       const row = createEl('div', 'todo-edit-row');
       const actions = createEl('div', 'todo-edit-actions');
-      const saveBtn = createEl('button', 'button primary', '保存');
+      const saveBtn = createEl('button', 'inline-button', '保存');
       saveBtn.type = 'button';
       saveBtn.dataset.testid = 'todo-save';
       saveBtn.disabled = pending;
       saveBtn.addEventListener('click', () => saveTodoEdit(todo, input));
-      const cancelBtn = createEl('button', 'button', '取消');
+      const cancelBtn = createEl('button', 'inline-button', '取消');
       cancelBtn.type = 'button';
       cancelBtn.dataset.testid = 'todo-cancel';
       cancelBtn.disabled = pending;
@@ -1199,28 +1211,24 @@
     text.dataset.testid = 'todo-text';
     body.append(text);
     if (todo.due_date) {
-      const due = createEl('span', 'todo-due');
-      due.append(createIcon('clock'), document.createTextNode(`截止 ${todo.due_date}`));
-      body.append(due);
+      body.append(createEl('span', 'todo-due', `截止 ${todo.due_date}`));
     }
 
     const actions = createEl('div', 'todo-actions');
-    const editBtn = createEl('button', 'icon-button');
+    const editBtn = createEl('button', 'text-action', '编辑');
     editBtn.type = 'button';
     editBtn.title = '编辑';
     editBtn.dataset.testid = 'todo-edit';
     editBtn.setAttribute('aria-label', `编辑待办：${todo.text}`);
     editBtn.disabled = pending;
-    editBtn.append(createIcon('edit'));
     editBtn.addEventListener('click', () => startTodoEdit(todo.id));
 
-    const delBtn = createEl('button', 'icon-button danger');
+    const delBtn = createEl('button', 'text-action danger', '删除');
     delBtn.type = 'button';
     delBtn.title = '删除';
     delBtn.dataset.testid = 'todo-delete';
     delBtn.setAttribute('aria-label', `删除待办：${todo.text}`);
     delBtn.disabled = pending;
-    delBtn.append(createIcon('trash'));
     delBtn.addEventListener('click', () => deleteTodoItem(todo));
 
     actions.append(editBtn, delBtn);
@@ -1295,7 +1303,6 @@
     els.briefingHeading = byId('briefing-heading');
     els.eveningReminder = byId('evening-todo-reminder');
     els.eveningReminderText = byId('evening-todo-reminder-text');
-    els.eveningReminderIcon = byId('evening-todo-reminder-icon');
     els.newsCount = byId('news-count');
     els.newsList = byId('news-list');
     els.newsEmpty = byId('news-empty');
@@ -1305,6 +1312,7 @@
 
     els.emptyView = byId('empty-view');
     els.emptyIcon = byId('empty-icon');
+    els.emptyKicker = byId('empty-kicker');
     els.emptyTitle = byId('empty-title');
     els.emptyDetail = byId('empty-detail');
     els.emptyError = byId('empty-error');

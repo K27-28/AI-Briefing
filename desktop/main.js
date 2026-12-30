@@ -179,7 +179,8 @@ function createMainWindow() {
     y,
     frame: false,
     transparent: false,
-    backgroundColor: '#F3F5F9',
+    // Swiss 风格画布：纯白背景 + 直角窗口（与渲染层白底黑线一致）。
+    backgroundColor: '#FFFFFF',
     resizable: false,
     maximizable: false,
     minimizable: false,
@@ -189,7 +190,7 @@ function createMainWindow() {
     show: false,
     title: APP_TITLE,
     icon: fs.existsSync(APP_ICON_PATH) ? APP_ICON_PATH : undefined,
-    roundedCorners: true,
+    roundedCorners: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,

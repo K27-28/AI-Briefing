@@ -20,6 +20,23 @@ $env:ELECTRON_MIRROR = "https://npmmirror.com/mirrors/electron/"
 node node_modules/electron/install.js
 ```
 
+## 界面设计（Swiss International Typographic Style）
+
+桌面卡片采用瑞士国际主义平面设计：纯白画布、纯黑文字与 1–2px 栏线、信号红 `#ff0000` 作为唯一强调色；
+全部左对齐、0 圆角、无阴影、无渐变、无卡片包裹与蓝紫旧配色；无衬线系统字体栈（Helvetica Neue / Arial / Segoe UI / 微软雅黑），
+仅使用 400 与 700 两档字重。窄版 420×680 窗口使用 8px 基准 + 12 栏收缩网格：
+顶部 Masthead（`AI BRIEFING / 个人简报` + 大字品牌 + 小型大写双语副标题 + 右侧 HIDE 文字按钮）、
+编辑式编号栏目（`00 ISSUE` / `01 WEATHER` / `02 HEADLINES` / `03 SOURCES` / `04 TODOS`，红色编号 + 24px 黑短线）、
+大字号日期与主标题、分栏天气数据、带红色行编号的结构化新闻列表（左侧 2px 竖线，hover 变红 + 浅灰底 `#f0f0f0`，200ms 过渡、无位移）、
+表格式数据源状态（方形标记；`ok` 黑、`empty` 空心灰、`error` 红字）、下划线输入框与内联按钮待办、
+底部 2px 黑线状态栏与 `立即刷新` 内联按钮，以及方形黑白 Toast。加载态使用直角灰色骨架块与方形步进 spinner；
+`prefers-reduced-motion` 下取消过渡/动画。
+
+设计令牌集中在 `renderer/style.css` 的 `:root`：调色板 `--color-black/white/red/rule/ground/muted` 与语义别名
+`--color-bg/ink/accent/line/line-strong/surface/surface-muted`（页面所有颜色只通过变量引用），以及
+`--font-sans`、`--weight-regular(400)/bold(700)`、字号与 8px 间距变量。后续换主色时只需调整 `--color-accent` 等语义变量
+（同屏只保留一种强调色，不同时使用红与蓝）；`main.js` 中窗口背景为白色 `#FFFFFF`、`roundedCorners: false`。
+
 ## 目录
 
 | 路径 | 说明 |
@@ -88,7 +105,7 @@ npm.cmd run test:smoke:packaged  # 打包产物 dist/win-unpacked 端到端冒�
   `states`（用契约 fixture 切换 stale/running/evening/manual/empty/first-failed/generating 状态并校验文案；
   evening 预置 2 条待办断言“今日还有 1 项未完成”，勾选完成后变为“今日待办已全部完成”，晨报/手动刷新隐藏提醒）、
   `backend-down`（无后端时的降级界面、“重试”与“查看日志”、日志文件创建且冒烟下不拉起外部编辑器）。
-  设置 `BRIEFING_SMOKE_SCREENSHOT_DIR=<目录>` 可保存各状态截图（含 `09-backend-down.png`）。
+  设置 `BRIEFING_SMOKE_SCREENSHOT_DIR=<目录>` 可保存各状态截图（含 happy 首屏 `00-happy-initial.png`、stale/evening 等状态及 `09-backend-down.png`）。
 - `npm run test:smoke` 以临时数据目录与随机端口启动 Electron → 托管 Java 后端 → 运行 `happy` 场景。
   模拟模式下可用 `node test/run-smoke.cjs --mock --scenario=happy|states|backend-down` 单独运行某个场景。
   真实模式默认宽松校验首屏内容（允许后端启动即补跑），但要求手动刷新成功；

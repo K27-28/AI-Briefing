@@ -380,6 +380,8 @@ function attach(context) {
       assert(ui.weatherState === 'available' || ui.weatherText.includes('天气暂不可用'), '天气区域应有内容');
       record('真实后端首屏简报已渲染（宽松断言）');
     }
+    // 可选截图：BRIEFING_SMOKE_SCREENSHOT_DIR 设置时保存首屏（用于视觉验收）
+    await capture('00-happy-initial');
 
     // 2. preload 暴露面与进程隔离
     const bridge = await exec(`(() => {

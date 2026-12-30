@@ -319,4 +319,22 @@ test('渲染进程: 不使用 innerHTML 等危险注入方式，HTML 无内联�
   const css = fs.readFileSync(path.join(DESKTOP_DIR, 'renderer', 'style.css'), 'utf8');
   assert.match(css, /-webkit-app-region:\s*drag/);
   assert.match(css, /::-webkit-scrollbar/);
+  // Swiss 国际主义风格约束：白底黑线 + 信号红主色 token，无圆角/阴影/渐变/装饰性 SVG 图标
+  assert.match(css, /--color-red:\s*#ff0000/);
+  assert.match(css, /--color-accent:\s*var\(--color-red\)/);
+  assert.equal(/linear-gradient|radial-gradient/.test(css), false, 'Swiss 风格不应使用渐变');
+  const cssValues = (property) =>
+    [...css.matchAll(new RegExp(`${property}:\\s*([^;]+);`, 'g'))].map((match) => match[1].trim());
+  assert.equal(cssValues('box-shadow').every((value) => value === 'none'), true, 'Swiss 风格不应使用阴影');
+  assert.equal(
+    cssValues('border-radius').every((value) => value === '0' || value === 'var(--radius)'),
+    true,
+    'Swiss 风格不应使用非 0 圆角',
+  );
+  assert.deepEqual(
+    [...new Set(cssValues('font-weight'))].sort(),
+    ['var(--weight-bold)', 'var(--weight-regular)'],
+    'Swiss 风格仅使用 400/700 两档字重 token',
+  );
+  assert.equal(/<svg[\s>]/.test(html), false, 'Swiss 界面不使用装饰性 SVG 图标');
 });

@@ -11,122 +11,53 @@
     <link rel="stylesheet" href="style.css" />
   </head>
   <body>
-    <!-- 图标符号表：仅静态 SVG 路径，不含任何用户数据 -->
-    <svg class="icon-sprite" aria-hidden="true" focusable="false">
-      <symbol id="i-spark" viewBox="0 0 24 24">
-        <path d="M12 2.6l2.2 6.3 6.4 2.3-6.4 2.3L12 19.8l-2.2-6.3L3.4 11.2l6.4-2.3z" />
-        <path d="M19 16.5l.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7z" />
-      </symbol>
-      <symbol id="i-chevron-down" viewBox="0 0 24 24">
-        <path d="M6 9.5l6 6 6-6" />
-      </symbol>
-      <symbol id="i-refresh" viewBox="0 0 24 24">
-        <path d="M20 12a8 8 0 1 1-2.4-5.7" />
-        <path d="M20 4.5V9h-4.5" />
-      </symbol>
-      <symbol id="i-alert" viewBox="0 0 24 24">
-        <path d="M12 3.6L2.6 19.6h18.8z" />
-        <path d="M12 9.6v4.6" />
-        <path d="M12 17.1h.01" />
-      </symbol>
-      <symbol id="i-plug" viewBox="0 0 24 24">
-        <path d="M9 7.5V3.5" />
-        <path d="M15 7.5V3.5" />
-        <path d="M7 7.5h10v4.2a5 5 0 0 1-10 0z" />
-        <path d="M12 16.7v4" />
-      </symbol>
-      <symbol id="i-inbox" viewBox="0 0 24 24">
-        <path d="M4 13.2l2.6-7.4h10.8L20 13.2v5.6H4z" />
-        <path d="M4 13.2h4.6l1.1 2.6h4.6l1.1-2.6H20" />
-      </symbol>
-      <symbol id="i-plus" viewBox="0 0 24 24">
-        <path d="M12 5v14" />
-        <path d="M5 12h14" />
-      </symbol>
-      <symbol id="i-edit" viewBox="0 0 24 24">
-        <path d="M4 20h4L18.6 9.4a2.1 2.1 0 0 0-3-3L5 17z" />
-        <path d="M13.8 7.6l2.9 2.9" />
-      </symbol>
-      <symbol id="i-trash" viewBox="0 0 24 24">
-        <path d="M4 7h16" />
-        <path d="M9.5 7V4h5v3" />
-        <path d="M6.5 7l.8 13h9.4l.8-13" />
-        <path d="M10 11v5.5" />
-        <path d="M14 11v5.5" />
-      </symbol>
-      <symbol id="i-check" viewBox="0 0 24 24">
-        <path d="M5 12.5l4.4 4.4L19 7.5" />
-      </symbol>
-      <symbol id="i-close" viewBox="0 0 24 24">
-        <path d="M6.5 6.5l11 11" />
-        <path d="M17.5 6.5l-11 11" />
-      </symbol>
-      <symbol id="i-clock" viewBox="0 0 24 24">
-        <circle cx="12" cy="12" r="8.4" />
-        <path d="M12 7.4V12l3 1.9" />
-      </symbol>
-      <symbol id="i-link" viewBox="0 0 24 24">
-        <path d="M7.5 16.5l9-9" />
-        <path d="M9 7.5h7.5V15" />
-      </symbol>
-      <symbol id="i-cloud" viewBox="0 0 24 24">
-        <path d="M7.3 18.5a4.3 4.3 0 0 1-.5-8.6 5.7 5.7 0 0 1 11 1.2 3.7 3.7 0 0 1-.6 7.4z" />
-      </symbol>
-      <symbol id="i-bell" viewBox="0 0 24 24">
-        <path d="M6.2 9.8a5.8 5.8 0 0 1 11.6 0c0 4.6 1.9 5.8 1.9 5.8H4.3s1.9-1.2 1.9-5.8z" />
-        <path d="M10 19a2.2 2.2 0 0 0 4 0" />
-      </symbol>
-      <symbol id="i-doc" viewBox="0 0 24 24">
-        <path d="M7 3.5h7l3.5 3.5v13.5H7z" />
-        <path d="M14 3.5V7h3.5" />
-        <path d="M9.5 11.5h5" />
-        <path d="M9.5 15h5" />
-      </symbol>
-    </svg>
-
     <div id="app" class="app">
       <header class="app-header">
-        <div class="brand">
-          <div class="brand-mark" aria-hidden="true">
-            <svg class="icon icon-fill"><use href="#i-spark"></use></svg>
-          </div>
-          <div class="brand-text">
-            <h1 class="brand-title">AI 简报</h1>
-            <p id="header-subtitle" class="brand-subtitle">你的每日信息速览</p>
-          </div>
-        </div>
-        <div class="header-actions">
+        <div class="masthead-bar">
+          <span class="masthead-kicker">AI BRIEFING / 个人简报</span>
           <button
             id="hide-button"
-            class="icon-button header-button"
+            class="hide-button"
             type="button"
             title="隐藏到托盘（Esc）"
             aria-label="隐藏到托盘"
           >
-            <svg class="icon"><use href="#i-chevron-down"></use></svg>
+            <span>HIDE</span>
+            <span class="hide-mark" aria-hidden="true"></span>
           </button>
         </div>
+        <h1 class="brand-title">AI 简报</h1>
+        <p id="header-subtitle" class="brand-subtitle">你的每日信息速览</p>
       </header>
 
       <main id="content" class="content" tabindex="-1">
         <!-- 启动中 -->
         <section id="startup-state" class="state-panel" hidden aria-live="polite">
-          <div class="spinner-ring" aria-hidden="true"></div>
+          <p class="state-kicker">
+            <span class="state-no">00</span>
+            <span class="section-line" aria-hidden="true"></span>
+            <span>STARTING / 启动中</span>
+          </p>
+          <div class="state-loading">
+            <span class="spinner spinner-lg" aria-hidden="true"></span>
+            <span>LOADING LOCAL SERVICE</span>
+          </div>
           <h2 class="state-title">正在启动本地服务…</h2>
           <p id="startup-detail" class="state-text">首次启动需要几秒钟，请稍候。</p>
         </section>
 
         <!-- 后端不可用 / 致命错误 -->
         <section id="fatal-state" class="state-panel" hidden role="alert">
-          <div class="state-icon danger" aria-hidden="true">
-            <svg class="icon"><use href="#i-plug"></use></svg>
-          </div>
+          <p class="state-kicker">
+            <span class="state-no">!</span>
+            <span class="section-line" aria-hidden="true"></span>
+            <span>CONNECTION LOST / 连接失败</span>
+          </p>
           <h2 class="state-title">后端不可用</h2>
           <p id="fatal-detail" class="state-text">无法连接本地简报服务。</p>
           <div class="state-actions">
-            <button id="retry-backend-button" class="button primary" type="button">重试</button>
-            <button id="open-logs-button" class="button" type="button" data-testid="open-logs-button">
-              <svg class="icon" aria-hidden="true"><use href="#i-doc"></use></svg>
+            <button id="retry-backend-button" class="inline-button" type="button">重试</button>
+            <button id="open-logs-button" class="inline-button" type="button" data-testid="open-logs-button">
               <span>查看日志</span>
             </button>
           </div>
@@ -137,50 +68,63 @@
           <!-- 简报 -->
           <section id="briefing-region" aria-label="简报">
             <div id="briefing-loading" class="skeleton-card" hidden aria-label="正在加载简报">
+              <div class="skeleton-label">
+                <span class="spinner" aria-hidden="true"></span>
+                <span>LOADING / 正在加载简报</span>
+              </div>
               <div class="skeleton skeleton-title"></div>
-              <div class="skeleton skeleton-pill"></div>
               <div class="skeleton skeleton-line"></div>
               <div class="skeleton skeleton-line short"></div>
               <div class="skeleton-block"></div>
               <div class="skeleton-block"></div>
             </div>
 
-            <div id="briefing-error" class="inline-error" hidden role="alert">
-              <span id="briefing-error-text" class="inline-error-text"></span>
-              <button id="briefing-error-retry" class="link-button" type="button">重试</button>
+            <div id="briefing-error" class="notice notice-error notice-compact" hidden role="alert">
+              <span id="briefing-error-text" class="notice-text"></span>
+              <button id="briefing-error-retry" class="text-link" type="button">重试</button>
             </div>
 
             <!-- 有成功快照 -->
             <div id="briefing-view" hidden>
-              <div id="stale-banner" class="banner warn" hidden role="alert" data-testid="stale-banner">
-                <div class="banner-icon" aria-hidden="true">
-                  <svg class="icon"><use href="#i-alert"></use></svg>
-                </div>
-                <div class="banner-body">
-                  <strong class="banner-title">本次更新失败，当前显示的是上一份简报</strong>
-                  <p id="stale-detail" class="banner-text"></p>
-                  <p id="stale-time" class="banner-meta"></p>
-                </div>
+              <div id="stale-banner" class="notice notice-stale" hidden role="alert" data-testid="stale-banner">
+                <p class="notice-kicker">UPDATE FAILED / 更新失败</p>
+                <strong class="notice-title">本次更新失败，当前显示的是上一份简报</strong>
+                <p id="stale-detail" class="notice-text"></p>
+                <p id="stale-time" class="notice-meta"></p>
               </div>
 
-              <div id="refreshing-banner" class="banner info" hidden role="status" data-testid="refreshing-banner">
-                <span class="spinner" aria-hidden="true"></span>
-                <div class="banner-body">
-                  <strong id="refreshing-title" class="banner-title">正在刷新简报…</strong>
-                  <p id="refreshing-detail" class="banner-text"></p>
+              <div id="refreshing-banner" class="notice notice-refreshing" hidden role="status" data-testid="refreshing-banner">
+                <div class="notice-head">
+                  <span class="spinner" aria-hidden="true"></span>
+                  <span class="notice-kicker">REFRESHING / 正在刷新</span>
                 </div>
+                <strong id="refreshing-title" class="notice-title">正在刷新简报…</strong>
+                <p id="refreshing-detail" class="notice-text"></p>
               </div>
 
-              <article class="hero-card">
-                <div class="hero-top">
-                  <div class="date-block">
-                    <span id="briefing-date" class="hero-date"></span>
-                    <span id="briefing-slot" class="slot-pill"></span>
-                  </div>
+              <article class="hero-block">
+                <div class="hero-meta">
+                  <span class="section-label">
+                    <span class="section-no">00</span>
+                    <span class="section-line" aria-hidden="true"></span>
+                    <span>ISSUE / 简报</span>
+                  </span>
                   <span id="briefing-generated" class="generated-at"></span>
                 </div>
 
-                <div id="weather-panel" class="weather-panel"></div>
+                <div class="date-row">
+                  <span id="briefing-date" class="hero-date"></span>
+                  <span id="briefing-slot" class="slot-tag"></span>
+                </div>
+
+                <section class="weather-section" aria-label="天气">
+                  <div class="section-label">
+                    <span class="section-no">01</span>
+                    <span class="section-line" aria-hidden="true"></span>
+                    <span>WEATHER / 天气</span>
+                  </div>
+                  <div id="weather-panel" class="weather-panel"></div>
+                </section>
 
                 <h2 id="briefing-heading" class="headline" data-testid="briefing-headline"></h2>
 
@@ -193,25 +137,33 @@
                   aria-live="polite"
                   data-testid="evening-reminder"
                 >
-                  <span class="evening-reminder-icon" aria-hidden="true">
-                    <svg class="icon"><use id="evening-todo-reminder-icon" href="#i-clock"></use></svg>
-                  </span>
+                  <span class="evening-reminder-label">REMINDER / 晚报待办</span>
                   <span id="evening-todo-reminder-text" class="evening-reminder-text"></span>
                 </div>
               </article>
 
-              <section class="section" aria-labelledby="news-heading">
+              <section class="section news-section" aria-labelledby="news-heading">
                 <div class="section-head">
-                  <h3 id="news-heading" class="section-title">今日要闻</h3>
+                  <h3 id="news-heading" class="section-title">
+                    <span class="section-no">02</span>
+                    <span class="section-line" aria-hidden="true"></span>
+                    <span>今日要闻</span>
+                    <span class="section-en">/ HEADLINES</span>
+                  </h3>
                   <span id="news-count" class="section-count"></span>
                 </div>
                 <div id="news-list" class="news-list" data-testid="news-list"></div>
                 <p id="news-empty" class="section-empty" hidden>本次简报暂无新闻条目。</p>
               </section>
 
-              <section class="section" aria-labelledby="sources-heading">
+              <section class="section sources-section" aria-labelledby="sources-heading">
                 <div class="section-head">
-                  <h3 id="sources-heading" class="section-title">数据源</h3>
+                  <h3 id="sources-heading" class="section-title">
+                    <span class="section-no">03</span>
+                    <span class="section-line" aria-hidden="true"></span>
+                    <span>数据源</span>
+                    <span class="section-en">/ SOURCES</span>
+                  </h3>
                   <span id="sources-count" class="section-count"></span>
                 </div>
                 <ul id="sources-list" class="sources-list" data-testid="sources-list"></ul>
@@ -221,9 +173,10 @@
 
             <!-- 无快照：暂无 / 首次失败 / 生成中 -->
             <div id="empty-view" hidden>
-              <div class="empty-card" data-testid="empty-view">
-                <div id="empty-icon" class="empty-icon" aria-hidden="true">
-                  <svg class="icon"><use href="#i-inbox"></use></svg>
+              <div class="empty-block" data-testid="empty-view">
+                <div class="empty-top">
+                  <span id="empty-icon" class="empty-index" aria-hidden="true">00</span>
+                  <p id="empty-kicker" class="state-kicker">NO BRIEFING / 暂无简报</p>
                 </div>
                 <h2 id="empty-title" class="empty-title">暂无简报</h2>
                 <p id="empty-detail" class="empty-detail"></p>
@@ -239,7 +192,12 @@
           <!-- 待办 -->
           <section id="todos-region" class="section todos-section" aria-labelledby="todos-heading">
             <div class="section-head">
-              <h3 id="todos-heading" class="section-title">待办</h3>
+              <h3 id="todos-heading" class="section-title">
+                <span class="section-no">04</span>
+                <span class="section-line" aria-hidden="true"></span>
+                <span>待办</span>
+                <span class="section-en">/ TODOS</span>
+              </h3>
               <span id="todos-count" class="section-count"></span>
             </div>
 
@@ -253,21 +211,20 @@
                 maxlength="500"
                 data-testid="todo-input"
               />
-              <button id="todo-add" class="button primary compact" type="submit" data-testid="todo-add">
-                <svg class="icon"><use href="#i-plus"></use></svg>
+              <button id="todo-add" class="inline-button todo-add" type="submit" data-testid="todo-add">
                 <span id="todo-add-label">添加</span>
               </button>
             </form>
             <p id="todo-form-error" class="form-error" role="alert" hidden></p>
 
-            <div id="todo-error" class="inline-error compact" hidden role="alert">
-              <span id="todo-error-text" class="inline-error-text"></span>
-              <button id="todo-error-retry" class="link-button" type="button" hidden>重试</button>
+            <div id="todo-error" class="notice notice-error notice-compact" hidden role="alert">
+              <span id="todo-error-text" class="notice-text"></span>
+              <button id="todo-error-retry" class="text-link" type="button" hidden>重试</button>
             </div>
 
             <div id="todo-loading" class="todo-loading" hidden aria-label="正在加载待办">
               <span class="spinner" aria-hidden="true"></span>
-              <span>正在加载待办…</span>
+              <span>LOADING / 正在加载待办…</span>
             </div>
 
             <ul id="todo-list" class="todo-list" data-testid="todo-list"></ul>
@@ -283,12 +240,12 @@
         </div>
         <button
           id="refresh-button"
-          class="button primary refresh-button"
+          class="inline-button refresh-button"
           type="button"
           data-testid="refresh-button"
         >
-          <span id="refresh-spinner" class="spinner light" hidden aria-hidden="true"></span>
-          <svg id="refresh-icon" class="icon"><use href="#i-refresh"></use></svg>
+          <span id="refresh-spinner" class="spinner spinner-sm" hidden aria-hidden="true"></span>
+          <span id="refresh-icon" class="refresh-icon" aria-hidden="true"></span>
           <span id="refresh-label">立即刷新</span>
         </button>
       </footer>
