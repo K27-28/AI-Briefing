@@ -221,6 +221,9 @@ function attach(context) {
     try {
       const win = getWindow();
       if (!win || win.isDestroyed()) return;
+      // 等待 CSS 过渡（例如按钮 disabled → enabled 的 opacity 过渡）稳定后再截图
+      await sleep(220);
+      if (win.isDestroyed()) return;
       const image = await win.webContents.capturePage();
       fs.mkdirSync(screenshotDir, { recursive: true });
       fs.writeFileSync(path.join(screenshotDir, `${name}.png`), image.toPNG());
@@ -330,6 +333,27 @@ function attach(context) {
     );
     record('首屏渲染出简报（非白屏）');
 
+    // F1 回归防护：合法长摘要（≤300 码点）不得被行数截断；临时替换文本后恢复。
+    const summaryProbe = await exec(`(() => {
+      const target = document.querySelector('[data-testid="news-summary"]');
+      if (!target) return { ok: false, reason: 'missing news-summary' };
+      const original = target.textContent;
+      const longSummary = '长摘要内容'.repeat(40).slice(0, 196);
+      target.textContent = longSummary;
+      const style = getComputedStyle(target);
+      const result = {
+        ok: style.webkitLineClamp === 'none' && style.overflow !== 'hidden' && target.scrollHeight <= target.clientHeight + 1,
+        webkitLineClamp: style.webkitLineClamp,
+        overflow: style.overflow,
+        scrollHeight: target.scrollHeight,
+        clientHeight: target.clientHeight,
+      };
+      target.textContent = original;
+      return result;
+    })()`);
+    assert(summaryProbe.ok, `长摘要应完整显示且未被行数截断：${JSON.stringify(summaryProbe)}`);
+    record('新闻摘要完整显示，不被行数截断');
+
     if (envFlag('BRIEFING_SMOKE_EXPECT_PACKAGED')) {
       verifyPackagedRuntime('打包运行时使用 bundled JRE/server/fixtures/prompts 且 cwd=resources', true);
     }
@@ -380,6 +404,8 @@ function attach(context) {
       assert(ui.weatherState === 'available' || ui.weatherText.includes('天气暂不可用'), '天气区域应有内容');
       record('真实后端首屏简报已渲染（宽松断言）');
     }
+    // 可选截图：BRIEFING_SMOKE_SCREENSHOT_DIR 设置时保存首屏（用于视觉验收）
+    await capture('00-happy-initial');
 
     // 2. preload 暴露面与进程隔离
     const bridge = await exec(`(() => {
@@ -938,6 +964,12 @@ function attach(context) {
     assert(snap.emptyDetail.includes('立即刷新'), `empty 应引导用户立即刷新：${snap.emptyDetail}`);
     assert(snap.refreshDisabled === false && snap.refreshLabel.includes('立即刷新'), 'empty 状态应可直接刷新');
     assert(snap.footer.includes('暂无简报'), `empty 底部状态应显示“暂无简报”：${snap.footer}`);
+    const kickerProbe = await exec(`(() => {
+      const node = document.getElementById('empty-kicker');
+      return node ? { children: node.children.length, text: node.textContent || '' } : null;
+    })()`);
+    assert(kickerProbe && kickerProbe.children >= 1 && kickerProbe.text.includes('暂无简报'), `空状态 kicker 应保留英文主标签 + 中文 span 结构：${JSON.stringify(kickerProbe)}`);
+    record('空状态 kicker 保留双语结构');
     await capture('05-empty');
     record('状态 empty（无快照、last_attempt=null）：显示“暂无简报”');
 

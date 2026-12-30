@@ -306,6 +306,9 @@ async function scenarioMockHappy() {
     BRIEFING_SMOKE_REFRESHED_HEADLINE: refreshedHeadline,
     BRIEFING_SMOKE_REQUIRE_REFRESH_SUCCESS: '1',
   });
+  if (process.env.BRIEFING_SMOKE_SCREENSHOT_DIR) {
+    env.BRIEFING_SMOKE_SCREENSHOT_DIR = process.env.BRIEFING_SMOKE_SCREENSHOT_DIR;
+  }
 
   let run;
   let result;
@@ -440,6 +443,9 @@ async function scenarioReal() {
     BRIEFING_SMOKE_REQUIRE_REFRESH_SUCCESS:
       process.env.BRIEFING_SMOKE_ALLOW_REFRESH_FAILURE === '1' ? '0' : '1',
   });
+  if (process.env.BRIEFING_SMOKE_SCREENSHOT_DIR) {
+    env.BRIEFING_SMOKE_SCREENSHOT_DIR = process.env.BRIEFING_SMOKE_SCREENSHOT_DIR;
+  }
 
   log(`real/happy：启动 Electron 并托管 Java 后端（jar=${jar}，端口=${port}，数据目录=${ws.dataDir}）`);
   const run = await runElectron('real/happy', env, 240000);

@@ -20,6 +20,61 @@ $env:ELECTRON_MIRROR = "https://npmmirror.com/mirrors/electron/"
 node node_modules/electron/install.js
 ```
 
+## 界面设计（Anthropic editorial）
+
+桌面卡片采用 **Anthropic 产品设计 / calm frontier editorial** 方向：暖象牙纸面、石板灰结构、克制的 clay 强调与仅作辅助的 muted sky，
+整体像一份前沿研究简报 / 编辑手记，而不是 SaaS 仪表盘。
+
+- **主题与版面（420×680 无边框置顶卡片）**：暖象牙纸面 `#F7F5EF` + 近白 tonal surface `#FCFBF8` + hairline 边框 `#D8D4C9` + 8–14px 柔和圆角；
+  不用渐变按钮、玻璃拟态、厚重阴影/发光或旧蓝紫配色，层级由留白、tonal surface 与发丝线建立。
+  自上而下：报头（mono eyebrow + serif 品牌标题 + 右侧日期/slot 副标题 + 克制的隐藏按钮，可拖拽）→ 内容区纵向滚动：
+  日期/slot/生成时间 → 天气 metric strip（大号 mono 温度 + 城市/高低温/降水/AQI 三栏 hairline 分隔；不可用时显示说明）→
+  serif 关键结论（`今日要点 / THE BRIEF`）→ 晚报待办提醒 note card → 今日要闻（mono 序号/来源/时间 → serif 标题 → sans 摘要 → 内联“查看原文”）→
+  数据源状态（细线列表 + 状态点）→ 待办（输入框 + clay 添加按钮、小复选框、内联编辑/删除）→ 固定底栏（mono 更新状态 + clay“立即刷新”按钮）。
+- **状态与语义**：旧快照（warn 琥珀色）与刷新中（sky 信息色）提示条、首次失败/加载失败/后端不可用（独立红棕错误色，绝不复用 clay）、
+  empty/loading/stale/refreshing/generating/fatal 状态全部保留；toast 浮于底栏上方，轻量但可读；主操作 clay 只用于“立即刷新 / 添加 / 保存 / 重试”等小面积按钮。
+- **字体声明（完全本地自托管 WOFF2，`font-display: swap`，CSP `font-src 'self'`，不使用 Google Fonts / 外部网络）**：
+  - **Newsreader**（serif）：主标题、节标题、关键结论、新闻标题、待办/空状态/错误面板标题（可变字体，`opsz` + `wght 200–800`，当前仅使用常规体）；
+  - **Instrument Sans**（sans）：UI、正文、按钮、标签、输入框、辅助说明（可变字体 `wght 400–700`，当前仅使用常规体）；
+  - **IBM Plex Mono**（mono）：KPI、温度/降水/AQI、时间、计数、序号、来源/方法/证据标签与数据数值（400/500），统一启用 `tabular-nums`；
+  - 文件位于 `renderer/fonts/`：`newsreader-latin-standard-normal.woff2`、`instrument-sans-latin-wght-normal.woff2`、
+    `ibm-plex-mono-latin-{400,500}-normal.woff2`、`LICENSE-Newsreader.txt` / `LICENSE-InstrumentSans.txt` / `LICENSE-IBMPlexMono.txt`（均为 OFL-1.1）与来源说明 `fonts/README.md`；
+    安装包另在 `resources/THIRD-PARTY-NOTICES.txt` 放置可浏览的字体许可汇总（源文件 `desktop/THIRD-PARTY-NOTICES.txt`）；未使用的 italic 字体已移除。
+    文件取自 npm `@fontsource-variable/newsreader@6.0.2`、`@fontsource-variable/instrument-sans@6.0.0`、`@fontsource/ibm-plex-mono@6.0.1` 的 latin 子集，
+    复制后不保留任何字体 npm 运行时依赖。三套字体均不含 CJK：中文按字体栈回退到系统 `Noto Serif SC` / `Source Han Serif SC` / `Songti SC` / `SimSun`（serif）与
+    `Noto Sans SC` / `PingFang SC` / `Microsoft YaHei`（sans 及 mono 元素中的中文）；字体缺失或加载失败时按栈优雅回退到系统 serif / sans-serif / monospace。
+- **设计 tokens**（集中在 `renderer/style.css` 顶部 `@font-face` 之后的 `:root`，页面颜色只通过变量引用，便于后续换主色）：
+  - 字体与形状：`--font-serif` / `--font-sans` / `--font-mono`；`--weight-regular(400)` / `--weight-medium(500)` / `--weight-semibold(600)`；
+    `--radius-xs(6px)` / `--radius-sm(8px)` / `--radius-md(10px)` / `--radius-lg(14px)` / `--radius-pill`；
+  - 中性色：`--color-bg #F7F5EF`、`--color-surface #FCFBF8`、`--color-surface-2 #F0EDE4`、`--color-surface-3 #E8E4D9`、`--color-surface-hover #FFFFFF`、
+    `--color-text #1F1F1D`、`--color-text-muted #625F58`、`--color-text-faint #6E6A61`、`--color-border #D8D4C9`、`--color-border-subtle/-strong`；
+  - 强调色：`--color-clay #C96442`（装饰/图形，不用于正文）、`--color-clay-strong #B4552F`（主按钮底色与焦点环，白字 4.9:1）、
+    `--color-clay-text #9A4629`（纸面上的 clay 文字 5.9:1）、`--color-clay-soft #F3E5DE`、`--color-on-clay #FFFFFF`；
+    `--color-sky #6A8FA8` 与 `--color-sky-text/-soft/-border` 仅作辅助信息与晚报标签；
+  - 语义色：`--color-danger #9E3B2D`（错误态，独立红棕）、`--color-warn #8A5A2B`（旧快照）、`--color-ok #4C6B4F`（正常/完成）及各自 `-soft/-border`；
+    `--color-focus #B4552F`；`--shadow-toast` 为唯一投影（极轻）。
+- **暗色模式**：`@media (prefers-color-scheme: dark)` 定义 warm-black desk tokens（`--color-bg #1B1A18`、`--color-surface #22211E`、`--color-text #EDE9E0`、
+  `--color-clay-strong #E08A6B` 配深色文字 `--color-on-clay #1B1A18`，danger/warn/ok/sky 同步提亮）。亮/暗两套配色的正文、次要文字、可用按钮与状态色均按 WCAG AA（≥ 4.5:1）核算；禁用/忙碌按钮使用不透明 token（不再整体叠加 opacity）；主按钮禁用态改用中性 tonal surface + muted 文字，与可用 clay 主按钮明确区分；状态文字同样保持 ≥ 4.5:1（WCAG 对禁用控件另有豁免）。
+  已用 `nativeTheme.themeSource = 'dark'` 截图核对 tokens 与层级。`main.js` 按 `nativeTheme.shouldUseDarkColors` 设置窗口首帧背景并监听系统主题变化，避免暗色下首帧亮底。
+- **Windows 11 卡片适配**：无边框窗口保持 `roundedCorners: true` 与暖象牙底色，与系统圆角窗口协调；1px 内描边 + 10–14px 组件圆角；
+  报头/底栏贴边、内容区独立纵向滚动（克制的 8px 细滚动条）。不改变窗口尺寸、置顶、失焦隐藏、托盘、IPC 与路径逻辑。
+- **可访问性**：`:focus-visible` 统一为 clay 描边 2px + `outline-offset: 2px`（按钮、隐藏按钮、新闻条目、输入框、图标按钮）；
+  新闻条目支持点击与 Enter/Space 打开原文（仍经 preload → 主进程外链白名单校验）；`prefers-reduced-motion: reduce` 下取消过渡/动画；
+  错误/空/加载/禁用态完整；长文本使用 `overflow-wrap: anywhere`、来源状态合理省略；新闻摘要不截断（完整显示后端允许的 300 码点摘要），由内容区纵向滚动承载；中文/数据标签最小字号 11px。
+
+**截图与验证**：
+
+```powershell
+cd desktop
+npm.cmd test
+$env:BRIEFING_SMOKE_SCREENSHOT_DIR = "$env:TEMP\briefing-shots"
+npm.cmd run test:smoke:mock   # happy 首屏 00-happy-initial + states 01–08 + backend-down 09-backend-down
+npm.cmd run test:smoke        # Electron + 真实 Java 后端，同样支持首屏截图
+```
+
+- 截图前等待 220ms 让 CSS 颜色过渡稳定；`BRIEFING_SMOKE_SCREENSHOT_DIR` 对 `mock/happy`、`mock/states`、`mock/backend-down` 与真实 `real/happy` 均生效。
+- 暗色与交互态（键盘 focus-visible、编辑态、toast）可用临时 Electron 脚本以 mock preload 加载 `renderer/index.html` 并设置 `nativeTheme.themeSource = 'dark'` 截图核对；`window.briefing` 正式接口不变。
+
 ## 目录
 
 | 路径 | 说明 |
@@ -31,7 +86,8 @@ node node_modules/electron/install.js
 | `lib/ipc-handlers.js` | IPC 通道（含 `app:openLogs`）、入参校验、外链策略调用、通知文案、来源校验（与 Electron 解耦便于单测） |
 | `lib/url-policy.js` | 外链协议白名单（仅 `http:`/`https:`） |
 | `lib/runtime-paths.js` | 开发期/打包期资源路径解析（server jar、fixtures、prompt、bundled JRE、cwd 与显式 env 优先级） |
-| `renderer/` | 原生 HTML/CSS/JS 界面（无框架）；`format.js` 为可单测的纯展示逻辑 |
+| `renderer/` | 原生 HTML/CSS/JS 界面（无框架）；`style.css` 集中管理 `@font-face` 与设计 tokens；`format.js` 为可单测的纯展示逻辑 |
+| `renderer/fonts/` | 本地自托管的 Newsreader / Instrument Sans / IBM Plex Mono WOFF2（latin 子集）、OFL-1.1 许可与来源说明 `README.md` |
 | `assets/` | `tray.png`（16×16）、`tray@2x.png`（32×32）、`icon.png`（256×256）、`icon.ico`（多尺寸 Windows 图标，`scripts/generate-ico.ps1` 生成） |
 | `scripts/` | `build-jre.ps1`（jlink 精简 JRE）、`package-windows.ps1`（Maven + jlink + electron-builder）、`generate-icons.ps1`、`generate-ico.ps1` |
 | `test/` | Node 单测（`*.test.mjs`）、模拟后端、冒烟钩子与启动器、打包产物冒烟 `run-packaged-smoke.cjs` |
@@ -76,7 +132,10 @@ npm.cmd run test:smoke           # Electron + 真实 Java 后端；jar 不存在
 npm.cmd run test:smoke:packaged  # 打包产物 dist/win-unpacked 端到端冒烟（需先打包）
 ```
 
-- `npm test`（当前 70 项）覆盖：外链白名单（`url-policy`）、API 客户端请求头/无 `Origin`/包络与错误（本地 http 测试 server）、
+- `npm test`（当前 75 项）覆盖：外链白名单（`url-policy`）、API 客户端请求头/无 `Origin`/包络与错误（本地 http 测试 server）、
+  界面设计静态检查（本地 WOFF2 `@font-face`/`font-display: swap`/`unicode-range`/许可文件/无远程 URL/无字体 npm 依赖、
+  Anthropic editorial tokens 与字体角色/语义色/暗色 tokens/无渐变旧配色/`focus-visible`/`prefers-reduced-motion`、`main.js` 窗口背景跟随系统亮暗与 `roundedCorners: true`）、
+  `test/ui.test.mjs`（亮/暗主题按钮与禁用态对比度计算 ≥ 4.5:1、摘要无行数截断、小标签字号 ≥ 11px、未使用 italic 字体已清理）、
   后端管理器令牌/启动/超时/退出/重试（注入假进程与默认注入的 `checkPort`）、离线/在线开关解析（默认离线、仅 `BRIEFING_OFFLINE=false` 在线）与子进程环境传递、`BRIEFING_LLM_PROMPT_PATH` 传递与显式 env 优先级、启动诊断信息不含令牌、端口占用预检与 stdout/stderr 端口错误映射、
   健康检查归属确认（仅公开 `/api/health` 成功但受保护探测失败不算就绪、子进程退出不算就绪）、
   日志行缓冲脱敏（含 `(x86)`/空格/逗号/分号路径、编码 URI、POSIX 路径、已知路径优先替换、JVM 警告丢弃）、
@@ -84,11 +143,12 @@ npm.cmd run test:smoke:packaged  # 打包产物 dist/win-unpacked 端到端冒�
   晚报待办提醒纯函数（晚报未完成数/全部完成/非晚报/待办未加载或失败隐藏）、
   运行时路径解析（`lib/runtime-paths.js`：开发期/bundled 路径、JRE 存在才启用、显式 env 优先、空白值回退）、
   preload 暴露面（vm 沙箱执行）、全部 `contract/fixtures/briefing-latest.*.json` 的展示状态与 AQI/天气格式化规则。
-- `npm run test:smoke:mock` 依次运行：`happy`（渲染、桥接、外链拒绝、待办增删改与持久化、409、刷新与轮询）、
+- `npm run test:smoke:mock` 依次运行：`happy`（渲染、桥接、外链拒绝、长摘要完整显示不被行数截断、待办增删改与持久化、409、刷新与轮询）、
   `states`（用契约 fixture 切换 stale/running/evening/manual/empty/first-failed/generating 状态并校验文案；
+  空状态 kicker 保留英文主标签 + 中文 `<span>` 结构；
   evening 预置 2 条待办断言“今日还有 1 项未完成”，勾选完成后变为“今日待办已全部完成”，晨报/手动刷新隐藏提醒）、
   `backend-down`（无后端时的降级界面、“重试”与“查看日志”、日志文件创建且冒烟下不拉起外部编辑器）。
-  设置 `BRIEFING_SMOKE_SCREENSHOT_DIR=<目录>` 可保存各状态截图（含 `09-backend-down.png`）。
+  设置 `BRIEFING_SMOKE_SCREENSHOT_DIR=<目录>` 可保存各状态截图（含 happy 首屏 `00-happy-initial.png`、stale/evening/empty/first-failed/generating 等状态及 `09-backend-down.png`）。
 - `npm run test:smoke` 以临时数据目录与随机端口启动 Electron → 托管 Java 后端 → 运行 `happy` 场景。
   模拟模式下可用 `node test/run-smoke.cjs --mock --scenario=happy|states|backend-down` 单独运行某个场景。
   真实模式默认宽松校验首屏内容（允许后端启动即补跑），但要求手动刷新成功；
@@ -242,3 +302,5 @@ resources/
 - 托盘左键切换依赖窗口失焦事件与点击事件的先后顺序（250ms 保护窗口）；在极端缓慢的输入设备上行为可能表现为“总是显示”。
 - 通知在未安装开始菜单快捷方式的开发环境可能被 Windows 静默丢弃（`Notification.isSupported()` 为 true 但系统不展示），
   不影响 IPC 返回与业务闭环。
+- Newsreader / Instrument Sans / IBM Plex Mono 仅包含 latin 子集，不含中日韩字形；中文标题/正文/标签按 `style.css` 的字体栈回退到系统 CJK 字体
+  （本机为 Noto Serif SC / Noto Sans SC；缺失时回退宋体/微软雅黑），拉丁字母、数字与符号仍使用三套自托管字体。

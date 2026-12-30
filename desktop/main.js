@@ -21,6 +21,7 @@ const {
   shell,
   Notification,
   nativeImage,
+  nativeTheme,
 } = require('electron');
 
 const { ApiClient } = require('./lib/api-client');
@@ -36,6 +37,8 @@ const WINDOW_HEIGHT = 680;
 const WINDOW_MARGIN = 12;
 const WINDOW_BLUR_TOGGLE_GUARD_MS = 250;
 const DEFAULT_PORT = 18080;
+const WINDOW_BG_LIGHT = '#F7F5EF';
+const WINDOW_BG_DARK = '#1B1A18';
 
 const RENDERER_INDEX = path.join(__dirname, 'renderer', 'index.html');
 const ASSETS_DIR = path.join(__dirname, 'assets');
@@ -170,6 +173,10 @@ function hideMainWindow() {
   mainWindow.hide();
 }
 
+function windowBackgroundColor() {
+  return nativeTheme.shouldUseDarkColors ? WINDOW_BG_DARK : WINDOW_BG_LIGHT;
+}
+
 function createMainWindow() {
   const { x, y } = computeWindowPosition();
   mainWindow = new BrowserWindow({
@@ -179,7 +186,8 @@ function createMainWindow() {
     y,
     frame: false,
     transparent: false,
-    backgroundColor: '#F3F5F9',
+    // 与 renderer/style.css 的 --color-bg 保持同步（亮色象牙纸面 / 暗色 warm-black desk），避免首帧亮底。
+    backgroundColor: windowBackgroundColor(),
     resizable: false,
     maximizable: false,
     minimizable: false,
@@ -189,6 +197,7 @@ function createMainWindow() {
     show: false,
     title: APP_TITLE,
     icon: fs.existsSync(APP_ICON_PATH) ? APP_ICON_PATH : undefined,
+    // Windows 11 柔和的系统圆角，与纸面卡片与轻量 8–14px 内圆角协调。
     roundedCorners: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -244,7 +253,15 @@ function createMainWindow() {
     }
   });
 
+  const syncWindowBackground = () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.setBackgroundColor(windowBackgroundColor());
+    }
+  };
+  nativeTheme.on('updated', syncWindowBackground);
+
   mainWindow.on('closed', () => {
+    nativeTheme.removeListener('updated', syncWindowBackground);
     mainWindow = null;
   });
 
