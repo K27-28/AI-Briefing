@@ -8,13 +8,16 @@
  *   resources/data/fixtures/
  *   resources/prompts/morning.txt
  *   resources/jre/bin/java.exe
- *   resources/voice/sapi-recognize.ps1
+ *   resources/voice/recognize.ps1
+ *   resources/voice/bin/{sherpa-onnx-offline.exe,onnxruntime*.dll}
+ *   resources/voice/model/{model.int8.onnx,tokens.txt}
  *
  * 优先级：
  * - server jar：BRIEFING_SERVER_JAR > bundled > dev
  * - fixtures：BRIEFING_FIXTURES_DIR > bundled > dev
  * - prompt：BRIEFING_LLM_PROMPT_PATH > bundled > dev
- * - voice：BRIEFING_VOICE_SCRIPT（仅未打包的开发/冒烟环境）> bundled > dev
+ * - voice 脚本：BRIEFING_VOICE_SCRIPT（仅未打包的开发/冒烟环境）> bundled > dev
+ * - voice 引擎目录：BRIEFING_VOICE_ENGINE_DIR（仅未打包的开发/冒烟环境）> bundled > dev
  * - java：BRIEFING_JAVA > bundled JRE（仅打包期且存在）> PATH 中的 `java`
  * - cwd：打包期 resourcesPath（绝不指向 app.asar）；开发期仓库根
  */
@@ -51,8 +54,10 @@ function resolveRuntimePaths(options = {}) {
   const explicitFixtures = nonEmpty(env.BRIEFING_FIXTURES_DIR);
   const explicitPrompt = nonEmpty(env.BRIEFING_LLM_PROMPT_PATH);
   const explicitJava = nonEmpty(env.BRIEFING_JAVA);
-  // BRIEFING_VOICE_SCRIPT 仅用于未打包的开发/冒烟环境；任何打包产物（含 packaged smoke）都忽略该变量，固定使用 bundled 脚本。
+  // BRIEFING_VOICE_SCRIPT / BRIEFING_VOICE_ENGINE_DIR 仅用于未打包的开发/冒烟环境；
+  // 任何打包产物（含 packaged smoke）都忽略这些变量，固定使用 bundled 脚本与本地识别引擎。
   const explicitVoice = isPackaged ? null : nonEmpty(env.BRIEFING_VOICE_SCRIPT);
+  const explicitVoiceEngine = isPackaged ? null : nonEmpty(env.BRIEFING_VOICE_ENGINE_DIR);
 
   const serverJar = explicitJar
     ? path.resolve(explicitJar)
@@ -71,13 +76,18 @@ function resolveRuntimePaths(options = {}) {
     ? path.resolve(explicitPrompt)
     : path.join(baseDir, 'prompts', 'morning.txt');
 
-  // 语音键入脚本必须位于真实文件系统（PowerShell 无法读取 app.asar 内路径），
-  // 打包期由 extraResources 复制到 resources/voice/。
+  // 语音键入脚本与本地识别引擎必须位于真实文件系统（PowerShell 无法读取 app.asar 内路径），
+  // 打包期由 extraResources 复制到 resources/voice/（脚本 + bin/ + model/）。
   const voiceScriptPath = explicitVoice
     ? path.resolve(explicitVoice)
     : bundled
-      ? path.join(resourcesPath, 'voice', 'sapi-recognize.ps1')
-      : path.join(devRoot, 'desktop', 'lib', 'voice', 'sapi-recognize.ps1');
+      ? path.join(resourcesPath, 'voice', 'recognize.ps1')
+      : path.join(devRoot, 'desktop', 'lib', 'voice', 'recognize.ps1');
+  const voiceEngineDir = explicitVoiceEngine
+    ? path.resolve(explicitVoiceEngine)
+    : bundled
+      ? path.join(resourcesPath, 'voice')
+      : path.join(devRoot, 'desktop', 'build', 'voice');
 
   let javaPath = 'java';
   let bundledJava = null;
@@ -101,6 +111,7 @@ function resolveRuntimePaths(options = {}) {
     fixturesDir,
     promptPath,
     voiceScriptPath,
+    voiceEngineDir,
     javaPath,
     bundledJava,
     cwd,

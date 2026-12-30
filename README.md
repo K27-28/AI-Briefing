@@ -89,9 +89,10 @@ npm start
 
 待办输入框旁的麦克风按钮支持把语音识别成文字并填入输入框，用户确认后才保存（不自动创建待办，也不解析截止时间）。
 
-- 使用 Windows 自带的 `System.Speech`（SAPI）中文听写引擎，由 Electron 主进程调用 System32 绝对路径的 `powershell.exe` 在本机离线完成；不保存音频、不写日志、不联网，也不经过 Java 后端或 LLM。主进程硬超时 12s，低置信度结果会提示核对，输入框满 500 字时明确提示未追加。
-- 需要系统已安装中文语音识别组件与可用麦克风；缺失或识别失败时返回中文提示，不影响手动输入。应用窗口隐藏、退出或打开偏好弹窗时会取消进行中的识别。
-- 开发/冒烟可用 `BRIEFING_DISABLE_VOICE=1` 禁用；`BRIEFING_VOICE_SCRIPT` 仅在未打包的开发/冒烟环境可覆盖识别脚本路径（默认 `desktop/lib/voice/sapi-recognize.ps1`，打包期 `resources/voice/sapi-recognize.ps1`），打包产物（含 packaged smoke）忽略该变量。
+- 使用随应用分发的本地神经网络识别引擎 **sherpa-onnx**（`zipformer-ctc-small-zh-int8` 中文模型）在本机离线完成，替代原先准确率较低的 Windows 旧版 SAPI 听写引擎；由 Electron 主进程调用 System32 绝对路径的 `powershell.exe` 录音（waveIn）并运行随包引擎。不联网、不记录识别文本/音频或本机路径（仅失败时输出不含内容的固定 `[voice]` 诊断日志）、不经过 Java 后端或 LLM。
+- 录音只写入主进程创建的一次性临时 WAV，识别结束/取消/超时/异常后立即删除（取消/超时会用 `taskkill /T /F` 结束整个进程树，清理失败按 2s/4s/8s 退避重试；启动时立即清理所属进程已退出的 PID 前缀遗留，其它同前缀条目超过 24h 清理）；不长期保存音频。脚本完成设备打开与 300ms 噪声校准后才输出就绪标记并提示“正在聆听”，主进程硬超时 20s（最长录 8s，检测到句尾静音提前结束并裁剪首尾静音），输入框满 500 字时明确提示未追加。
+- 需要可用麦克风；模型缺失/无麦克风/无语音/超时/失败均返回中文提示，不影响手动输入。应用窗口隐藏、退出或打开偏好弹窗时会取消进行中的识别。
+- 开发/冒烟可用 `BRIEFING_DISABLE_VOICE=1` 禁用；`BRIEFING_VOICE_SCRIPT` 与 `BRIEFING_VOICE_ENGINE_DIR` 仅在未打包的开发/冒烟环境可覆盖识别脚本与引擎目录（默认 `desktop/lib/voice/recognize.ps1` 与 `desktop/build/voice`，打包期固定为 `resources/voice`），打包产物（含 packaged smoke）忽略这两个变量。开发期真实语音输入需先执行 `npm.cmd run prepare:voice` 下载并校验固定版本的引擎与模型（约 78.8 MiB，位于已忽略的 `desktop/build/voice`）；单元测试与 mock 冒烟不需要这些资源。
 
 ### 单独启动后端（可选）
 
@@ -119,9 +120,9 @@ npm.cmd run test:smoke:packaged
 
 - 安装包：`desktop/dist/AI-Briefing-Setup-0.2.0.exe`（NSIS，非一键安装、可选目录、桌面/开始菜单快捷方式）
 - 免安装目录：`desktop/dist/win-unpacked/AI-Briefing.exe`
-- 打包产物内置精简 JRE（约 63 MB）、后端 jar、离线 fixtures 和 `prompts/morning.txt`，目标机器无需预装 Java
-- 运行期资源位于 `resources/server`、`resources/jre`、`resources/data/fixtures`、`resources/prompts`；数据库仍写入 `%APPDATA%\briefing-card\data.db`
-- 打包产物与 `desktop/build/jre` 不提交 git；下载 Electron/NSIS 失败时的镜像配置、静默安装与清理步骤见 [desktop/README.md](desktop/README.md)
+- 打包产物内置精简 JRE（约 63 MB）、后端 jar、离线 fixtures、`prompts/morning.txt` 以及本地离线语音识别引擎/中文模型（`resources/voice`，约 78.8 MiB；打包脚本自动下载并按 SHA-256 校验固定版本），目标机器无需预装 Java 或系统语音识别组件
+- 运行期资源位于 `resources/server`、`resources/jre`、`resources/data/fixtures`、`resources/prompts`、`resources/voice`、`resources/third-party`；数据库仍写入 `%APPDATA%\briefing-card\data.db`
+- 打包产物、`desktop/build/jre` 与 `desktop/build/voice` 不提交 git；下载 Electron/NSIS 失败时的镜像配置、静默安装与清理步骤见 [desktop/README.md](desktop/README.md)
 - 安装包未做代码签名，Windows 可能提示未知发布者
 
 ## 测试

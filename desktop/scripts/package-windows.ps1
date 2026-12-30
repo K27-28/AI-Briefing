@@ -72,12 +72,27 @@ if (-not (Test-Path $iconPath)) {
   throw "Application icon not found: $iconPath."
 }
 
+# ---------------------------------------------------------------------------
+# 2b. Prepare bundled local neural speech recognition runtime + model
+# ---------------------------------------------------------------------------
+Write-Host "[2/4] Preparing local voice recognition assets (sherpa-onnx) ..."
+& (Join-Path $PSScriptRoot 'prepare-voice.ps1')
+if ($LASTEXITCODE -ne 0) {
+  throw "prepare-voice.ps1 failed with exit code $LASTEXITCODE"
+}
+$voiceDir = Join-Path $desktopDir 'build\voice'
+
 foreach ($required in @(
   $serverJar,
   (Join-Path $fixturesDir 'briefing-latest.json'),
   (Join-Path $promptsDir 'morning.txt'),
   $javaExe,
-  $iconPath
+  $iconPath,
+  (Join-Path $voiceDir 'bin\sherpa-onnx-offline.exe'),
+  (Join-Path $voiceDir 'bin\onnxruntime.dll'),
+  (Join-Path $voiceDir 'bin\onnxruntime_providers_shared.dll'),
+  (Join-Path $voiceDir 'model\model.int8.onnx'),
+  (Join-Path $voiceDir 'model\tokens.txt')
 )) {
   if (-not (Test-Path $required)) {
     throw "Required packaging input is missing: $required"
@@ -131,7 +146,15 @@ $requiredOutputs = @(
   'resources\server\briefing-server-0.1.0.jar',
   'resources\data\fixtures\briefing-latest.json',
   'resources\prompts\morning.txt',
-  'resources\voice\sapi-recognize.ps1',
+  'resources\voice\recognize.ps1',
+  'resources\voice\bin\sherpa-onnx-offline.exe',
+  'resources\voice\bin\onnxruntime.dll',
+  'resources\voice\bin\onnxruntime_providers_shared.dll',
+  'resources\voice\model\model.int8.onnx',
+  'resources\voice\model\tokens.txt',
+  'resources\third-party\sherpa-onnx-LICENSE.txt',
+  'resources\third-party\onnxruntime-LICENSE.txt',
+  'resources\THIRD-PARTY-NOTICES.txt',
   'resources\jre\bin\java.exe'
 )
 foreach ($rel in $requiredOutputs) {

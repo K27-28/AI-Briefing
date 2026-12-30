@@ -31,7 +31,7 @@ const { PreferencesStore } = require('./lib/preferences');
 const { CHANNELS, registerIpcHandlers } = require('./lib/ipc-handlers');
 const { resolveRuntimePaths } = require('./lib/runtime-paths');
 const { ReminderManager, DEFAULT_INTERVAL_MS: DEFAULT_REMINDER_POLL_MS } = require('./lib/reminder-manager');
-const { VoiceInputManager } = require('./lib/voice-input');
+const { VoiceInputManager, cleanupStaleVoiceTempDirs } = require('./lib/voice-input');
 
 const APP_NAME = 'briefing-card';
 const APP_USER_MODEL_ID = 'com.aibriefing.briefingcard';
@@ -572,11 +572,24 @@ function resolvePowerShellPath() {
   return fs.existsSync(candidate) ? candidate : null;
 }
 
+/** 仅使用 System32 下绝对路径的 taskkill.exe（终止识别子进程树）；缺失时返回 null，回退 child.kill。 */
+function resolveTaskkillPath() {
+  const root = process.env.SystemRoot || process.env.windir || 'C:\\Windows';
+  const candidate = path.join(root, 'System32', 'taskkill.exe');
+  return fs.existsSync(candidate) ? candidate : null;
+}
+
 function setupVoiceInput() {
   const runtime = getRuntimePaths();
+  // 启动时不存在活跃语音会话：临时目录中带已退出 PID 前缀的遗留立即清理，其它同前缀条目超过 24h 清理；
+  // 引擎目录只可能存放非 ASCII 路径回退的一次性 WAV，全部清理（不设时限）。
+  cleanupStaleVoiceTempDirs();
+  cleanupStaleVoiceTempDirs({ tmpDir: runtime.voiceEngineDir, maxAgeMs: 0 });
   voiceInput = new VoiceInputManager({
     scriptPath: runtime.voiceScriptPath,
+    engineDir: runtime.voiceEngineDir,
     powershellPath: resolvePowerShellPath(),
+    taskkillPath: resolveTaskkillPath(),
     platform: process.platform,
     disabled: envFlag('BRIEFING_DISABLE_VOICE'),
     logger: console,
@@ -604,6 +617,11 @@ function setupIpc() {
     savePreferences: (input) => preferencesStore.save(input),
     recordNewsClick: (input) => preferencesStore.recordClick(input),
     voice: voiceInput,
+    // 推送固定状态给渲染进程（仅 'listening'），不包含识别文本、路径或错误详情。
+    notifyVoiceState: (next) => {
+      if (next !== 'listening') return;
+      sendToRenderer(CHANNELS.VOICE_STATE_EVENT, { state: 'listening' });
+    },
     isTrusted: (event) =>
       Boolean(mainWindow && !mainWindow.isDestroyed() && event && event.sender === mainWindow.webContents),
   });

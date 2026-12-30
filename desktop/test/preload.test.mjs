@@ -26,6 +26,7 @@ const EXPECTED_API_KEYS = [
   'listTodos',
   'notifyReady',
   'onBackendStatus',
+  'onVoiceState',
   'onWindowShown',
   'openExternal',
   'openLogs',
@@ -140,7 +141,10 @@ test('preload: 每个业务方法映射到固定 IPC 通道与参数', async () 
   }
   // 覆盖全部调用型通道
   const invokeChannels = Object.values(CHANNELS).filter(
-    (channel) => channel !== CHANNELS.BACKEND_STATUS_EVENT && channel !== CHANNELS.WINDOW_SHOWN_EVENT,
+    (channel) =>
+      channel !== CHANNELS.BACKEND_STATUS_EVENT &&
+      channel !== CHANNELS.WINDOW_SHOWN_EVENT &&
+      channel !== CHANNELS.VOICE_STATE_EVENT,
   );
   assert.deepEqual([...seenChannels].sort(), [...invokeChannels].sort());
 });
@@ -180,6 +184,15 @@ test('preload: 状态订阅只监听固定事件、支持取消且回调异常�
   assert.deepEqual(shownEvents, [{ at: 123 }]);
   offShown();
   assert.equal(listeners.get(CHANNELS.WINDOW_SHOWN_EVENT).length, 0);
+
+  // onVoiceState 只监听 voice:state，透传固定 payload
+  const voiceStates = [];
+  const offVoice = api.onVoiceState((payload) => voiceStates.push(payload));
+  assert.equal(listeners.get(CHANNELS.VOICE_STATE_EVENT).length, 1);
+  listeners.get(CHANNELS.VOICE_STATE_EVENT)[0]({}, { state: 'listening' });
+  assert.deepEqual(voiceStates, [{ state: 'listening' }]);
+  offVoice();
+  assert.equal(listeners.get(CHANNELS.VOICE_STATE_EVENT).length, 0);
 });
 
 test('preload: 源码不读取令牌/环境变量、不直接联网、不使用 send/sendSync', () => {
@@ -197,6 +210,7 @@ test('preload: 源码不读取令牌/环境变量、不直接联网、不使用 
   }
   assert.ok(usedSubscribe.includes(CHANNELS.BACKEND_STATUS_EVENT));
   assert.ok(usedSubscribe.includes(CHANNELS.WINDOW_SHOWN_EVENT));
+  assert.ok(usedSubscribe.includes(CHANNELS.VOICE_STATE_EVENT));
 });
 
 test('main.js: 安全与启动配置符合要求（静态检查）', () => {
@@ -266,9 +280,20 @@ test('main.js: 安全与启动配置符合要求（静态检查）', () => {
   expectPattern(/require\('\.\/lib\/voice-input'\)/, '集成 VoiceInputManager');
   expectPattern(/new VoiceInputManager\(\{/, '实例化 VoiceInputManager');
   expectPattern(/scriptPath:\s*runtime\.voiceScriptPath/, '语音脚本使用运行时路径');
+  expectPattern(/engineDir:\s*runtime\.voiceEngineDir/, '本地语音识别引擎使用运行时路径');
+  expectPattern(/cleanupStaleVoiceTempDirs\(\)/, '启动时清理遗留语音临时目录');
+  expectPattern(
+    /cleanupStaleVoiceTempDirs\(\{\s*tmpDir:\s*runtime\.voiceEngineDir,\s*maxAgeMs:\s*0\s*\}\)/,
+    '启动时无条件清理引擎目录遗留回退 WAV',
+  );
   expectPattern(/powershellPath:\s*resolvePowerShellPath\(\)/, 'PowerShell 使用 System32 绝对路径解析');
+  expectPattern(/taskkillPath:\s*resolveTaskkillPath\(\)/, 'taskkill 使用 System32 绝对路径解析');
+  expectPattern(/function resolveTaskkillPath\(\)/, '提供 resolveTaskkillPath');
+  expectPattern(/sendToRenderer\(CHANNELS\.VOICE_STATE_EVENT,\s*\{\s*state:\s*'listening'\s*\}\)/, '语音状态复用 sendToRenderer');
   expectPattern(/disabled:\s*envFlag\('BRIEFING_DISABLE_VOICE'\)/, '支持 BRIEFING_DISABLE_VOICE 禁用语音');
   expectPattern(/voice:\s*voiceInput/, 'IPC 注入 voice');
+  expectPattern(/notifyVoiceState:\s*\(next\) => \{/, 'IPC 注入语音状态推送');
+  expectPattern(/CHANNELS\.VOICE_STATE_EVENT/, '语音状态使用固定推送通道');
   expectPattern(/function cancelVoiceInput\(\)/, '可取消进行中的语音识别');
   expectPattern(/cancelVoiceInput\(\);\s*\n\s*if \(!mainWindow \|\| mainWindow\.isDestroyed\(\)\) return;/, '隐藏窗口前取消语音');
   expectPattern(/mainWindow\.on\('blur'[\s\S]*?cancelVoiceInput\(\)/, '失焦隐藏前取消语音');
@@ -309,10 +334,11 @@ test('main.js: 安全与启动配置符合要求（静态检查）', () => {
     [/BRIEFING_LLM_PROMPT_PATH/, 'BRIEFING_LLM_PROMPT_PATH 覆盖'],
     [/BRIEFING_JAVA/, 'BRIEFING_JAVA 覆盖'],
     [/BRIEFING_VOICE_SCRIPT/, 'BRIEFING_VOICE_SCRIPT 覆盖'],
+    [/BRIEFING_VOICE_ENGINE_DIR/, 'BRIEFING_VOICE_ENGINE_DIR 覆盖'],
     [/'server', SERVER_JAR_NAME/, 'bundled server jar 路径'],
     [/'data', 'fixtures'/, 'bundled fixtures 路径'],
     [/'prompts', 'morning\.txt'/, 'bundled prompt 路径'],
-    [/'voice', 'sapi-recognize\.ps1'/, 'bundled 语音脚本路径'],
+    [/'voice', 'recognize\.ps1'/, 'bundled 语音脚本路径'],
     [/'jre', 'bin', 'java\.exe'/, 'bundled JRE 路径'],
     [/briefing-server-0\.1\.0\.jar/, 'jar 文件名'],
   ]) {
