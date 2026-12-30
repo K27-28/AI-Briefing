@@ -68,8 +68,9 @@ function Get-VerifiedArchive {
 
 $tempDir = Join-Path $env:TEMP ('briefing-voice-assets-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force -Path $tempDir | Out-Null
-$runtimeArchive = Join-Path $env:TEMP 'briefing-voice-runtime-v1.13.5.tar.bz2'
-$modelArchive = Join-Path $env:TEMP 'briefing-voice-model-zipformer-ctc-small-zh-int8-2025-07-16.tar.bz2'
+# 使用独立前缀，避免与运行期语音临时文件清理（briefing-voice-*）冲突。
+$runtimeArchive = Join-Path $env:TEMP 'briefing-dl-voice-runtime-v1.13.5.tar.bz2'
+$modelArchive = Join-Path $env:TEMP 'briefing-dl-voice-model-zipformer-ctc-small-zh-int8-2025-07-16.tar.bz2'
 try {
   Get-VerifiedArchive -Url $runtimeUrl -Sha $runtimeSha -Dest $runtimeArchive
   Get-VerifiedArchive -Url $modelUrl -Sha $modelSha -Dest $modelArchive
