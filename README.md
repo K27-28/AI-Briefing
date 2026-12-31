@@ -84,6 +84,10 @@ npm start
 - **保存与应用**：非敏感配置写入 `<DATA_DIR>/settings.json`；API Key 经 `safeStorage` 加密写入 `<DATA_DIR>/secrets/llm-key.dat`（不可用/损坏时不回退明文，提示改用环境变量或重输）。在线模式 + 托管后端保存 AI 配置后自动重启本地 Java 服务并注入合并后的 `BRIEFING_LLM_*` 环境变量；生成任务进行中跳过 AI 保存/重启（内容偏好仍可保存）并提示稍后再试；离线模式只保存（`deferred-offline`），外部后端模式提示自行重启外部服务；重启失败时保留已保存设置并明确提示，不诱导重复保存。
 - **环境变量优先级**：`BRIEFING_LLM_*`（Key 回退 `DEEPSEEK_API_KEY`）> 设置页保存值 > 内置默认；早于设置页的旧环境变量配置保持兼容。详细交互、安全边界与测试说明见 [desktop/README.md](desktop/README.md)。
 
+### 节假日主题
+
+桌面卡片按北京时间自动切换元旦、春节、圣诞节主题：在节日当天及前后 3 天（共 7 天）内显示节日徽标、对应色板与半透明磨砂卡片，并叠加纯 CSS/SVG 装饰（不引用外部图片或网络资源）；跨零点后自动更新，窗口重新显示时同步刷新，主进程窗口底色随主题变化。`prefers-reduced-motion` 下关闭装饰动画。纯逻辑位于 `desktop/renderer/holiday.js`，测试见 `desktop/test/holiday.test.mjs`。
+
 ### 限时待办与到期提醒
 
 待办支持可选的截止日期时间（`due_at`，业务时区固定 `Asia/Shanghai`，接口时间戳必须带 `+08:00` 偏移），后端据此计算提醒时间 `reminder_at = due_at - 提前分钟数`；旧字段 `due_date` 保持兼容。

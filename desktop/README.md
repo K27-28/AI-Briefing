@@ -113,6 +113,9 @@ node node_modules/electron/install.js
   内联编辑同时提供文本框与 `datetime-local` 截止输入（预填当前 `due_at`），保存时只提交发生变化的字段（清空截止发送 `due_at: null`），
   本地校验截止格式与“必须晚于当前时间”并聚焦对应输入；有 `due_at` 时显示“截止 MM-DD HH:mm”（`reminder_at` 同/跨日追加“提醒 HH:mm/MM-DD HH:mm”），
   仅有旧 `due_date` 时继续显示“截止 YYYY-MM-DD”。
+- **节假日主题**：北京时间下，元旦（1 月 1 日）、春节（农历正月初一，2020–2050 查表）与圣诞节（12 月 25 日）在当天及前后 3 天
+  自动启用对应主题：报头显示节日徽标，卡片切换节日色板并使用半透明磨砂卡片，叠加纯 CSS/SVG 的节日装饰（无外部图片/字体/网络请求）；
+  跨零点或窗口重新显示时自动刷新，主进程窗口底色同步，`prefers-reduced-motion` 下关闭动画。纯逻辑在 `renderer/holiday.js`（主进程与渲染进程共用）。
 - **状态与语义**：旧快照（warn 琥珀色）与刷新中（sky 信息色）提示条、首次失败/加载失败/后端不可用（独立红棕错误色，绝不复用 clay）、
   empty/loading/stale/refreshing/generating/fatal 状态全部保留；toast 浮于底栏上方，轻量但可读；主操作 clay 只用于“立即刷新 / 添加 / 保存 / 重试”等小面积按钮。
 - **字体声明（完全本地自托管 WOFF2，`font-display: swap`，CSP `font-src 'self'`，不使用 Google Fonts / 外部网络）**：
@@ -179,7 +182,7 @@ npm.cmd run test:smoke        # Electron + 真实 Java 后端，同样支持首�
 | `third-party/` | 随包语音组件的许可原文：`sherpa-onnx-LICENSE.txt`（Apache-2.0）、`onnxruntime-LICENSE.txt`（MIT） |
 | `lib/url-policy.js` | 外链协议白名单（仅 `http:`/`https:`） |
 | `lib/runtime-paths.js` | 开发期/打包期资源路径解析（server jar、fixtures、prompt、语音脚本/引擎目录、bundled JRE、cwd 与显式 env 优先级） |
-| `renderer/` | 原生 HTML/CSS/JS 界面（无框架）；`style.css` 集中管理 `@font-face` 与设计 tokens；`format.js` 为可单测的纯展示逻辑 |
+| `renderer/` | 原生 HTML/CSS/JS 界面（无框架）；`style.css` 集中管理 `@font-face` 与设计 tokens；`format.js` 为可单测的纯展示逻辑；`holiday.js`/`holiday.css` 提供节假日主题与装饰 |
 | `renderer/fonts/` | 本地自托管的 Newsreader / Instrument Sans / IBM Plex Mono WOFF2（latin 子集）、OFL-1.1 许可与来源说明 `README.md` |
 | `assets/` | `tray.png`（16×16）、`tray@2x.png`（32×32）、`icon.png`（256×256）、`icon.ico`（多尺寸 Windows 图标，`scripts/generate-ico.ps1` 生成） |
 | `scripts/` | `build-jre.ps1`（jlink 精简 JRE）、`prepare-voice.ps1`（本地语音引擎/模型）、`package-windows.ps1`（Maven + jlink + 语音资源 + electron-builder）、`generate-icons.ps1`、`generate-ico.ps1` |
@@ -265,7 +268,7 @@ npm.cmd run test:smoke           # Electron + 真实 Java 后端；jar 不存在
 npm.cmd run test:smoke:packaged  # 打包产物 dist/win-unpacked 端到端冒烟（需先打包）
 ```
 
-- `npm test`（当前 224 项）覆盖：外链白名单（`url-policy`）、API 客户端请求头/无 `Origin`/包络与错误（本地 http 测试 server）、
+- `npm test`（当前 233 项）覆盖：外链白名单（`url-policy`）、API 客户端请求头/无 `Origin`/包络与错误（本地 http 测试 server）、
   `test/autostart.test.mjs`（打包/开发期登录项参数、Windows `launchItems` 状态匹配与错误回退；开发模式 `launchItems.args` 为空时仍能识别并关闭）、
   `test/preferences.test.mjs`（本地偏好文件、话题过滤、点击记录字段与输入校验、版本校验、emoji 安全截断、点击日志轮转、`click_personalization` 默认/保存/非法值、关闭时不记录点击、点击统计/清空幂等/不删除偏好、恢复默认话题）与内容偏好/点击 IPC 通道、
   `test/llm-config.test.mjs`（常量/回环规则表驱动与 Java 一致/URL 协议/userinfo/query/fragment/控制字符/超长/model/timeout/API Key 校验、环境变量 > 设置页 > 默认来源与非法 env 忽略、Key 优先级 `BRIEFING_LLM_API_KEY` > `DEEPSEEK_API_KEY` > 已保存、`buildChildLlmEnv` 删除语义与错误文案不含值）、
@@ -279,6 +282,7 @@ npm.cmd run test:smoke:packaged  # 打包产物 dist/win-unpacked 端到端冒�
   界面设计静态检查（本地 WOFF2 `@font-face`/`font-display: swap`/`unicode-range`/许可文件/无远程 URL/无字体 npm 依赖、
   Anthropic editorial tokens 与字体角色/语义色/暗色 tokens/无渐变旧配色/`focus-visible`/`prefers-reduced-motion`、`main.js` 窗口背景跟随系统亮暗与 `roundedCorners: true`）、
   `test/ui.test.mjs`（亮/暗主题按钮与禁用态对比度计算 ≥ 4.5:1、摘要无行数截断、小标签字号 ≥ 11px、未使用 italic 字体已清理）、
+  `test/holiday.test.mjs`（北京时间日期换算、元旦/春节/圣诞节前后 3 天窗口与跨年衔接、2020–2050 春节日期表、节日色板与 `holiday.css` 一致、亮/暗主题文字/按钮/徽标对比度 ≥ 4.5:1、半透明卡片与纯 CSS/SVG 无外部资源、脚本加载顺序与主进程窗口底色/零点同步静态检查）、
   主进程静态安全与集成检查（ReminderManager 创建/仅 ready 启动/退出与 `app.exit` 停止、`BRIEFING_DISABLE_REMINDERS`、
   `BRIEFING_REMINDER_POLL_MS` 默认 20s、`showTodoReminder` 到期/即将到期标题与 `Asia/Shanghai` 格式化、通知配置不含令牌、
   ReminderManager 固定安全日志且不读取 LLM key、限时待办 UI 静态元素）、

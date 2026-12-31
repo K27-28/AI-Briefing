@@ -10,6 +10,7 @@
     <meta name="color-scheme" content="light dark" />
     <title>AI 简报</title>
     <link rel="stylesheet" href="style.css" />
+    <link rel="stylesheet" href="holiday.css" />
   </head>
   <body>
     <!-- 图标符号表：仅静态 SVG 路径，不含任何用户数据；图标只作辅助，不承载语义 -->
@@ -103,12 +104,81 @@
         <path d="M6.1 7.6A16.7 16.7 0 0 0 2.5 12s3.5 6.5 9.5 6.5c1.4 0 2.7-.3 3.9-.8" />
         <path d="M10 10a2.8 2.8 0 0 0 4 4" />
       </symbol>
+      <!-- 节假日装饰符号：仅静态图形，不含任何外部资源 -->
+      <symbol id="h-snowflake" viewBox="0 0 24 24">
+        <path d="M12 2.2v19.6" />
+        <path d="M3.5 7.1l17 9.8" />
+        <path d="M20.5 7.1l-17 9.8" />
+        <path d="M9.6 4.8L12 6.8l2.4-2" />
+        <path d="M9.6 19.2L12 17.2l2.4 2" />
+        <path d="M4.3 9.2l2.5.5-.6 2.5" />
+        <path d="M19.7 14.8l-2.5-.5.6-2.5" />
+        <path d="M4.3 14.8l2.5-.5-.6-2.5" />
+        <path d="M19.7 9.2l-2.5.5.6 2.5" />
+      </symbol>
+      <symbol id="h-tree" viewBox="0 0 64 84">
+        <path d="M32 8L44 28H38L50 45H42L56 65H8L22 45H14L26 28H20Z" fill="currentColor" />
+        <rect x="28" y="65" width="8" height="13" rx="2" fill="currentColor" opacity="0.72" />
+      </symbol>
     </svg>
 
     <div id="app" class="app">
+      <!-- 节假日主题装饰层：仅静态图形，由 html[data-holiday] 控制显隐；无脚本、无外部资源 -->
+      <div id="holiday-decor" class="holiday-decor" aria-hidden="true">
+        <div class="holiday-layer holiday-layer-spring-festival">
+          <span class="cny-lantern cny-lantern-left"></span>
+          <span class="cny-lantern cny-lantern-right"></span>
+          <span class="cny-seal cny-seal-chun">春</span>
+          <span class="cny-seal cny-seal-fu">福</span>
+          <span class="cny-blossom cny-blossom-a"></span>
+          <span class="cny-blossom cny-blossom-b"></span>
+          <span class="cny-blossom cny-blossom-c"></span>
+        </div>
+        <div class="holiday-layer holiday-layer-christmas">
+          <div class="xmas-snow"></div>
+          <span class="xmas-tree-wrap xmas-tree-wrap-left">
+            <svg class="xmas-tree" viewBox="0 0 64 84" aria-hidden="true"><use href="#h-tree"></use></svg>
+            <span class="xmas-tree-star"></span>
+          </span>
+          <span class="xmas-tree-wrap xmas-tree-wrap-right">
+            <svg class="xmas-tree" viewBox="0 0 64 84" aria-hidden="true"><use href="#h-tree"></use></svg>
+            <span class="xmas-tree-star"></span>
+          </span>
+          <svg class="xmas-snowflake xmas-snowflake-a" viewBox="0 0 24 24" aria-hidden="true">
+            <use href="#h-snowflake"></use>
+          </svg>
+          <svg class="xmas-snowflake xmas-snowflake-b" viewBox="0 0 24 24" aria-hidden="true">
+            <use href="#h-snowflake"></use>
+          </svg>
+          <svg class="xmas-snowflake xmas-snowflake-c" viewBox="0 0 24 24" aria-hidden="true">
+            <use href="#h-snowflake"></use>
+          </svg>
+          <svg class="xmas-snowflake xmas-snowflake-d" viewBox="0 0 24 24" aria-hidden="true">
+            <use href="#h-snowflake"></use>
+          </svg>
+          <svg class="xmas-snowflake xmas-snowflake-e" viewBox="0 0 24 24" aria-hidden="true">
+            <use href="#h-snowflake"></use>
+          </svg>
+        </div>
+        <div class="holiday-layer holiday-layer-new-year">
+          <span class="ny-firework ny-firework-a"></span>
+          <span class="ny-firework ny-firework-b"></span>
+          <span class="ny-firework ny-firework-c"></span>
+          <span class="ny-sparkle ny-sparkle-a"></span>
+          <span class="ny-sparkle ny-sparkle-b"></span>
+          <span class="ny-sparkle ny-sparkle-c"></span>
+          <span class="ny-sparkle ny-sparkle-d"></span>
+          <span class="ny-sparkle ny-sparkle-e"></span>
+          <span class="ny-sparkle ny-sparkle-f"></span>
+        </div>
+      </div>
+
       <header class="app-header">
         <div class="masthead-row">
-          <p class="masthead-kicker">AI BRIEFING <span class="masthead-sep">/</span> 每日简报</p>
+          <p class="masthead-kicker">
+            AI BRIEFING <span class="masthead-sep">/</span> 每日简报
+            <span id="holiday-badge" class="holiday-badge" data-testid="holiday-badge" hidden></span>
+          </p>
           <div class="masthead-actions">
             <button
               id="settings-button"
@@ -785,6 +855,7 @@
     <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="true"></div>
 
     <script src="format.js" defer></script>
+    <script src="holiday.js" defer></script>
     <script src="app.js" defer></script>
   </body>
 </html>
