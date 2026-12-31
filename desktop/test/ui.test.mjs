@@ -338,7 +338,12 @@ test('UI: CSP/脚本约束保持不变，无内联脚本、内联样式或远程
   assert.equal(meta[1], csp, 'CSP 不得放宽');
 
   const scripts = [...html.matchAll(/<script\b([^>]*)>/g)];
-  assert.equal(scripts.length, 2, '只允许 format.js 与 app.js 两个脚本');
+  assert.equal(scripts.length, 3, '只允许 format.js、holiday.js 与 app.js 三个脚本');
+  assert.deepEqual(
+    scripts.map((tag) => (/\bsrc="([^"]+)"/.exec(tag[1]) || [])[1]),
+    ['format.js', 'holiday.js', 'app.js'],
+    '脚本加载顺序应为 format.js → holiday.js → app.js',
+  );
   for (const tag of scripts) {
     assert.match(tag[1], /\bsrc="/, '脚本必须外链本地文件');
     assert.equal(/\bon[a-z]+\s*=/.test(tag[1]), false);

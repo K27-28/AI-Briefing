@@ -1,0 +1,823 @@
+/*
+ * AI 简报 · 节假日特供主题
+ *
+ * 仅在 <html data-holiday="..."> 时生效（由 renderer/holiday.js + app.js 按北京时间自动切换）：
+ *   - spring-festival 春节（灯笼 / 春福印章 / 梅花 / 金红纸面）
+ *   - christmas       圣诞节（雪松 / 雪花 / 飘雪 / 松绿暖光）
+ *   - new-year        元旦（烟花 / 星芒 / 金蓝夜空）
+ *
+ * 所有主题共用“半透明磨砂卡片 + 节日背景元素”：
+ *   - 覆盖 --color-surface* 为 rgba，并给卡片加 backdrop-filter 模糊；
+ *   - 背景元素全部是本地 CSS 渐变与内联 SVG 符号，不加载任何外部图片/字体/链接；
+ *   - 亮/暗色分别适配，正文与按钮对比度保持 >= 4.5:1。
+ */
+
+/* ---------------------------------------------------------------------------
+ * 1. 装饰层与半透明卡片（所有节假日共用）
+ * ------------------------------------------------------------------------- */
+
+.holiday-decor {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  display: none;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+html[data-holiday] .holiday-decor {
+  display: block;
+}
+
+.holiday-layer {
+  position: absolute;
+  inset: 0;
+  display: none;
+}
+
+html[data-holiday="spring-festival"] .holiday-layer-spring-festival,
+html[data-holiday="christmas"] .holiday-layer-christmas,
+html[data-holiday="new-year"] .holiday-layer-new-year {
+  display: block;
+}
+
+html[data-holiday] .app {
+  position: relative;
+}
+
+html[data-holiday] .content {
+  position: relative;
+  z-index: 1;
+}
+
+html[data-holiday] .app-header,
+html[data-holiday] .app-footer {
+  background: var(--holiday-chrome-bg);
+  -webkit-backdrop-filter: blur(14px) saturate(1.08);
+  backdrop-filter: blur(14px) saturate(1.08);
+}
+
+/* 卡片半透明：依赖各主题 rgba 化的 surface token，再叠加轻微背景模糊 */
+html[data-holiday] .state-card,
+html[data-holiday] .skeleton-card,
+html[data-holiday] .weather-section,
+html[data-holiday] .news-item,
+html[data-holiday] .sources-list,
+html[data-holiday] .evening-reminder,
+html[data-holiday] .banner,
+html[data-holiday] .empty-card,
+html[data-holiday] .todo-list:not(:empty),
+html[data-holiday] .todo-empty,
+html[data-holiday] .section-empty,
+html[data-holiday] .todo-loading,
+html[data-holiday] .modal-panel,
+html[data-holiday] .toast {
+  -webkit-backdrop-filter: blur(10px) saturate(1.08);
+  backdrop-filter: blur(10px) saturate(1.08);
+}
+
+/* 报头节日徽标 */
+.holiday-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 19px;
+  margin-left: 5px;
+  padding: 0 8px;
+  color: var(--holiday-badge-fg);
+  background: var(--holiday-badge-bg);
+  border: 1px solid var(--holiday-badge-border);
+  border-radius: var(--radius-pill);
+  font-family: var(--font-sans);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-semibold);
+  line-height: 1;
+  letter-spacing: 0.02em;
+  text-transform: none;
+  vertical-align: 1px;
+  white-space: nowrap;
+}
+
+/* ---------------------------------------------------------------------------
+ * 2. 春节 · spring-festival
+ * ------------------------------------------------------------------------- */
+
+html[data-holiday="spring-festival"] {
+  --holiday-chrome-bg: rgba(255, 246, 234, 0.72);
+  --holiday-badge-bg: #b32a22;
+  --holiday-badge-fg: #fff8ef;
+  --holiday-badge-border: rgba(231, 181, 81, 0.72);
+  --holiday-gold: #c58a24;
+  --cny-seal-color: rgba(156, 38, 28, 0.15);
+  --cny-seal-border: rgba(156, 38, 28, 0.18);
+  --cny-blossom: #e9958b;
+
+  --color-bg: #f8e9d7;
+  --color-surface: rgba(255, 250, 242, 0.78);
+  --color-surface-2: rgba(249, 235, 217, 0.8);
+  --color-surface-3: rgba(243, 221, 197, 0.86);
+  --color-surface-hover: rgba(255, 252, 247, 0.93);
+  --color-text: #2a1813;
+  --color-text-muted: #6b4a3e;
+  --color-text-faint: #7c5b4d;
+  --color-border: rgba(170, 98, 74, 0.36);
+  --color-border-subtle: rgba(170, 98, 74, 0.2);
+  --color-border-strong: rgba(152, 72, 52, 0.54);
+
+  --color-clay: #c43a2f;
+  --color-clay-strong: #b32a22;
+  --color-clay-text: #96251d;
+  --color-clay-soft: rgba(247, 219, 207, 0.76);
+  --color-on-clay: #fff8ef;
+  --color-on-clay-track: rgba(255, 248, 239, 0.4);
+
+  --color-sky: #b07a22;
+  --color-sky-text: #8a5a12;
+  --color-sky-soft: rgba(250, 236, 205, 0.78);
+  --color-sky-border: rgba(206, 164, 88, 0.46);
+
+  --color-focus: #96251d;
+  --color-scrim: rgba(42, 18, 12, 0.48);
+}
+
+html[data-holiday="spring-festival"] .app {
+  background-color: #f8e9d7;
+  background-image:
+    radial-gradient(circle at 88% -2%, rgba(255, 206, 122, 0.62), transparent 42%),
+    radial-gradient(circle at 4% 102%, rgba(206, 67, 55, 0.28), transparent 48%),
+    repeating-linear-gradient(45deg, rgba(197, 138, 36, 0.06) 0 1px, transparent 1px 18px),
+    repeating-linear-gradient(-45deg, rgba(197, 138, 36, 0.06) 0 1px, transparent 1px 18px),
+    linear-gradient(165deg, #fdf4e8 0%, #f8e4d1 55%, #f4d9c6 100%);
+  background-repeat: no-repeat;
+}
+
+.cny-lantern {
+  position: absolute;
+  width: 42px;
+  height: 50px;
+  border: 4px solid #e7b551;
+  border-radius: 48% / 42%;
+  background:
+    repeating-linear-gradient(90deg, transparent 0 8.5px, rgba(247, 205, 116, 0.34) 8.5px 10px),
+    radial-gradient(ellipse at 34% 28%, #ef7a63 0%, #d63b2f 46%, #991b18 100%);
+  box-shadow:
+    0 0 22px rgba(238, 120, 84, 0.35),
+    inset -4px -6px 10px rgba(80, 10, 10, 0.32);
+  transform-origin: 50% -6px;
+  animation: cny-sway 6.5s ease-in-out infinite alternate;
+}
+
+.cny-lantern::before {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: 100%;
+  width: 1.5px;
+  height: 66px;
+  margin-bottom: 4px;
+  background: linear-gradient(#e7b551, rgba(231, 181, 81, 0.42));
+  transform: translateX(-50%);
+}
+
+.cny-lantern::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 100%;
+  width: 12px;
+  height: 30px;
+  margin-top: 4px;
+  background: repeating-linear-gradient(90deg, #e7b551 0 1.5px, #c53030 1.5px 3px);
+  clip-path: polygon(24% 0, 76% 0, 100% 100%, 0 100%);
+  transform: translateX(-50%);
+}
+
+.cny-lantern-left {
+  left: -14px;
+  top: 88px;
+}
+
+.cny-lantern-right {
+  right: -14px;
+  top: 62px;
+  scale: 0.84;
+  animation-delay: -2.4s;
+}
+
+.cny-seal {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  color: var(--cny-seal-color);
+  border: 2px solid var(--cny-seal-border);
+  border-radius: 18px;
+  font-family: 'Noto Serif SC', 'Source Han Serif SC', 'Songti SC', 'STSong', 'SimSun', serif;
+  font-weight: 700;
+  line-height: 1;
+  user-select: none;
+}
+
+.cny-seal-chun {
+  right: -14px;
+  bottom: 92px;
+  width: 104px;
+  height: 104px;
+  font-size: 70px;
+  transform: rotate(-9deg);
+}
+
+.cny-seal-fu {
+  left: 10px;
+  top: 302px;
+  width: 62px;
+  height: 62px;
+  border-radius: 12px;
+  font-size: 40px;
+  transform: rotate(8deg);
+}
+
+.cny-blossom {
+  position: absolute;
+  width: 17px;
+  height: 17px;
+  opacity: 0.78;
+  animation: cny-bloom 7s ease-in-out infinite alternate;
+}
+
+.cny-blossom::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(circle at 50% 14%, var(--cny-blossom) 0 22%, transparent 23%),
+    radial-gradient(circle at 84% 40%, var(--cny-blossom) 0 22%, transparent 23%),
+    radial-gradient(circle at 71% 83%, var(--cny-blossom) 0 22%, transparent 23%),
+    radial-gradient(circle at 29% 83%, var(--cny-blossom) 0 22%, transparent 23%),
+    radial-gradient(circle at 16% 40%, var(--cny-blossom) 0 22%, transparent 23%);
+}
+
+.cny-blossom::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 5px;
+  height: 5px;
+  margin: -2.5px 0 0 -2.5px;
+  border-radius: 50%;
+  background: #f2c75c;
+}
+
+.cny-blossom-a {
+  right: 46px;
+  top: 178px;
+}
+
+.cny-blossom-b {
+  left: 22px;
+  bottom: 184px;
+  width: 13px;
+  height: 13px;
+  animation-delay: -2s;
+}
+
+.cny-blossom-c {
+  right: 20px;
+  top: 412px;
+  width: 12px;
+  height: 12px;
+  opacity: 0.62;
+  animation-delay: -4s;
+}
+
+@keyframes cny-sway {
+  from {
+    transform: rotate(-3.2deg);
+  }
+  to {
+    transform: rotate(3.2deg);
+  }
+}
+
+@keyframes cny-bloom {
+  from {
+    transform: translateY(0) rotate(-8deg);
+  }
+  to {
+    transform: translateY(-5px) rotate(10deg);
+  }
+}
+
+@media (prefers-color-scheme: dark) {
+  html[data-holiday="spring-festival"] {
+    --holiday-chrome-bg: rgba(36, 20, 17, 0.7);
+    --holiday-badge-bg: rgba(226, 123, 104, 0.94);
+    --holiday-badge-fg: #1d110e;
+    --holiday-badge-border: rgba(240, 196, 122, 0.56);
+    --holiday-gold: #e7bf76;
+    --cny-seal-color: rgba(240, 196, 122, 0.14);
+    --cny-seal-border: rgba(240, 196, 122, 0.2);
+    --cny-blossom: #e28c7f;
+
+    --color-bg: #1d110e;
+    --color-surface: rgba(58, 32, 26, 0.72);
+    --color-surface-2: rgba(76, 45, 35, 0.74);
+    --color-surface-3: rgba(92, 55, 42, 0.8);
+    --color-surface-hover: rgba(74, 42, 33, 0.9);
+    --color-text: #f7e9d9;
+    --color-text-muted: #d6bca9;
+    --color-text-faint: #bda08c;
+    --color-border: rgba(226, 170, 128, 0.3);
+    --color-border-subtle: rgba(226, 170, 128, 0.18);
+    --color-border-strong: rgba(226, 170, 128, 0.5);
+
+    --color-clay: #e67f6c;
+    --color-clay-strong: #e27b68;
+    --color-clay-text: #f2b09f;
+    --color-clay-soft: rgba(112, 50, 37, 0.66);
+    --color-on-clay: #1d110e;
+    --color-on-clay-track: rgba(29, 17, 14, 0.34);
+
+    --color-sky: #d8b26e;
+    --color-sky-text: #e8c98a;
+    --color-sky-soft: rgba(84, 62, 27, 0.55);
+    --color-sky-border: rgba(184, 146, 80, 0.38);
+
+    --color-focus: #f2b09f;
+    --color-scrim: rgba(0, 0, 0, 0.58);
+  }
+
+  html[data-holiday="spring-festival"] .app {
+    background-color: #1d110e;
+    background-image:
+      radial-gradient(circle at 88% -2%, rgba(224, 138, 86, 0.34), transparent 42%),
+      radial-gradient(circle at 4% 102%, rgba(201, 62, 52, 0.32), transparent 48%),
+      repeating-linear-gradient(45deg, rgba(231, 181, 81, 0.05) 0 1px, transparent 1px 18px),
+      repeating-linear-gradient(-45deg, rgba(231, 181, 81, 0.05) 0 1px, transparent 1px 18px),
+      linear-gradient(165deg, #261412 0%, #1d110e 55%, #170c0b 100%);
+  }
+}
+
+/* ---------------------------------------------------------------------------
+ * 3. 圣诞节 · christmas
+ * ------------------------------------------------------------------------- */
+
+html[data-holiday="christmas"] {
+  --holiday-chrome-bg: rgba(250, 253, 249, 0.72);
+  --holiday-badge-bg: #b03136;
+  --holiday-badge-fg: #fffaf5;
+  --holiday-badge-border: rgba(226, 183, 110, 0.64);
+  --holiday-gold: #c99532;
+  --xmas-tree-color: #3d7a5c;
+  --xmas-snow-dot: rgba(88, 138, 160, 0.36);
+  --xmas-snowflake: rgba(78, 132, 156, 0.46);
+
+  --color-bg: #edf4ee;
+  --color-surface: rgba(255, 255, 252, 0.78);
+  --color-surface-2: rgba(234, 243, 235, 0.8);
+  --color-surface-3: rgba(222, 235, 224, 0.86);
+  --color-surface-hover: rgba(255, 255, 253, 0.93);
+  --color-text: #16251d;
+  --color-text-muted: #44604f;
+  --color-text-faint: #567263;
+  --color-border: rgba(74, 116, 92, 0.3);
+  --color-border-subtle: rgba(74, 116, 92, 0.18);
+  --color-border-strong: rgba(62, 100, 78, 0.5);
+
+  --color-clay: #c94040;
+  --color-clay-strong: #b03136;
+  --color-clay-text: #972a2f;
+  --color-clay-soft: rgba(248, 224, 222, 0.76);
+  --color-on-clay: #fffaf5;
+  --color-on-clay-track: rgba(255, 250, 245, 0.4);
+
+  --color-focus: #972a2f;
+  --color-scrim: rgba(12, 28, 20, 0.48);
+}
+
+html[data-holiday="christmas"] .app {
+  background-color: #edf4ee;
+  background-image:
+    radial-gradient(circle at 88% -2%, rgba(255, 227, 192, 0.78), transparent 42%),
+    radial-gradient(circle at 4% 102%, rgba(152, 198, 172, 0.6), transparent 50%),
+    radial-gradient(circle at 10% 10%, rgba(216, 108, 108, 0.16), transparent 34%),
+    linear-gradient(170deg, #f6faf5 0%, #e8f2ea 56%, #dfece3 100%);
+  background-repeat: no-repeat;
+}
+
+.xmas-snow {
+  position: absolute;
+  inset: -48px 0 0;
+  background-image:
+    radial-gradient(circle, var(--xmas-snow-dot) 0 1.7px, transparent 2.2px),
+    radial-gradient(circle, var(--xmas-snow-dot) 0 1.1px, transparent 1.6px),
+    radial-gradient(circle, var(--xmas-snow-dot) 0 1.4px, transparent 1.9px);
+  background-size: 96px 96px, 48px 48px, 96px 96px;
+  background-position: 12px 10px, 30px 26px, 64px 44px;
+  opacity: 0.85;
+  animation: xmas-snowfall 16s linear infinite;
+}
+
+.xmas-tree-wrap {
+  position: absolute;
+  bottom: 46px;
+  width: 94px;
+  height: 124px;
+  color: var(--xmas-tree-color);
+  opacity: 0.5;
+}
+
+.xmas-tree-wrap-left {
+  left: -20px;
+  transform: rotate(-3deg);
+}
+
+.xmas-tree-wrap-right {
+  right: -24px;
+  bottom: 34px;
+  width: 76px;
+  height: 100px;
+  opacity: 0.42;
+  transform: scaleX(-1) rotate(-2deg);
+}
+
+.xmas-tree {
+  display: block;
+  width: 100%;
+  height: 100%;
+  color: inherit;
+}
+
+.xmas-tree-star {
+  position: absolute;
+  top: -7px;
+  left: 50%;
+  width: 16px;
+  height: 16px;
+  background: var(--holiday-gold);
+  clip-path: polygon(50% 0%, 61% 35%, 98% 35%, 68% 57%, 79% 91%, 50% 70%, 21% 91%, 32% 57%, 2% 35%, 39% 35%);
+  transform: translateX(-50%);
+}
+
+.xmas-snowflake {
+  position: absolute;
+  color: var(--xmas-snowflake);
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  animation: xmas-flutter 6.5s ease-in-out infinite alternate;
+}
+
+.xmas-snowflake-a {
+  left: 34px;
+  top: 122px;
+  width: 34px;
+  height: 34px;
+}
+
+.xmas-snowflake-b {
+  right: 30px;
+  top: 214px;
+  width: 24px;
+  height: 24px;
+  animation-delay: -1.8s;
+}
+
+.xmas-snowflake-c {
+  left: 16px;
+  top: 388px;
+  width: 20px;
+  height: 20px;
+  animation-delay: -3.1s;
+}
+
+.xmas-snowflake-d {
+  right: 46px;
+  bottom: 172px;
+  width: 30px;
+  height: 30px;
+  animation-delay: -4.4s;
+}
+
+.xmas-snowflake-e {
+  left: 86px;
+  top: 52px;
+  width: 16px;
+  height: 16px;
+  animation-delay: -2.6s;
+}
+
+@keyframes xmas-snowfall {
+  to {
+    transform: translateY(48px);
+  }
+}
+
+@keyframes xmas-flutter {
+  from {
+    opacity: 0.55;
+    transform: translate3d(0, 0, 0) rotate(-8deg);
+  }
+  to {
+    opacity: 0.95;
+    transform: translate3d(3px, 7px, 0) rotate(10deg);
+  }
+}
+
+@media (prefers-color-scheme: dark) {
+  html[data-holiday="christmas"] {
+    --holiday-chrome-bg: rgba(18, 34, 26, 0.68);
+    --holiday-badge-bg: rgba(217, 106, 109, 0.94);
+    --holiday-badge-fg: #101a15;
+    --holiday-badge-border: rgba(232, 189, 109, 0.56);
+    --holiday-gold: #e8bd6d;
+    --xmas-tree-color: #3f8a66;
+    --xmas-snow-dot: rgba(235, 246, 255, 0.85);
+    --xmas-snowflake: rgba(214, 235, 255, 0.55);
+
+    --color-bg: #0f1b15;
+    --color-surface: rgba(27, 48, 38, 0.72);
+    --color-surface-2: rgba(38, 62, 49, 0.74);
+    --color-surface-3: rgba(48, 76, 60, 0.8);
+    --color-surface-hover: rgba(43, 70, 55, 0.9);
+    --color-text: #eff5ee;
+    --color-text-muted: #bdd0c2;
+    --color-text-faint: #a2baaa;
+    --color-border: rgba(160, 198, 174, 0.28);
+    --color-border-subtle: rgba(160, 198, 174, 0.16);
+    --color-border-strong: rgba(160, 198, 174, 0.48);
+
+    --color-clay: #e98f8b;
+    --color-clay-strong: #d96a6d;
+    --color-clay-text: #f3b0aa;
+    --color-clay-soft: rgba(94, 42, 42, 0.6);
+    --color-on-clay: #101a15;
+    --color-on-clay-track: rgba(16, 26, 21, 0.34);
+
+    --color-sky: #9cc4dc;
+    --color-sky-text: #b6d6e9;
+    --color-sky-soft: rgba(32, 55, 70, 0.65);
+    --color-sky-border: rgba(120, 165, 192, 0.38);
+
+    --color-focus: #f3b0aa;
+    --color-scrim: rgba(0, 0, 0, 0.58);
+  }
+
+  html[data-holiday="christmas"] .app {
+    background-color: #0f1b15;
+    background-image:
+      radial-gradient(circle at 88% -2%, rgba(232, 176, 106, 0.22), transparent 44%),
+      radial-gradient(circle at 4% 102%, rgba(52, 128, 94, 0.38), transparent 50%),
+      radial-gradient(circle at 10% 10%, rgba(206, 82, 82, 0.2), transparent 36%),
+      linear-gradient(170deg, #16291f 0%, #0f1b15 56%, #0c1611 100%);
+  }
+}
+
+/* ---------------------------------------------------------------------------
+ * 4. 元旦 · new-year
+ * ------------------------------------------------------------------------- */
+
+html[data-holiday="new-year"] {
+  --holiday-chrome-bg: rgba(255, 251, 243, 0.72);
+  --holiday-badge-bg: #f1d69b;
+  --holiday-badge-fg: #3a2a0c;
+  --holiday-badge-border: rgba(160, 116, 36, 0.45);
+  --holiday-gold: #b98422;
+  --ny-gold: rgba(196, 142, 44, 0.9);
+  --ny-coral: rgba(214, 98, 76, 0.85);
+  --ny-blue: rgba(50, 128, 174, 0.82);
+
+  --color-bg: #f7efdf;
+  --color-surface: rgba(255, 252, 246, 0.78);
+  --color-surface-2: rgba(243, 236, 221, 0.8);
+  --color-surface-3: rgba(232, 222, 203, 0.86);
+  --color-surface-hover: rgba(255, 254, 251, 0.93);
+  --color-text: #1b2433;
+  --color-text-muted: #4c5a6e;
+  --color-text-faint: #5f6c80;
+  --color-border: rgba(94, 114, 140, 0.28);
+  --color-border-subtle: rgba(94, 114, 140, 0.16);
+  --color-border-strong: rgba(76, 98, 128, 0.48);
+
+  --color-clay: #2d7fa9;
+  --color-clay-strong: #1f5f8b;
+  --color-clay-text: #1a547a;
+  --color-clay-soft: rgba(219, 235, 247, 0.76);
+  --color-on-clay: #fffdf8;
+  --color-on-clay-track: rgba(255, 253, 248, 0.4);
+
+  --color-focus: #1a547a;
+  --color-scrim: rgba(10, 20, 36, 0.48);
+}
+
+html[data-holiday="new-year"] .app {
+  background-color: #f7efdf;
+  background-image:
+    radial-gradient(circle, rgba(190, 142, 48, 0.4) 0 1.3px, transparent 1.9px),
+    radial-gradient(circle, rgba(255, 255, 255, 0.9) 0 1.6px, transparent 2.2px),
+    radial-gradient(circle at 88% -4%, rgba(255, 210, 122, 0.6), transparent 44%),
+    radial-gradient(circle at 4% 104%, rgba(92, 158, 198, 0.3), transparent 48%),
+    linear-gradient(165deg, #fdf7ec 0%, #f6eedf 52%, #eaf1f7 100%);
+  background-repeat: repeat, repeat, no-repeat, no-repeat, no-repeat;
+  background-size: 92px 92px, 64px 64px, auto, auto, auto;
+  background-position: 14px 8px, 32px 30px, center, center, center;
+}
+
+.ny-firework {
+  position: absolute;
+  width: 200px;
+  height: 200px;
+  border-radius: 50%;
+  background: repeating-conic-gradient(
+    from 0deg,
+    var(--ny-fw-color, var(--holiday-gold)) 0 2.2deg,
+    transparent 2.2deg 15deg
+  );
+  -webkit-mask-image: radial-gradient(circle, transparent 0 15%, #000 24% 58%, transparent 66%);
+  mask-image: radial-gradient(circle, transparent 0 15%, #000 24% 58%, transparent 66%);
+  opacity: var(--ny-fw-opacity, 0.46);
+  transform: rotate(var(--ny-fw-rotate, 0deg));
+  animation: ny-pulse 5.5s ease-in-out infinite alternate;
+}
+
+.ny-firework::before {
+  content: '';
+  position: absolute;
+  inset: 22%;
+  border-radius: 50%;
+  background: repeating-conic-gradient(
+    from 7deg,
+    var(--ny-fw-color, var(--holiday-gold)) 0 1.2deg,
+    transparent 1.2deg 24deg
+  );
+  -webkit-mask-image: radial-gradient(circle, transparent 0 20%, #000 30% 54%, transparent 62%);
+  mask-image: radial-gradient(circle, transparent 0 20%, #000 30% 54%, transparent 62%);
+  opacity: 0.78;
+}
+
+.ny-firework-a {
+  right: -74px;
+  top: 30px;
+  width: 224px;
+  height: 224px;
+  --ny-fw-color: var(--ny-gold);
+  --ny-fw-opacity: 0.5;
+  --ny-fw-rotate: 8deg;
+}
+
+.ny-firework-b {
+  left: -96px;
+  top: 226px;
+  width: 196px;
+  height: 196px;
+  --ny-fw-color: var(--ny-coral);
+  --ny-fw-opacity: 0.42;
+  --ny-fw-rotate: -12deg;
+  animation-delay: -1.8s;
+}
+
+.ny-firework-c {
+  right: -86px;
+  bottom: 62px;
+  width: 208px;
+  height: 208px;
+  --ny-fw-color: var(--ny-blue);
+  --ny-fw-opacity: 0.4;
+  --ny-fw-rotate: 22deg;
+  animation-delay: -3.2s;
+}
+
+.ny-sparkle {
+  position: absolute;
+  background: var(--holiday-gold);
+  clip-path: polygon(50% 0%, 60% 40%, 100% 50%, 60% 60%, 50% 100%, 40% 60%, 0% 50%, 40% 40%);
+  animation: ny-twinkle 4.2s ease-in-out infinite alternate;
+}
+
+.ny-sparkle-a {
+  left: 38px;
+  top: 132px;
+  width: 14px;
+  height: 14px;
+}
+
+.ny-sparkle-b {
+  right: 44px;
+  top: 206px;
+  width: 10px;
+  height: 10px;
+  animation-delay: -1.3s;
+}
+
+.ny-sparkle-c {
+  left: 28px;
+  top: 344px;
+  width: 9px;
+  height: 9px;
+  animation-delay: -2.4s;
+}
+
+.ny-sparkle-d {
+  right: 28px;
+  top: 420px;
+  width: 12px;
+  height: 12px;
+  animation-delay: -3.1s;
+}
+
+.ny-sparkle-e {
+  left: 76px;
+  top: 62px;
+  width: 8px;
+  height: 8px;
+  animation-delay: -0.6s;
+}
+
+.ny-sparkle-f {
+  right: 92px;
+  bottom: 84px;
+  width: 13px;
+  height: 13px;
+  animation-delay: -2s;
+}
+
+@keyframes ny-pulse {
+  from {
+    opacity: calc(var(--ny-fw-opacity, 0.46) * 0.72);
+  }
+  to {
+    opacity: var(--ny-fw-opacity, 0.46);
+  }
+}
+
+@keyframes ny-twinkle {
+  from {
+    opacity: 0.3;
+    transform: scale(0.82) rotate(0deg);
+  }
+  to {
+    opacity: 0.95;
+    transform: scale(1.08) rotate(18deg);
+  }
+}
+
+@media (prefers-color-scheme: dark) {
+  html[data-holiday="new-year"] {
+    --holiday-chrome-bg: rgba(18, 27, 43, 0.68);
+    --holiday-badge-bg: rgba(226, 180, 92, 0.92);
+    --holiday-badge-fg: #1a1408;
+    --holiday-badge-border: rgba(246, 214, 138, 0.55);
+    --holiday-gold: #efcc86;
+    --ny-gold: rgba(240, 202, 120, 0.95);
+    --ny-coral: rgba(238, 128, 110, 0.9);
+    --ny-blue: rgba(126, 184, 224, 0.9);
+
+    --color-bg: #0f1725;
+    --color-surface: rgba(28, 40, 60, 0.72);
+    --color-surface-2: rgba(40, 55, 80, 0.74);
+    --color-surface-3: rgba(50, 68, 97, 0.8);
+    --color-surface-hover: rgba(48, 65, 94, 0.9);
+    --color-text: #eef2f9;
+    --color-text-muted: #b7c4d6;
+    --color-text-faint: #9daec4;
+    --color-border: rgba(150, 174, 206, 0.28);
+    --color-border-subtle: rgba(150, 174, 206, 0.16);
+    --color-border-strong: rgba(150, 174, 206, 0.48);
+
+    --color-clay: #e5b968;
+    --color-clay-strong: #e2b45c;
+    --color-clay-text: #edcd8c;
+    --color-clay-soft: rgba(86, 68, 32, 0.58);
+    --color-on-clay: #1a1408;
+    --color-on-clay-track: rgba(26, 20, 8, 0.34);
+
+    --color-focus: #edcd8c;
+    --color-scrim: rgba(2, 8, 18, 0.58);
+  }
+
+  html[data-holiday="new-year"] .app {
+    background-color: #0f1725;
+    background-image:
+      radial-gradient(circle, rgba(238, 205, 136, 0.5) 0 1.3px, transparent 1.9px),
+      radial-gradient(circle, rgba(164, 204, 238, 0.42) 0 1.5px, transparent 2.1px),
+      radial-gradient(circle at 88% -4%, rgba(228, 182, 96, 0.3), transparent 44%),
+      radial-gradient(circle at 4% 104%, rgba(76, 142, 194, 0.34), transparent 50%),
+      linear-gradient(165deg, #131d30 0%, #0f1725 55%, #0b111c 100%);
+  }
+}
+
+/* ---------------------------------------------------------------------------
+ * 5. 减少动态效果
+ * ------------------------------------------------------------------------- */
+
+@media (prefers-reduced-motion: reduce) {
+  .cny-lantern,
+  .cny-blossom,
+  .xmas-snow,
+  .xmas-snowflake,
+  .ny-firework,
+  .ny-sparkle {
+    animation: none;
+  }
+}

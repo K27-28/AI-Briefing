@@ -10,8 +10,10 @@
   'use strict';
 
   const F = window.BriefingFormat;
+  const H = window.BriefingHoliday;
   const api = window.briefing;
 
+  const HOLIDAY_POLL_INTERVAL_MS = 60000;
   const POLL_INTERVAL_MS = 400;
   // 90s：在线模式下后端可能排队并重试 LLM（两次尝试各约 20s），60s 容易过早超时。
   const POLL_TIMEOUT_MS = 90000;
@@ -91,6 +93,9 @@
   let todoErrorTimer = null;
   let voiceStatusTimer = null;
   let preferencesLoadPromise = null;
+  let holidayMidnightTimer = null;
+  let holidayPollTimer = null;
+  let holidayAppliedKey = '';
 
   // -------------------------------------------------------------------------
   // 基础工具
@@ -142,6 +147,67 @@
 
   function isBackendDownError(error) {
     return Boolean(error && (error.code === 'BACKEND_UNAVAILABLE' || error.code === 'BACKEND_TIMEOUT'));
+  }
+
+  // -------------------------------------------------------------------------
+  // 节假日主题（北京时间，节假日当天及前后 3 天自动切换）
+  // -------------------------------------------------------------------------
+
+  function currentHolidayInfo(now) {
+    if (!H || typeof H.getHolidayForDate !== 'function') return null;
+    return H.getHolidayForDate(now === undefined ? Date.now() : now);
+  }
+
+  function holidayKey(info) {
+    return info ? `${info.id}:${info.holidayDate}:${info.phase}` : '';
+  }
+
+  function applyHolidayTheme(now) {
+    const root = document.documentElement;
+    const info = currentHolidayInfo(now);
+    if (info) {
+      root.dataset.holiday = info.id;
+    } else {
+      delete root.dataset.holiday;
+    }
+    if (els.holidayBadge) {
+      if (info) {
+        els.holidayBadge.textContent = info.badgeText;
+        els.holidayBadge.title = info.badgeText;
+        show(els.holidayBadge, true);
+      } else {
+        els.holidayBadge.textContent = '';
+        els.holidayBadge.removeAttribute('title');
+        show(els.holidayBadge, false);
+      }
+    }
+    holidayAppliedKey = holidayKey(info);
+    return info;
+  }
+
+  function scheduleHolidayMidnightRefresh() {
+    if (holidayMidnightTimer !== null) clearTimeout(holidayMidnightTimer);
+    const delay =
+      H && typeof H.msUntilNextShanghaiMidnight === 'function'
+        ? H.msUntilNextShanghaiMidnight(Date.now())
+        : HOLIDAY_POLL_INTERVAL_MS;
+    holidayMidnightTimer = setTimeout(() => refreshHolidayTheme(), delay);
+  }
+
+  function refreshHolidayTheme(now) {
+    const info = applyHolidayTheme(now);
+    scheduleHolidayMidnightRefresh();
+    return info;
+  }
+
+  function startHolidayTheme() {
+    refreshHolidayTheme();
+    if (holidayPollTimer === null) {
+      // 休眠恢复 / 系统时间调整 / 定时器漂移的兜底：仅当日期或节日阶段变化时才更新 DOM
+      holidayPollTimer = setInterval(() => {
+        if (holidayKey(currentHolidayInfo()) !== holidayAppliedKey) refreshHolidayTheme();
+      }, HOLIDAY_POLL_INTERVAL_MS);
+    }
   }
 
   function modeOfLatest(latest) {
@@ -3178,6 +3244,7 @@
     els.settingsButton = byId('settings-button');
     els.hideButton = byId('hide-button');
     els.headerSubtitle = byId('header-subtitle');
+    els.holidayBadge = byId('holiday-badge');
     els.content = byId('content');
     els.startupState = byId('startup-state');
     els.startupDetail = byId('startup-detail');
@@ -3559,11 +3626,15 @@
     }
 
     bindEvents();
+    startHolidayTheme();
     renderAll();
     loadPreferences();
 
     api.onBackendStatus((status) => applyBackendStatus(status));
-    api.onWindowShown(() => maybeReloadOnShow());
+    api.onWindowShown(() => {
+      refreshHolidayTheme();
+      maybeReloadOnShow();
+    });
     if (typeof api.onOpenSettings === 'function') {
       api.onOpenSettings(() => {
         handleOpenSettingsRequest();

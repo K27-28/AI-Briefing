@@ -35,6 +35,11 @@ const { CHANNELS, registerIpcHandlers } = require('./lib/ipc-handlers');
 const { resolveRuntimePaths } = require('./lib/runtime-paths');
 const { ReminderManager, DEFAULT_INTERVAL_MS: DEFAULT_REMINDER_POLL_MS } = require('./lib/reminder-manager');
 const { VoiceInputManager, cleanupStaleVoiceTempDirs } = require('./lib/voice-input');
+const {
+  getHolidayForDate,
+  holidayBackgroundColor,
+  msUntilNextShanghaiMidnight,
+} = require('./renderer/holiday.js');
 
 const APP_NAME = 'briefing-card';
 const APP_USER_MODEL_ID = 'com.aibriefing.briefingcard';
@@ -225,7 +230,13 @@ function openSettingsFromTray() {
 }
 
 function windowBackgroundColor() {
-  return nativeTheme.shouldUseDarkColors ? WINDOW_BG_DARK : WINDOW_BG_LIGHT;
+  const dark = nativeTheme.shouldUseDarkColors;
+  const holiday = getHolidayForDate(Date.now());
+  if (holiday) {
+    const holidayBg = holidayBackgroundColor(holiday.id, dark);
+    if (holidayBg) return holidayBg;
+  }
+  return dark ? WINDOW_BG_DARK : WINDOW_BG_LIGHT;
 }
 
 function createMainWindow() {
@@ -315,6 +326,9 @@ function createMainWindow() {
   });
 
   mainWindow.on('show', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.setBackgroundColor(windowBackgroundColor());
+    }
     sendToRenderer(CHANNELS.WINDOW_SHOWN_EVENT, { at: Date.now() });
   });
 
@@ -333,9 +347,21 @@ function createMainWindow() {
       mainWindow.setBackgroundColor(windowBackgroundColor());
     }
   };
+  let holidayBackgroundTimer = null;
+  const scheduleHolidayBackgroundSync = () => {
+    holidayBackgroundTimer = setTimeout(() => {
+      syncWindowBackground();
+      scheduleHolidayBackgroundSync();
+    }, msUntilNextShanghaiMidnight(Date.now()));
+  };
+  scheduleHolidayBackgroundSync();
   nativeTheme.on('updated', syncWindowBackground);
 
   mainWindow.on('closed', () => {
+    if (holidayBackgroundTimer !== null) {
+      clearTimeout(holidayBackgroundTimer);
+      holidayBackgroundTimer = null;
+    }
     nativeTheme.removeListener('updated', syncWindowBackground);
     mainWindow = null;
   });
