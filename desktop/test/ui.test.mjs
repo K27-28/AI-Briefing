@@ -159,7 +159,11 @@ test('UI: 设置面板具备 dialog 语义、加载/失败/内容/吸底操作�
     'settings-interactions-file',
     'settings-ai-settings-file',
     'settings-key-file',
+    'settings-online-mode',
+    'settings-online-mode-override',
+    'settings-mode-effective',
     'settings-offline-notice',
+    'settings-offline-notice-text',
     'settings-external-notice',
     'settings-ai-settings-warning',
     'settings-ai-enabled',
@@ -202,9 +206,14 @@ test('UI: 设置面板具备 dialog 语义、加载/失败/内容/吸底操作�
   const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]);
   assert.deepEqual(ids.filter((id, i) => ids.indexOf(id) !== i), [], 'HTML 中存在重复 id');
 
-  // 设置面板包含两个分区与完整的确认文案
+  // 设置面板包含三个分区（内容偏好/运行模式/AI 自动摘要）与完整的确认文案
   assert.match(html, /PREFERENCES <span>\/ 内容偏好<\/span>/);
+  assert.match(html, /RUNTIME <span>\/ 运行模式<\/span>/);
   assert.match(html, /AI SUMMARY <span>\/ AI 自动摘要<\/span>/);
+  // 每个分区明确标出生效方式
+  assert.match(html, /生效方式：立即生效/);
+  assert.match(html, /生效方式：保存后如模式发生变化，会自动重启本地服务/);
+  assert.match(html, /生效方式：在线模式保存 AI 配置后自动重启本地服务/);
   assert.match(html, /id="settings-reset-topics-confirm"[\s\S]*?将恢复默认话题，当前已选话题会被替换，无法撤销/);
   assert.match(html, /id="settings-ai-key-clear-confirm"[\s\S]*?清除后需重新输入或配置环境变量才能使用 AI 摘要/);
   assert.match(html, /id="settings-discard-confirm"[\s\S]*?放弃未保存的修改？/);
@@ -235,7 +244,10 @@ test('UI: 设置面板具备 dialog 语义、加载/失败/内容/吸底操作�
 });
 
 test('UI: 设置页文案、隐私说明、离线/外部提示与错误语义齐全', () => {
-  assert.match(html, /当前离线模式：AI 摘要仅在在线采集（BRIEFING_OFFLINE=false）时生效；设置会保存，启用在线模式并重启应用后生效/);
+  assert.match(html, /当前离线模式：AI 摘要仅在线采集时调用；设置会保存，在上方开启在线模式并保存后自动重启本地服务生效/);
+  assert.match(html, /开启后由本地后端采集真实新闻\/天气并调用 AI 摘要；关闭时使用离线演示数据（fixture）/);
+  assert.match(html, /环境变量 BRIEFING_OFFLINE 非空时会覆盖此开关/);
+  assert.match(html, /端口、数据目录、代理等启动期参数仍由环境变量控制，修改后需重启整个应用/);
   assert.match(html, /当前为外部后端模式：设置会保存在本机，但需自行使用对应环境变量重启外部服务后生效/);
   assert.match(html, /关闭后在线生成使用本地摘要策略；开启时接口失败不会自动回退本地摘要/);
   assert.match(html, /应用会自动追加 \/chat\/completions/);
@@ -343,7 +355,12 @@ test('UI: CSP/脚本约束保持不变，无内联脚本、内联样式或远程
   assert.equal(meta[1], csp, 'CSP 不得放宽');
 
   const scripts = [...html.matchAll(/<script\b([^>]*)>/g)];
-  assert.equal(scripts.length, 2, '只允许 format.js 与 app.js 两个脚本');
+  assert.equal(scripts.length, 3, '只允许 format.js、holiday.js 与 app.js 三个脚本');
+  assert.deepEqual(
+    scripts.map((tag) => (/\bsrc="([^"]+)"/.exec(tag[1]) || [])[1]),
+    ['format.js', 'holiday.js', 'app.js'],
+    '脚本加载顺序应为 format.js → holiday.js → app.js',
+  );
   for (const tag of scripts) {
     assert.match(tag[1], /\bsrc="/, '脚本必须外链本地文件');
     assert.equal(/\bon[a-z]+\s*=/.test(tag[1]), false);
@@ -396,6 +413,12 @@ test('UI: 设置面板样式仅使用 tokens、无渐变、最小字号 >= 11px�
     assert.ok(settingsCss.includes(selector), `缺少样式 ${selector}`);
   }
 
+  // 模态层覆盖 .app-header 的拖拽区：必须排除拖动区，否则真实鼠标点击右上角关闭按钮会被 Windows 当作拖动窗口
+  const modalRule = /\.modal\s*\{([^}]*)\}/.exec(css)?.[1] || '';
+  assert.match(modalRule, /-webkit-app-region:\s*no-drag/);
+  const closeRule = /\.settings-close\s*\{([^}]*)\}/.exec(settingsCss)?.[1] || '';
+  assert.match(closeRule, /-webkit-app-region:\s*no-drag/);
+
   const panelRule = /\.modal-panel\.settings-panel\s*\{([^}]*)\}/.exec(settingsCss)?.[1] || '';
   assert.match(panelRule, /display:\s*flex/);
   assert.match(panelRule, /flex-direction:\s*column/);
@@ -445,4 +468,24 @@ test('设置页：环境变量警告、字段来源/生效值提示、部分保�
   assert.ok(app.includes('clearPending'), '清除 Key 标记需在输入清空后保留');
   assert.ok(app.includes('function formatEnvWarning'), '需要将环境变量 warnings 转为可读提示');
   assert.equal(/innerHTML\s*=/.test(app), false);
+
+  // 运行模式开关：保存载荷、来源提示、环境变量覆盖、partial 同步
+  assert.ok(html.includes('id="settings-online-mode"'), '缺少在线模式开关');
+  assert.ok(app.includes('mode: { offline: Boolean(draft.offline) }'), '保存载荷需包含运行模式');
+  assert.ok(app.includes('function renderSettingsModeStatus'), '缺少运行模式生效状态渲染');
+  assert.ok(app.includes('由环境变量 BRIEFING_OFFLINE 覆盖'), '缺少运行模式环境变量覆盖提示');
+  assert.ok(app.includes('s.baseline.offline = nextBaseline.offline'), 'partial 保存需同步运行模式基线');
+  assert.ok(app.includes('settingsOnlineMode.addEventListener'), '缺少在线模式开关监听');
+  assert.ok(app.includes('setting.pendingRestart'), '运行模式应区分已保存待重启与当前实际生效');
+  assert.ok(app.includes('本地服务尚未切换生效'), '待重启状态需要明确提示重新保存重试');
+  assert.ok(app.includes('F.formatOfflineNoticeText(ai)'), '离线提示需按状态动态渲染');
+  assert.ok(formatJs.includes('function formatOfflineNoticeText'), '缺少离线提示纯函数');
+  assert.equal(app.includes('s.savedLocked = true'), false, '重启失败后应允许在同一面板重新保存重试');
+  assert.ok(
+    /function handleApplyFailedState[\s\S]*?s\.savedLocked = false;/.test(app),
+    'handleApplyFailedState 不应锁定保存按钮（需支持同面板重试）',
+  );
+  const modeCss = fs.readFileSync(path.resolve(__dirname, '..', 'renderer', 'style.css'), 'utf8');
+  assert.match(modeCss, /\.settings-mode-effective\s*\{[^}]*font-weight:\s*var\(--weight-medium\)/s);
+  assert.equal(modeCss.includes('var(--font-weight-medium)'), false, '不得引用不存在的字体权重变量');
 });

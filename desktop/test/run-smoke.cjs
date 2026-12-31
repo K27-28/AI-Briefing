@@ -671,7 +671,7 @@ async function scenarioRealOnline() {
     BRIEFING_PORT: String(port),
     BRIEFING_DATA_DIR: ws.dataDir,
     BRIEFING_FIXTURES_DIR: path.join(REPO_ROOT, 'data', 'fixtures'),
-    BRIEFING_OFFLINE: 'false',
+    // 不设置 BRIEFING_OFFLINE：默认离线启动，由设置页在线模式开关切换并重启后端生效。
     BRIEFING_SCHEDULER_ENABLED: 'false',
     BRIEFING_DISABLE_REMINDERS: '1',
     BRIEFING_DISABLE_VOICE: '1',
@@ -691,7 +691,9 @@ async function scenarioRealOnline() {
   let evalResult = { passed: false, failures: [] };
   let integrationPassed = false;
   try {
-    log(`real/online-settings：启动 Electron + 托管 Java 后端（BRIEFING_OFFLINE=false，本地 mock 采集/LLM ${collectBase}）`);
+    log(
+      `real/online-settings：启动 Electron + 托管 Java 后端（默认离线，在设置页切换在线模式；本地 mock 采集/LLM ${collectBase}）`,
+    );
     run = await runElectron('real/online-settings', env, 240000);
     result = readResult(ws.resultFile);
     evalResult = evaluateRun('real/online-settings', run, result, ws.dir);

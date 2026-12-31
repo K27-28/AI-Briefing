@@ -356,6 +356,7 @@ class BackendManager extends EventEmitter {
    * @param {string} options.fixturesDir
    * @param {string} options.serverJar
    * @param {boolean} [options.offline]
+   * @param {() => boolean} [options.offlineProvider] 每次启动子进程时解析有效离线/在线模式（设置页运行模式）
    * @param {string} [options.javaPath]
    * @param {string} [options.cwd]
    * @param {string} [options.promptPath]       LLM 提示词绝对路径（唯一来源；直接作为 BRIEFING_LLM_PROMPT_PATH 传给子进程）
@@ -377,6 +378,8 @@ class BackendManager extends EventEmitter {
     this.fixturesDir = options.fixturesDir;
     this.serverJar = options.serverJar;
     this.offline = options.offline !== false;
+    this._offlineProvider =
+      typeof options.offlineProvider === 'function' ? options.offlineProvider : null;
     this.javaPath = options.javaPath || 'java';
     this.cwd = options.cwd;
     // promptPath 由 runtime-paths.js 统一按“显式 env > bundled > dev”解析后传入；这里再规范化为绝对路径，
@@ -659,9 +662,20 @@ class BackendManager extends EventEmitter {
     if (!this.external) this._killChild();
   }
 
+  _resolveOffline() {
+    if (!this._offlineProvider) return this.offline;
+    try {
+      const value = this._offlineProvider();
+      return typeof value === 'boolean' ? value : this.offline;
+    } catch {
+      return this.offline;
+    }
+  }
+
   _launchChild(attempt) {
     this._lastExitedChild = null;
     this._lastExitWasGeneric = false;
+    const offline = this._resolveOffline();
 
     const env = {
       ...process.env,
@@ -669,7 +683,7 @@ class BackendManager extends EventEmitter {
       BRIEFING_DATA_DIR: this.dataDir,
       BRIEFING_FIXTURES_DIR: this.fixturesDir,
       BRIEFING_PORT: String(this.port),
-      BRIEFING_OFFLINE: this.offline ? 'true' : 'false',
+      BRIEFING_OFFLINE: offline ? 'true' : 'false',
     };
 
     // 提示词路径：只使用已解析的绝对路径 this.promptPath（main 传入的 runtime-paths 结果：
@@ -717,7 +731,7 @@ class BackendManager extends EventEmitter {
       dataDir: this.dataDir,
       fixturesDir: this.fixturesDir,
       port: this.port,
-      offline: this.offline,
+      offline,
       promptPath,
     };
 

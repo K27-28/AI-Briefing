@@ -1142,6 +1142,31 @@
     return `当前由环境变量 ${envName} 覆盖，设置页修改在移除该环境变量前不生效`;
   }
 
+  /**
+   * 离线提示文案：按环境变量覆盖 / 外部后端 / 已保存在线但待重启等状态区分，避免给出不可执行的操作指引。
+   * @param {object|null|undefined} ai 设置视图中的 ai 对象（含 offlineSetting / externalBackend）
+   */
+  function formatOfflineNoticeText(ai) {
+    const data = ai && typeof ai === 'object' ? ai : {};
+    const setting =
+      data.offlineSetting && typeof data.offlineSetting === 'object' ? data.offlineSetting : {};
+    const envOverride = setting.envOverride === true;
+    const external = data.externalBackend === true;
+    const pendingOnline = setting.pendingRestart === true && setting.target === false;
+    if (envOverride) {
+      return external
+        ? '当前由环境变量 BRIEFING_OFFLINE 强制离线：AI 摘要仅在线采集时调用；设置会保存在本机，但需自行使用对应环境变量重启外部服务后生效。'
+        : '当前由环境变量 BRIEFING_OFFLINE 强制离线：AI 摘要仅在线采集时调用；设置会保存，移除或调整该环境变量并重启应用后生效。';
+    }
+    if (external) {
+      return '当前离线模式：AI 摘要仅在线采集时调用；设置会保存在本机，但需自行使用对应环境变量重启外部服务后生效。';
+    }
+    if (pendingOnline) {
+      return '当前实际仍为离线模式：已保存为在线模式但本地服务尚未切换生效；请重新保存设置并重试重启本地服务（若仍失败可重启应用）。';
+    }
+    return '当前离线模式：AI 摘要仅在线采集时调用；设置会保存，在上方开启在线模式并保存后自动重启本地服务生效。';
+  }
+
   return {
     slotLabel,
     parseIsoParts,
@@ -1182,5 +1207,6 @@
     formatClickStats,
     formatAiKeyStatus,
     formatEnvOverrideNotice,
+    formatOfflineNoticeText,
   };
 });

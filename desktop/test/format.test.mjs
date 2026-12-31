@@ -837,3 +837,60 @@ test('formatEnvOverrideNotice: 仅被环境变量覆盖的字段返回固定提�
   assert.equal(F.formatEnvOverrideNotice(null, 'baseUrl'), '');
   assert.equal(F.formatEnvOverrideNotice({ apiKey: true }, 'baseUrl'), '');
 });
+
+test('formatOfflineNoticeText: 按默认/环境变量/外部后端/待重启状态区分离线提示', () => {
+  const defaultText =
+    '当前离线模式：AI 摘要仅在线采集时调用；设置会保存，在上方开启在线模式并保存后自动重启本地服务生效。';
+  assert.equal(F.formatOfflineNoticeText({}), defaultText);
+  assert.equal(F.formatOfflineNoticeText(null), defaultText);
+  assert.equal(F.formatOfflineNoticeText(undefined), defaultText);
+  assert.equal(
+    F.formatOfflineNoticeText({
+      offline: true,
+      externalBackend: false,
+      offlineSetting: { envOverride: false, pendingRestart: false, target: true },
+    }),
+    defaultText,
+  );
+  assert.equal(
+    F.formatOfflineNoticeText({
+      offline: true,
+      externalBackend: false,
+      offlineSetting: { envOverride: true, pendingRestart: false, target: true },
+    }),
+    '当前由环境变量 BRIEFING_OFFLINE 强制离线：AI 摘要仅在线采集时调用；设置会保存，移除或调整该环境变量并重启应用后生效。',
+  );
+  assert.equal(
+    F.formatOfflineNoticeText({
+      offline: true,
+      externalBackend: true,
+      offlineSetting: { envOverride: false, pendingRestart: false, target: true },
+    }),
+    '当前离线模式：AI 摘要仅在线采集时调用；设置会保存在本机，但需自行使用对应环境变量重启外部服务后生效。',
+  );
+  assert.equal(
+    F.formatOfflineNoticeText({
+      offline: true,
+      externalBackend: true,
+      offlineSetting: { envOverride: true, pendingRestart: false, target: true },
+    }),
+    '当前由环境变量 BRIEFING_OFFLINE 强制离线：AI 摘要仅在线采集时调用；设置会保存在本机，但需自行使用对应环境变量重启外部服务后生效。',
+  );
+  assert.equal(
+    F.formatOfflineNoticeText({
+      offline: true,
+      externalBackend: false,
+      offlineSetting: { envOverride: false, pendingRestart: true, target: false },
+    }),
+    '当前实际仍为离线模式：已保存为在线模式但本地服务尚未切换生效；请重新保存设置并重试重启本地服务（若仍失败可重启应用）。',
+  );
+  // pendingRestart 但目标为离线时（实际在线，离线提示本不显示）回退默认文案
+  assert.equal(
+    F.formatOfflineNoticeText({
+      offline: false,
+      externalBackend: false,
+      offlineSetting: { envOverride: false, pendingRestart: true, target: true },
+    }),
+    defaultText,
+  );
+});

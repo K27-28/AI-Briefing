@@ -10,6 +10,7 @@
     <meta name="color-scheme" content="light dark" />
     <title>AI 简报</title>
     <link rel="stylesheet" href="style.css" />
+    <link rel="stylesheet" href="holiday.css" />
   </head>
   <body>
     <!-- 图标符号表：仅静态 SVG 路径，不含任何用户数据；图标只作辅助，不承载语义 -->
@@ -103,12 +104,81 @@
         <path d="M6.1 7.6A16.7 16.7 0 0 0 2.5 12s3.5 6.5 9.5 6.5c1.4 0 2.7-.3 3.9-.8" />
         <path d="M10 10a2.8 2.8 0 0 0 4 4" />
       </symbol>
+      <!-- 节假日装饰符号：仅静态图形，不含任何外部资源 -->
+      <symbol id="h-snowflake" viewBox="0 0 24 24">
+        <path d="M12 2.2v19.6" />
+        <path d="M3.5 7.1l17 9.8" />
+        <path d="M20.5 7.1l-17 9.8" />
+        <path d="M9.6 4.8L12 6.8l2.4-2" />
+        <path d="M9.6 19.2L12 17.2l2.4 2" />
+        <path d="M4.3 9.2l2.5.5-.6 2.5" />
+        <path d="M19.7 14.8l-2.5-.5.6-2.5" />
+        <path d="M4.3 14.8l2.5-.5-.6-2.5" />
+        <path d="M19.7 9.2l-2.5.5.6 2.5" />
+      </symbol>
+      <symbol id="h-tree" viewBox="0 0 64 84">
+        <path d="M32 8L44 28H38L50 45H42L56 65H8L22 45H14L26 28H20Z" fill="currentColor" />
+        <rect x="28" y="65" width="8" height="13" rx="2" fill="currentColor" opacity="0.72" />
+      </symbol>
     </svg>
 
     <div id="app" class="app">
+      <!-- 节假日主题装饰层：仅静态图形，由 html[data-holiday] 控制显隐；无脚本、无外部资源 -->
+      <div id="holiday-decor" class="holiday-decor" aria-hidden="true">
+        <div class="holiday-layer holiday-layer-spring-festival">
+          <span class="cny-lantern cny-lantern-left"></span>
+          <span class="cny-lantern cny-lantern-right"></span>
+          <span class="cny-seal cny-seal-chun">春</span>
+          <span class="cny-seal cny-seal-fu">福</span>
+          <span class="cny-blossom cny-blossom-a"></span>
+          <span class="cny-blossom cny-blossom-b"></span>
+          <span class="cny-blossom cny-blossom-c"></span>
+        </div>
+        <div class="holiday-layer holiday-layer-christmas">
+          <div class="xmas-snow"></div>
+          <span class="xmas-tree-wrap xmas-tree-wrap-left">
+            <svg class="xmas-tree" viewBox="0 0 64 84" aria-hidden="true"><use href="#h-tree"></use></svg>
+            <span class="xmas-tree-star"></span>
+          </span>
+          <span class="xmas-tree-wrap xmas-tree-wrap-right">
+            <svg class="xmas-tree" viewBox="0 0 64 84" aria-hidden="true"><use href="#h-tree"></use></svg>
+            <span class="xmas-tree-star"></span>
+          </span>
+          <svg class="xmas-snowflake xmas-snowflake-a" viewBox="0 0 24 24" aria-hidden="true">
+            <use href="#h-snowflake"></use>
+          </svg>
+          <svg class="xmas-snowflake xmas-snowflake-b" viewBox="0 0 24 24" aria-hidden="true">
+            <use href="#h-snowflake"></use>
+          </svg>
+          <svg class="xmas-snowflake xmas-snowflake-c" viewBox="0 0 24 24" aria-hidden="true">
+            <use href="#h-snowflake"></use>
+          </svg>
+          <svg class="xmas-snowflake xmas-snowflake-d" viewBox="0 0 24 24" aria-hidden="true">
+            <use href="#h-snowflake"></use>
+          </svg>
+          <svg class="xmas-snowflake xmas-snowflake-e" viewBox="0 0 24 24" aria-hidden="true">
+            <use href="#h-snowflake"></use>
+          </svg>
+        </div>
+        <div class="holiday-layer holiday-layer-new-year">
+          <span class="ny-firework ny-firework-a"></span>
+          <span class="ny-firework ny-firework-b"></span>
+          <span class="ny-firework ny-firework-c"></span>
+          <span class="ny-sparkle ny-sparkle-a"></span>
+          <span class="ny-sparkle ny-sparkle-b"></span>
+          <span class="ny-sparkle ny-sparkle-c"></span>
+          <span class="ny-sparkle ny-sparkle-d"></span>
+          <span class="ny-sparkle ny-sparkle-e"></span>
+          <span class="ny-sparkle ny-sparkle-f"></span>
+        </div>
+      </div>
+
       <header class="app-header">
         <div class="masthead-row">
-          <p class="masthead-kicker">AI BRIEFING <span class="masthead-sep">/</span> 每日简报</p>
+          <p class="masthead-kicker">
+            AI BRIEFING <span class="masthead-sep">/</span> 每日简报
+            <span id="holiday-badge" class="holiday-badge" data-testid="holiday-badge" hidden></span>
+          </p>
           <div class="masthead-actions">
             <button
               id="settings-button"
@@ -477,6 +547,7 @@
               <h3 id="settings-pref-heading" class="eyebrow settings-section-eyebrow">
                 PREFERENCES <span>/ 内容偏好</span>
               </h3>
+              <p class="settings-effect-hint">生效方式：立即生效（内容偏好与点击记录在下次生成简报时读取，无需重启）。</p>
 
               <div class="settings-field">
                 <div class="settings-field-head">
@@ -599,16 +670,48 @@
               </div>
             </section>
 
+            <!-- 运行模式 -->
+            <section class="settings-section" aria-labelledby="settings-mode-heading">
+              <h3 id="settings-mode-heading" class="eyebrow settings-section-eyebrow">
+                RUNTIME <span>/ 运行模式</span>
+              </h3>
+              <p class="settings-effect-hint">生效方式：保存后如模式发生变化，会自动重启本地服务（Java 后端）使其生效。</p>
+              <div class="settings-toggle-row">
+                <div class="settings-toggle-text">
+                  <span id="settings-online-mode-label" class="settings-label">在线模式</span>
+                  <p id="settings-online-mode-help" class="settings-help">
+                    开启后由本地后端采集真实新闻/天气并调用 AI 摘要；关闭时使用离线演示数据（fixture）。保存后如模式变化会自动重启本地服务，不会关闭当前窗口。
+                  </p>
+                  <p id="settings-online-mode-override" class="settings-override-note" hidden></p>
+                </div>
+                <label class="switch">
+                  <input
+                    id="settings-online-mode"
+                    type="checkbox"
+                    role="switch"
+                    aria-labelledby="settings-online-mode-label"
+                    aria-describedby="settings-online-mode-help settings-online-mode-override"
+                  />
+                  <span class="switch-track" aria-hidden="true"></span>
+                </label>
+              </div>
+              <p id="settings-mode-effective" class="settings-mode-effective" role="status" aria-live="polite"></p>
+              <p class="settings-help">
+                端口、数据目录、代理等启动期参数仍由环境变量控制，修改后需重启整个应用；环境变量 BRIEFING_OFFLINE 非空时会覆盖此开关。
+              </p>
+            </section>
+
             <!-- AI 自动摘要 -->
             <section class="settings-section" aria-labelledby="settings-ai-heading">
               <h3 id="settings-ai-heading" class="eyebrow settings-section-eyebrow">
                 AI SUMMARY <span>/ AI 自动摘要</span>
               </h3>
+              <p class="settings-effect-hint">生效方式：在线模式保存 AI 配置后自动重启本地服务；离线模式下仅保存，切换到在线模式后生效。</p>
 
               <div id="settings-offline-notice" class="settings-notice" hidden>
                 <svg class="icon" aria-hidden="true"><use href="#i-cloud"></use></svg>
-                <p>
-                  当前离线模式：AI 摘要仅在在线采集（BRIEFING_OFFLINE=false）时生效；设置会保存，启用在线模式并重启应用后生效。
+                <p id="settings-offline-notice-text">
+                  当前离线模式：AI 摘要仅在线采集时调用；设置会保存，在上方开启在线模式并保存后自动重启本地服务生效。
                 </p>
               </div>
               <div id="settings-external-notice" class="settings-notice" hidden>
@@ -821,6 +924,7 @@
     <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="true"></div>
 
     <script src="format.js" defer></script>
+    <script src="holiday.js" defer></script>
     <script src="app.js" defer></script>
   </body>
 </html>

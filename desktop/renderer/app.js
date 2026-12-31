@@ -10,8 +10,10 @@
   'use strict';
 
   const F = window.BriefingFormat;
+  const H = window.BriefingHoliday;
   const api = window.briefing;
 
+  const HOLIDAY_POLL_INTERVAL_MS = 60000;
   const POLL_INTERVAL_MS = 400;
   // 90s：在线模式下后端可能排队并重试 LLM（两次尝试各约 20s），60s 容易过早超时。
   const POLL_TIMEOUT_MS = 90000;
@@ -96,6 +98,9 @@
   let todoErrorTimer = null;
   let voiceStatusTimer = null;
   let preferencesLoadPromise = null;
+  let holidayMidnightTimer = null;
+  let holidayPollTimer = null;
+  let holidayAppliedKey = '';
 
   // -------------------------------------------------------------------------
   // 基础工具
@@ -147,6 +152,67 @@
 
   function isBackendDownError(error) {
     return Boolean(error && (error.code === 'BACKEND_UNAVAILABLE' || error.code === 'BACKEND_TIMEOUT'));
+  }
+
+  // -------------------------------------------------------------------------
+  // 节假日主题（北京时间，节假日当天及前后 3 天自动切换）
+  // -------------------------------------------------------------------------
+
+  function currentHolidayInfo(now) {
+    if (!H || typeof H.getHolidayForDate !== 'function') return null;
+    return H.getHolidayForDate(now === undefined ? Date.now() : now);
+  }
+
+  function holidayKey(info) {
+    return info ? `${info.id}:${info.holidayDate}:${info.phase}` : '';
+  }
+
+  function applyHolidayTheme(now) {
+    const root = document.documentElement;
+    const info = currentHolidayInfo(now);
+    if (info) {
+      root.dataset.holiday = info.id;
+    } else {
+      delete root.dataset.holiday;
+    }
+    if (els.holidayBadge) {
+      if (info) {
+        els.holidayBadge.textContent = info.badgeText;
+        els.holidayBadge.title = info.badgeText;
+        show(els.holidayBadge, true);
+      } else {
+        els.holidayBadge.textContent = '';
+        els.holidayBadge.removeAttribute('title');
+        show(els.holidayBadge, false);
+      }
+    }
+    holidayAppliedKey = holidayKey(info);
+    return info;
+  }
+
+  function scheduleHolidayMidnightRefresh() {
+    if (holidayMidnightTimer !== null) clearTimeout(holidayMidnightTimer);
+    const delay =
+      H && typeof H.msUntilNextShanghaiMidnight === 'function'
+        ? H.msUntilNextShanghaiMidnight(Date.now())
+        : HOLIDAY_POLL_INTERVAL_MS;
+    holidayMidnightTimer = setTimeout(() => refreshHolidayTheme(), delay);
+  }
+
+  function refreshHolidayTheme(now) {
+    const info = applyHolidayTheme(now);
+    scheduleHolidayMidnightRefresh();
+    return info;
+  }
+
+  function startHolidayTheme() {
+    refreshHolidayTheme();
+    if (holidayPollTimer === null) {
+      // 休眠恢复 / 系统时间调整 / 定时器漂移的兜底：仅当日期或节日阶段变化时才更新 DOM
+      holidayPollTimer = setInterval(() => {
+        if (holidayKey(currentHolidayInfo()) !== holidayAppliedKey) refreshHolidayTheme();
+      }, HOLIDAY_POLL_INTERVAL_MS);
+    }
   }
 
   function modeOfLatest(latest) {
@@ -514,6 +580,21 @@
       timeoutMs: typeof sourcesRaw.timeoutMs === 'string' ? sourcesRaw.timeoutMs : 'default',
       apiKey: typeof sourcesRaw.apiKey === 'string' ? sourcesRaw.apiKey : 'none',
     };
+    const offlineSettingRaw = aiRaw.offlineSetting && typeof aiRaw.offlineSetting === 'object' ? aiRaw.offlineSetting : {};
+    const offlineSource = ['env', 'settings', 'default'].includes(offlineSettingRaw.source)
+      ? offlineSettingRaw.source
+      : 'default';
+    const offlineEffective =
+      typeof offlineSettingRaw.effective === 'boolean' ? offlineSettingRaw.effective : aiRaw.offline !== false;
+    const offlineSetting = {
+      stored: typeof offlineSettingRaw.stored === 'boolean' ? offlineSettingRaw.stored : aiRaw.offline !== false,
+      effective: offlineEffective,
+      target:
+        typeof offlineSettingRaw.target === 'boolean' ? offlineSettingRaw.target : offlineEffective,
+      pendingRestart: offlineSettingRaw.pendingRestart === true,
+      source: offlineSource,
+      envOverride: offlineSettingRaw.envOverride === true || offlineSource === 'env',
+    };
     const apiKeyRaw = aiRaw.apiKey && typeof aiRaw.apiKey === 'object' ? aiRaw.apiKey : {};
     const keyStates = ['none', 'saved', 'undecryptable', 'unavailable'];
     const apiKey = {
@@ -540,6 +621,7 @@
         overrides,
         apiKey,
         offline: aiRaw.offline === true,
+        offlineSetting,
         externalBackend: aiRaw.externalBackend === true,
         settingsExists: aiRaw.settingsExists === true,
         settingsWarning:
@@ -559,9 +641,11 @@
     if (topics.length === 0) topics = normalizeTopicSelection(DEFAULT_SETTINGS_TOPICS, catalog);
     if (topics.length === 0) topics = catalog.map((topic) => topic.id);
     const stored = view.ai.stored;
+    const offlineSetting = view.ai.offlineSetting || { stored: view.ai.offline !== false };
     return {
       topics,
       clickPersonalization: view.preferences.clickPersonalization === true,
+      offline: offlineSetting.stored !== false,
       enabled: stored.enabled === true,
       baseUrl: stored.baseUrl,
       model: stored.model,
@@ -573,6 +657,7 @@
     return {
       topics: new Set(baseline.topics),
       clickPersonalization: baseline.clickPersonalization,
+      offline: baseline.offline !== false,
       enabled: baseline.enabled,
       baseUrl: baseline.baseUrl,
       model: baseline.model,
@@ -829,6 +914,7 @@
     const s = state.settings;
     if (!s.view) return;
     const ai = s.view.ai;
+    els.settingsOfflineNoticeText.textContent = F.formatOfflineNoticeText(ai);
     show(els.settingsOfflineNotice, ai.offline === true);
     show(els.settingsExternalNotice, ai.externalBackend === true);
     const warning = typeof ai.settingsWarning === 'string' ? ai.settingsWarning.trim() : '';
@@ -886,15 +972,56 @@
     );
     els.settingsAiEnabled.checked = Boolean(draft.enabled);
     els.settingsAiEnabled.setAttribute('aria-checked', draft.enabled ? 'true' : 'false');
+    els.settingsOnlineMode.checked = draft.offline !== true;
+    els.settingsOnlineMode.setAttribute('aria-checked', draft.offline !== true ? 'true' : 'false');
     els.settingsAiBaseUrl.value = draft.baseUrl;
     els.settingsAiModel.value = draft.model;
     els.settingsAiTimeout.value = draft.timeout;
+  }
+
+  function renderSettingsModeStatus() {
+    const s = state.settings;
+    if (!s.view) return;
+    const ai = s.view.ai;
+    const setting =
+      ai.offlineSetting && typeof ai.offlineSetting === 'object'
+        ? ai.offlineSetting
+        : {
+            stored: ai.offline !== false,
+            effective: ai.offline !== false,
+            target: ai.offline !== false,
+            pendingRestart: false,
+            source: 'default',
+            envOverride: false,
+          };
+    const effectiveLabel = setting.effective ? '离线模式' : '在线模式';
+    const sourceLabel = setting.envOverride
+      ? '由环境变量 BRIEFING_OFFLINE 覆盖'
+      : setting.source === 'settings'
+        ? '来自设置页保存值'
+        : '使用默认值';
+    if (setting.pendingRestart) {
+      const targetLabel = setting.target === false ? '在线模式' : '离线模式';
+      els.settingsModeEffective.textContent =
+        `当前生效：${effectiveLabel}；已保存为${targetLabel}，但本地服务尚未切换生效，请重新保存设置并重试重启本地服务`;
+    } else {
+      els.settingsModeEffective.textContent = `当前生效：${effectiveLabel}（${sourceLabel}）`;
+    }
+    if (setting.envOverride) {
+      els.settingsOnlineModeOverride.textContent =
+        `当前由环境变量 BRIEFING_OFFLINE 覆盖（生效值：${effectiveLabel}）；设置页修改在移除该环境变量前不生效`;
+      show(els.settingsOnlineModeOverride, true);
+    } else {
+      els.settingsOnlineModeOverride.textContent = '';
+      show(els.settingsOnlineModeOverride, false);
+    }
   }
 
   function renderSettingsMeta() {
     if (!state.settings.view) return;
     renderSettingsNotices();
     renderSettingsOverrides();
+    renderSettingsModeStatus();
     renderSettingsEndpointPreview();
     renderSettingsKeyStatus();
     renderSettingsClickStats();
@@ -979,6 +1106,11 @@
     els.settingsClickPersonalization.setAttribute('aria-checked', 'false');
     els.settingsAiEnabled.checked = false;
     els.settingsAiEnabled.setAttribute('aria-checked', 'false');
+    els.settingsOnlineMode.checked = false;
+    els.settingsOnlineMode.setAttribute('aria-checked', 'false');
+    els.settingsOnlineModeOverride.textContent = '';
+    show(els.settingsOnlineModeOverride, false);
+    els.settingsModeEffective.textContent = '';
     clearSettingsFieldErrors();
     clearSettingsSaveError();
     setClearHistoryError('');
@@ -1123,6 +1255,7 @@
     const d = s.draft;
     const b = s.baseline;
     if (d.clickPersonalization !== b.clickPersonalization) return true;
+    if (d.offline !== b.offline) return true;
     if (d.enabled !== b.enabled) return true;
     if (d.keyAction !== 'keep') return true;
     if (els.settingsAiKey.value !== '') return true;
@@ -1649,6 +1782,7 @@
 
   function handleApplyFailedState(data, payload) {
     const s = state.settings;
+    const apply = data.apply && typeof data.apply === 'object' ? data.apply : {};
     const view = sanitizeSettingsView(data.view) || synthesizeSavedView(s.view, payload);
     if (view) {
       s.view = view;
@@ -1657,7 +1791,9 @@
       s.draft = buildSettingsDraft(s.baseline);
       syncPreferencesFromView(view);
     }
-    s.savedLocked = true;
+    // 设置已保存但本地服务重启失败/生成竞态：不锁死保存按钮，允许在同一面板重新保存重试重启
+    // （运行模式由 oldApplied !== target 判定、AI 配置由已生效指纹判定，重复保存仍会触发 retry）。
+    s.savedLocked = false;
     s.saving = false;
     s.applyingRestart = false;
     s.testing = false;
@@ -1678,11 +1814,10 @@
     renderSettingsMeta();
     renderSettingsPhase();
     renderSettingsFooter();
-    const apply = data.apply && typeof data.apply === 'object' ? data.apply : {};
     const message =
       typeof apply.message === 'string' && apply.message.trim()
         ? apply.message.trim()
-        : '设置已保存，但本地服务重启失败，请稍后重试本地服务或重启应用。';
+        : '设置已保存，但本地服务重启失败，请稍后重新保存设置重试或重启应用。';
     s.applyErrorText = message;
     els.settingsApplyErrorText.textContent = message;
     show(els.settingsApplyError, true);
@@ -1708,6 +1843,8 @@
         syncPreferencesFromView(view);
       }
       if (parts.settings === true) {
+        s.baseline.offline = nextBaseline.offline;
+        s.draft.offline = nextBaseline.offline;
         s.baseline.enabled = nextBaseline.enabled;
         s.baseline.baseUrl = nextBaseline.baseUrl;
         s.baseline.model = nextBaseline.model;
@@ -1800,6 +1937,7 @@
         topics,
         clickPersonalization: Boolean(draft.clickPersonalization),
       },
+      mode: { offline: Boolean(draft.offline) },
       ai: {
         enabled: Boolean(draft.enabled),
         baseUrl: baseRes.value,
@@ -3368,6 +3506,7 @@
     els.settingsButton = byId('settings-button');
     els.hideButton = byId('hide-button');
     els.headerSubtitle = byId('header-subtitle');
+    els.holidayBadge = byId('holiday-badge');
     els.content = byId('content');
     els.startupState = byId('startup-state');
     els.startupDetail = byId('startup-detail');
@@ -3483,6 +3622,7 @@
     els.settingsKeyFile = byId('settings-key-file');
 
     els.settingsOfflineNotice = byId('settings-offline-notice');
+    els.settingsOfflineNoticeText = byId('settings-offline-notice-text');
     els.settingsExternalNotice = byId('settings-external-notice');
     els.settingsAiSettingsWarning = byId('settings-ai-settings-warning');
     els.settingsAiSettingsWarningText = byId('settings-ai-settings-warning-text');
@@ -3490,6 +3630,9 @@
     els.settingsAiEnvWarningText = byId('settings-ai-env-warning-text');
     els.settingsAiEnabled = byId('settings-ai-enabled');
     els.settingsAiEnabledOverride = byId('settings-ai-enabled-override');
+    els.settingsOnlineMode = byId('settings-online-mode');
+    els.settingsOnlineModeOverride = byId('settings-online-mode-override');
+    els.settingsModeEffective = byId('settings-mode-effective');
     els.settingsAiBaseUrl = byId('settings-ai-base-url');
     els.settingsAiBaseUrlError = byId('settings-ai-base-url-error');
     els.settingsAiBaseUrlOverride = byId('settings-ai-base-url-override');
@@ -3662,6 +3805,13 @@
       els.settingsAiEnabled.setAttribute('aria-checked', s.draft.enabled ? 'true' : 'false');
       clearSettingsSaveError();
     });
+    els.settingsOnlineMode.addEventListener('change', () => {
+      const s = state.settings;
+      if (!s.draft) return;
+      s.draft.offline = !els.settingsOnlineMode.checked;
+      els.settingsOnlineMode.setAttribute('aria-checked', els.settingsOnlineMode.checked ? 'true' : 'false');
+      clearSettingsSaveError();
+    });
     els.settingsAiBaseUrl.addEventListener('input', () => {
       const s = state.settings;
       if (!s.draft) return;
@@ -3778,11 +3928,15 @@
     }
 
     bindEvents();
+    startHolidayTheme();
     renderAll();
     loadPreferences();
 
     api.onBackendStatus((status) => applyBackendStatus(status));
-    api.onWindowShown(() => maybeReloadOnShow());
+    api.onWindowShown(() => {
+      refreshHolidayTheme();
+      maybeReloadOnShow();
+    });
     if (typeof api.onOpenSettings === 'function') {
       api.onOpenSettings(() => {
         handleOpenSettingsRequest();

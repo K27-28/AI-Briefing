@@ -724,6 +724,35 @@ test('backend-manager: offline=false 时传递 BRIEFING_OFFLINE=false，默认 t
   await defaultHarness.manager.stop();
 });
 
+test('backend-manager: offlineProvider 每次启动/重试动态解析 BRIEFING_OFFLINE，异常时回退静态值', async () => {
+  let current = false;
+  const h = createHarness({
+    offline: true,
+    offlineProvider: () => current,
+  });
+  await h.manager.start();
+  assert.equal(h.spawnCalls[0].opts.env.BRIEFING_OFFLINE, 'false');
+  assert.equal(h.manager.getLastLaunchInfo().offline, false);
+
+  // 切换为离线后 retry：重新解析并注入 true
+  current = true;
+  await h.manager.retry({ force: true });
+  assert.equal(h.spawnCalls[1].opts.env.BRIEFING_OFFLINE, 'true');
+  assert.equal(h.manager.getLastLaunchInfo().offline, true);
+
+  // provider 抛错时回退静态 offline=true，不阻塞启动
+  const fallback = createHarness({
+    offline: true,
+    offlineProvider: () => {
+      throw new Error('settings store broken');
+    },
+  });
+  await fallback.manager.start();
+  assert.equal(fallback.spawnCalls[0].opts.env.BRIEFING_OFFLINE, 'true');
+  assert.equal(fallback.manager.getLastLaunchInfo().offline, true);
+  await fallback.manager.stop();
+});
+
 test('backend-manager: promptPath 始终以绝对路径传给子进程，不被原始环境变量覆盖', async () => {
   const previousPrompt = process.env.BRIEFING_LLM_PROMPT_PATH;
   const previousApiKey = process.env.BRIEFING_LLM_API_KEY;
