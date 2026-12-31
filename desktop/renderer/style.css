@@ -323,31 +323,19 @@ button {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  min-height: 24px;
+  min-height: 28px;
 }
 
-.masthead-kicker {
-  margin: 0;
+.masthead-brand {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   min-width: 0;
-  overflow: hidden;
-  color: var(--color-clay-text);
-  font-family: var(--font-mono);
-  font-size: var(--text-2xs);
-  font-weight: var(--weight-medium);
-  line-height: 1.5;
-  letter-spacing: 0.13em;
-  text-transform: uppercase;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-.masthead-sep {
-  margin: 0 2px;
-  color: var(--color-text-faint);
 }
 
 .masthead-actions {
   display: flex;
+  flex: none;
   align-items: center;
   gap: 2px;
   -webkit-app-region: no-drag;
@@ -393,16 +381,9 @@ button {
   height: 15px;
 }
 
-.masthead-main {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 12px;
-  margin-top: 3px;
-}
-
 .brand-title {
   flex: none;
+  margin: 0;
   color: var(--color-text);
   font-family: var(--font-serif);
   font-size: 23px;
@@ -410,20 +391,6 @@ button {
   line-height: 1.2;
   letter-spacing: 0.005em;
   white-space: nowrap;
-}
-
-.brand-subtitle {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--color-text-muted);
-  font-family: var(--font-sans);
-  font-size: var(--text-sm);
-  font-weight: var(--weight-regular);
-  line-height: 1.5;
-  letter-spacing: 0.01em;
-  text-align: right;
-  white-space: nowrap;
-  text-overflow: ellipsis;
 }
 
 /* 内容区：纵向滚动 */
@@ -1524,11 +1491,6 @@ button {
   height: 21px;
 }
 
-.empty-kicker {
-  margin-bottom: 7px;
-  color: var(--color-text-faint);
-}
-
 .empty-title {
   margin-bottom: 8px;
   color: var(--color-text);
@@ -2375,6 +2337,12 @@ button {
 
 .settings-section-eyebrow {
   margin: 0;
+  color: var(--color-text);
+  font-family: var(--font-sans);
+  font-size: var(--text-base);
+  font-weight: var(--weight-semibold);
+  letter-spacing: 0.02em;
+  text-transform: none;
 }
 
 .settings-field {
@@ -3044,13 +3012,6 @@ button {
   .settings-topics {
     grid-template-columns: minmax(0, 1fr);
   }
-}
-
-.settings-effect-hint {
-  margin: 4px 0 10px;
-  font-size: var(--text-2xs);
-  line-height: 1.5;
-  color: var(--color-text-muted);
 }
 
 .settings-mode-effective {

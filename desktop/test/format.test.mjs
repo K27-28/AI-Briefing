@@ -653,11 +653,11 @@ test('formatAiKeyStatus: 未配置/已保存/环境变量/无法解密/待清除
     envKeyName: '',
     pendingClear: false,
   });
-  assert.equal(saved.text, '已保存（加密存储），输入新值可替换');
+  assert.equal(saved.text, '已保存（加密）');
   assert.equal(saved.tone, 'saved');
   assert.equal(saved.canClear, true);
   assert.equal(saved.hasUsableKey, true);
-  assert.equal(saved.placeholder, '已保存（加密存储），输入新值可替换');
+  assert.equal(saved.placeholder, '已保存（加密），输入新值可替换');
 
   const env = F.formatAiKeyStatus({
     source: 'env:BRIEFING_LLM_API_KEY',
@@ -666,14 +666,14 @@ test('formatAiKeyStatus: 未配置/已保存/环境变量/无法解密/待清除
     encryptionAvailable: true,
     envKeyName: '',
   });
-  assert.equal(env.text, '由环境变量 BRIEFING_LLM_API_KEY 提供覆盖');
+  assert.equal(env.text, '由环境变量 BRIEFING_LLM_API_KEY 提供');
   assert.equal(env.tone, 'env');
   assert.equal(env.envProvided, true);
   assert.equal(env.envKeyName, 'BRIEFING_LLM_API_KEY');
   assert.equal(env.hasUsableKey, true);
   assert.equal(env.canClear, false);
   assert.match(env.placeholder, /BRIEFING_LLM_API_KEY/);
-  assert.match(env.detail, /不会影响环境变量 Key/);
+  assert.match(env.detail, /清除应用内 Key 不影响它/);
 
   const envDeepSeek = F.formatAiKeyStatus({
     source: 'env:DEEPSEEK_API_KEY',
@@ -681,7 +681,7 @@ test('formatAiKeyStatus: 未配置/已保存/环境变量/无法解密/待清除
     hasSavedKey: false,
     encryptionAvailable: true,
   });
-  assert.equal(envDeepSeek.text, '由环境变量 DEEPSEEK_API_KEY 提供覆盖');
+  assert.equal(envDeepSeek.text, '由环境变量 DEEPSEEK_API_KEY 提供');
   assert.equal(envDeepSeek.envKeyName, 'DEEPSEEK_API_KEY');
 
   const envAndSaved = F.formatAiKeyStatus({
@@ -691,9 +691,9 @@ test('formatAiKeyStatus: 未配置/已保存/环境变量/无法解密/待清除
     encryptionAvailable: true,
     envKeyName: 'BRIEFING_LLM_API_KEY',
   });
-  assert.equal(envAndSaved.text, '由环境变量 BRIEFING_LLM_API_KEY 提供覆盖');
+  assert.equal(envAndSaved.text, '由环境变量 BRIEFING_LLM_API_KEY 提供');
   assert.equal(envAndSaved.canClear, true);
-  assert.match(envAndSaved.detail, /清除应用内保存的 Key 不会影响环境变量 Key/);
+  assert.match(envAndSaved.detail, /环境变量优先；清除应用内 Key 不影响它/);
 
   const undecryptable = F.formatAiKeyStatus({
     source: 'none',
@@ -701,7 +701,7 @@ test('formatAiKeyStatus: 未配置/已保存/环境变量/无法解密/待清除
     hasSavedKey: true,
     encryptionAvailable: true,
   });
-  assert.equal(undecryptable.text, '已保存的 API Key 无法解密，请重新输入');
+  assert.equal(undecryptable.text, '已保存的 Key 无法解密，请重新输入');
   assert.equal(undecryptable.tone, 'error');
   assert.equal(undecryptable.canClear, true);
   assert.equal(undecryptable.hasUsableKey, false);
@@ -712,7 +712,7 @@ test('formatAiKeyStatus: 未配置/已保存/环境变量/无法解密/待清除
     hasSavedKey: true,
     encryptionAvailable: true,
   });
-  assert.equal(undecryptableWithEnv.text, '由环境变量 BRIEFING_LLM_API_KEY 提供覆盖');
+  assert.equal(undecryptableWithEnv.text, '由环境变量 BRIEFING_LLM_API_KEY 提供');
   assert.match(undecryptableWithEnv.detail, /无法解密/);
   assert.equal(undecryptableWithEnv.hasUsableKey, true);
 
@@ -736,7 +736,7 @@ test('formatAiKeyStatus: 未配置/已保存/环境变量/无法解密/待清除
     pendingClear: true,
   });
   assert.equal(pendingClearEnv.text, '已标记清除，保存后生效');
-  assert.match(pendingClearEnv.detail, /仍会提供 Key/);
+  assert.match(pendingClearEnv.detail, /仍提供 Key/);
 
   const unavailable = F.formatAiKeyStatus({
     source: 'none',
@@ -744,7 +744,7 @@ test('formatAiKeyStatus: 未配置/已保存/环境变量/无法解密/待清除
     hasSavedKey: false,
     encryptionAvailable: false,
   });
-  assert.equal(unavailable.text, '当前系统无法安全加密保存 API Key，请配置环境变量或稍后重试');
+  assert.equal(unavailable.text, '系统无法安全加密保存 Key，请配置环境变量或稍后重试');
   assert.equal(unavailable.tone, 'warn');
   assert.equal(unavailable.showEncryptionWarning, true);
   assert.equal(unavailable.hasUsableKey, false);
@@ -761,16 +761,16 @@ test('formatEnvOverrideNotice: 仅被环境变量覆盖的字段返回固定提�
   const overrides = { enabled: true, baseUrl: true, model: false, timeoutMs: true };
   assert.equal(
     F.formatEnvOverrideNotice(overrides, 'enabled'),
-    '当前由环境变量 BRIEFING_LLM_ENABLED 覆盖，设置页修改在移除该环境变量前不生效',
+    '由环境变量 BRIEFING_LLM_ENABLED 覆盖，移除前不生效',
   );
   assert.equal(
     F.formatEnvOverrideNotice(overrides, 'baseUrl'),
-    '当前由环境变量 BRIEFING_LLM_BASE_URL 覆盖，设置页修改在移除该环境变量前不生效',
+    '由环境变量 BRIEFING_LLM_BASE_URL 覆盖，移除前不生效',
   );
   assert.equal(F.formatEnvOverrideNotice(overrides, 'model'), '');
   assert.equal(
     F.formatEnvOverrideNotice(overrides, 'timeoutMs'),
-    '当前由环境变量 BRIEFING_LLM_TIMEOUT_MS 覆盖，设置页修改在移除该环境变量前不生效',
+    '由环境变量 BRIEFING_LLM_TIMEOUT_MS 覆盖，移除前不生效',
   );
   assert.equal(F.formatEnvOverrideNotice(overrides, 'unknown'), '');
   assert.equal(F.formatEnvOverrideNotice(null, 'baseUrl'), '');
@@ -778,8 +778,7 @@ test('formatEnvOverrideNotice: 仅被环境变量覆盖的字段返回固定提�
 });
 
 test('formatOfflineNoticeText: 按默认/环境变量/外部后端/待重启状态区分离线提示', () => {
-  const defaultText =
-    '当前离线模式：AI 摘要仅在线采集时调用；设置会保存，在上方开启在线模式并保存后自动重启本地服务生效。';
+  const defaultText = '离线模式：AI 摘要仅在在线采集时生效。';
   assert.equal(F.formatOfflineNoticeText({}), defaultText);
   assert.equal(F.formatOfflineNoticeText(null), defaultText);
   assert.equal(F.formatOfflineNoticeText(undefined), defaultText);
@@ -797,7 +796,7 @@ test('formatOfflineNoticeText: 按默认/环境变量/外部后端/待重启状�
       externalBackend: false,
       offlineSetting: { envOverride: true, pendingRestart: false, target: true },
     }),
-    '当前由环境变量 BRIEFING_OFFLINE 强制离线：AI 摘要仅在线采集时调用；设置会保存，移除或调整该环境变量并重启应用后生效。',
+    '由 BRIEFING_OFFLINE 强制离线；调整环境变量并重启应用后生效。',
   );
   assert.equal(
     F.formatOfflineNoticeText({
@@ -823,7 +822,7 @@ test('formatOfflineNoticeText: 按默认/环境变量/外部后端/待重启状�
       externalBackend: false,
       offlineSetting: { envOverride: true, pendingRestart: false, target: true, backendStopped: true },
     }),
-    '本地服务未运行：AI 摘要仅在线采集时调用；设置已保存，请重新保存设置重试重启本地服务。',
+    '本地服务未运行：AI 摘要仅在线采集时调用；请重新保存设置重试重启本地服务。',
     '后端停止时离线提示不得再说当前离线模式',
   );
   assert.equal(
@@ -832,7 +831,7 @@ test('formatOfflineNoticeText: 按默认/环境变量/外部后端/待重启状�
       externalBackend: false,
       offlineSetting: { envOverride: false, pendingRestart: false, target: true, backendStopped: true },
     }),
-    '本地服务未运行：AI 摘要仅在线采集时调用；设置已保存，请重新保存设置重试重启本地服务。',
+    '本地服务未运行：AI 摘要仅在线采集时调用；请重新保存设置重试重启本地服务。',
   );
   assert.equal(
     F.formatOfflineNoticeText({
@@ -840,7 +839,7 @@ test('formatOfflineNoticeText: 按默认/环境变量/外部后端/待重启状�
       externalBackend: false,
       offlineSetting: { envOverride: false, pendingRestart: true, target: false },
     }),
-    '当前实际仍为离线模式：已保存为在线模式但本地服务尚未切换生效；请重新保存设置并重试重启本地服务（若仍失败可重启应用）。',
+    '已保存为在线模式，待重启本地服务生效。',
   );
   // pendingRestart 但目标为离线时（实际在线，离线提示本不显示）回退默认文案
   assert.equal(
@@ -875,7 +874,7 @@ test('formatOfflineNoticeText: 外部后端与后端停止/未知生效状态不
     offline: true,
     offlineSetting: { backendStopped: true, pendingRestart: true, target: true },
   });
-  assert.equal(stoppedText, '本地服务未运行：AI 摘要仅在线采集时调用；设置已保存，请重新保存设置重试重启本地服务。');
+  assert.equal(stoppedText, '本地服务未运行：AI 摘要仅在线采集时调用；请重新保存设置重试重启本地服务。');
   assert.equal(stoppedText.includes('当前离线模式'), false);
   assert.equal(stoppedText.includes('当前实际仍为离线模式'), false);
 });

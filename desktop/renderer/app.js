@@ -310,15 +310,6 @@
     setFooter(chrome.status, chrome.tone);
   }
 
-  function updateHeaderSubtitle() {
-    const briefing = state.latest && state.latest.briefing;
-    if (briefing && typeof briefing === 'object') {
-      els.headerSubtitle.textContent = `${F.slotLabel(briefing.slot)} · ${F.formatDateCn(briefing.date)}`;
-    } else {
-      els.headerSubtitle.textContent = '你的每日信息速览';
-    }
-  }
-
   // -------------------------------------------------------------------------
   // 内容偏好（首次使用引导、后续调整、点击记录）
   // -------------------------------------------------------------------------
@@ -467,7 +458,7 @@
     if (saved.length > 0) state.preferences.selected = new Set(saved);
     state.preferences.onboarded = true;
     closePreferencesModal();
-    showToast('内容偏好已保存，将在下次生成简报时生效', 'success');
+    showToast('内容偏好已保存，下次生成生效', 'success');
   }
 
   function recordNewsClick(item) {
@@ -825,7 +816,7 @@
 
   function buildClearHistoryConfirmText(count) {
     const n = typeof count === 'number' && Number.isFinite(count) && count > 0 ? Math.floor(count) : 0;
-    return `将永久删除本机全部 ${n} 条点击记录（interactions.jsonl），删除后无法恢复；已选话题不受影响。`;
+    return `将删除全部 ${n} 条点击记录，且无法恢复。`;
   }
 
   function renderSettingsClickStats() {
@@ -858,13 +849,10 @@
     if (!ai) return '';
     const overrides = ai.overrides || {};
     if (overrides[field] === true) {
-      const base = F.formatEnvOverrideNotice(overrides, field);
-      return `${base}（当前生效值：${effectiveText}）`;
+      return `${F.formatEnvOverrideNotice(overrides, field)}（当前：${effectiveText}）`;
     }
-    if (ai.sources && ai.sources[field] === 'settings') {
-      return `当前生效值来自设置页：${effectiveText}`;
-    }
-    return `当前使用默认值：${effectiveText}`;
+    // 默认值/设置页值已直接显示在输入框中，不再重复说明。
+    return '';
   }
 
   function renderSettingsOverrides() {
@@ -885,29 +873,29 @@
   }
 
   function formatSettingsWarning(code) {
-    if (code === 'corrupt') return '设置文件已损坏，已回退默认值';
-    if (code === 'unsupported-version') return '设置文件版本不受支持，已回退默认值';
+    if (code === 'corrupt') return '设置文件损坏，已回退默认';
+    if (code === 'unsupported-version') return '设置文件版本不支持，已回退默认';
     return code;
   }
 
   function formatEnvWarning(code) {
     if (code === 'IGNORED_ENV:BRIEFING_LLM_ENABLED') {
-      return '环境变量 BRIEFING_LLM_ENABLED 的值无效，已忽略并使用设置页/默认值';
+      return 'BRIEFING_LLM_ENABLED 无效，已忽略';
     }
     if (code === 'INVALID_ENV:BRIEFING_LLM_BASE_URL') {
-      return '环境变量 BRIEFING_LLM_BASE_URL 的值无效：测试连接会被拒绝，且不会回退到默认地址';
+      return 'BRIEFING_LLM_BASE_URL 无效：测试连接会被拒绝且不回退默认';
     }
     if (code === 'INVALID_ENV:BRIEFING_LLM_MODEL') {
-      return '环境变量 BRIEFING_LLM_MODEL 的值无效：测试连接会被拒绝';
+      return 'BRIEFING_LLM_MODEL 无效：测试连接会被拒绝';
     }
     if (code === 'IGNORED_ENV:BRIEFING_LLM_TIMEOUT_MS') {
-      return '环境变量 BRIEFING_LLM_TIMEOUT_MS 的值无效，已忽略并使用设置页/默认值';
+      return 'BRIEFING_LLM_TIMEOUT_MS 无效，已忽略';
     }
     if (code.startsWith('IGNORED_ENV:')) {
-      return `环境变量 ${code.slice('IGNORED_ENV:'.length)} 的值无效，已忽略`;
+      return `${code.slice('IGNORED_ENV:'.length)} 无效，已忽略`;
     }
     if (code.startsWith('INVALID_ENV:')) {
-      return `环境变量 ${code.slice('INVALID_ENV:'.length)} 的值无效`;
+      return `${code.slice('INVALID_ENV:'.length)} 无效`;
     }
     return code;
   }
@@ -929,9 +917,7 @@
     );
     show(els.settingsExternalNotice, ai.externalBackend === true);
     const warning = typeof ai.settingsWarning === 'string' ? ai.settingsWarning.trim() : '';
-    els.settingsAiSettingsWarningText.textContent = warning
-      ? `设置文件提示：${formatSettingsWarning(warning)}`
-      : '';
+    els.settingsAiSettingsWarningText.textContent = warning ? formatSettingsWarning(warning) : '';
     show(els.settingsAiSettingsWarning, Boolean(warning));
     const envWarnings = Array.isArray(ai.warnings) ? ai.warnings.map((code) => formatEnvWarning(code)) : [];
     els.settingsAiEnvWarningText.textContent = envWarnings.join('；');
@@ -1009,31 +995,24 @@
     if (external) {
       // 外部后端实际运行模式由外部服务管理，桌面端仅保存本机偏好，不声称“当前生效”。
       els.settingsModeEffective.textContent =
-        '当前为外部后端模式：桌面端不管理其运行模式，以下开关仅保存本机偏好，修改后需自行重启外部服务生效';
+        '外部后端模式：桌面端不管理运行模式，以下开关仅保存偏好，修改后需重启外部服务生效';
       els.settingsOnlineModeOverride.textContent = '';
       show(els.settingsOnlineModeOverride, false);
       return;
     }
-    const effectiveLabel = setting.effective ? '离线模式' : '在线模式';
-    const sourceLabel = setting.envOverride
-      ? '由环境变量 BRIEFING_OFFLINE 覆盖'
-      : setting.source === 'settings'
-        ? '来自设置页保存值'
-        : '使用默认值';
+    const effectiveLabel = setting.effective ? '离线' : '在线';
+    const sourceLabel = setting.envOverride ? '环境变量' : setting.source === 'settings' ? '设置页' : '默认';
     if (setting.backendStopped === true) {
-      const targetLabel = setting.target === false ? '在线模式' : '离线模式';
-      els.settingsModeEffective.textContent =
-        `本地服务未运行：已保存为${targetLabel}，尚未重启生效；请重新保存设置重试重启本地服务`;
+      const targetLabel = setting.target === false ? '在线' : '离线';
+      els.settingsModeEffective.textContent = `本地服务未运行：已保存为${targetLabel}，请重新保存设置重试重启本地服务`;
     } else if (setting.pendingRestart) {
-      const targetLabel = setting.target === false ? '在线模式' : '离线模式';
-      els.settingsModeEffective.textContent =
-        `当前生效：${effectiveLabel}；已保存为${targetLabel}，但本地服务尚未切换生效，请重新保存设置并重试重启本地服务`;
+      const targetLabel = setting.target === false ? '在线' : '离线';
+      els.settingsModeEffective.textContent = `当前：${effectiveLabel} · 已保存为${targetLabel}，待重启本地服务`;
     } else {
-      els.settingsModeEffective.textContent = `当前生效：${effectiveLabel}（${sourceLabel}）`;
+      els.settingsModeEffective.textContent = `当前：${effectiveLabel}（${sourceLabel}）`;
     }
     if (setting.envOverride) {
-      els.settingsOnlineModeOverride.textContent =
-        `当前由环境变量 BRIEFING_OFFLINE 覆盖（生效值：${effectiveLabel}）；设置页修改在移除该环境变量前不生效`;
+      els.settingsOnlineModeOverride.textContent = '由环境变量 BRIEFING_OFFLINE 覆盖，移除前不生效';
       show(els.settingsOnlineModeOverride, true);
     } else {
       els.settingsOnlineModeOverride.textContent = '';
@@ -2025,10 +2004,7 @@
             ? apply.message.trim()
             : '设置已保存';
       } else if (apply.state === 'unchanged') {
-        message =
-          data.preferencesChanged === true
-            ? '设置已保存，内容偏好将在下次生成简报时生效'
-            : '设置已保存';
+        message = data.preferencesChanged === true ? '内容偏好已保存，下次生成生效' : '设置已保存';
       }
       closeSettingsPanel({ restoreFocus: true });
       showToast(message, 'success');
@@ -2081,7 +2057,6 @@
     renderBriefing();
     renderTodos();
     renderFooter();
-    updateHeaderSubtitle();
   }
 
   function applyBackendStatus(status) {
@@ -2244,7 +2219,6 @@
       state.loadedOnce = true;
       renderBriefing();
       renderFooter();
-      updateHeaderSubtitle();
       manageAutoPoll();
     } else if (isBackendDownError(res.error)) {
       enterFatalFromError(res.error);
@@ -2543,20 +2517,6 @@
     els.sourcesList.append(fragment);
   }
 
-  /** 保留空状态 kicker 的“英文主标签 + 中文辅助 span”结构（与初始模板一致）。 */
-  function setKickerText(element, text) {
-    const value = String(text || '');
-    const separator = value.indexOf(' / ');
-    if (separator < 0) {
-      element.textContent = value;
-      return;
-    }
-    element.replaceChildren(
-      document.createTextNode(`${value.slice(0, separator)} `),
-      createEl('span', '', value.slice(separator + 1)),
-    );
-  }
-
   function renderEmptyView(latest, mode) {
     show(els.briefingView, false);
     show(els.emptyView, true);
@@ -2564,7 +2524,6 @@
     const attempt = latest.last_attempt && typeof latest.last_attempt === 'object' ? latest.last_attempt : null;
     let iconName = 'inbox';
     let dangerIcon = false;
-    let kickerText = 'NO BRIEFING / 暂无简报';
     let title = '暂无简报';
     let detail = '';
     let errorText = '';
@@ -2573,26 +2532,23 @@
     if (mode.mode === 'first-failed') {
       iconName = 'alert';
       dangerIcon = true;
-      kickerText = 'GENERATION FAILED / 首次生成失败';
       title = '首次生成失败';
-      detail = '还没有可展示的简报内容。可以点击下方“立即刷新”重新生成。';
+      detail = '点击下方“立即刷新”重新生成。';
       const error = mode.error || (attempt && attempt.error) || '';
       errorText = error ? `失败原因：${error}` : '最近一次生成未能完成。';
     } else if (mode.mode === 'generating') {
       iconName = 'inbox';
-      kickerText = 'GENERATING / 正在生成';
       title = '正在生成简报…';
-      detail = '首份简报正在生成，完成后会自动显示在这里。';
+      detail = '完成后会自动显示在这里。';
       generatingText = F.generationStatusText(mode.attemptStatus);
     } else {
       iconName = 'inbox';
       title = '暂无简报';
-      detail = '还没有生成过简报。点击下方“立即刷新”，生成第一份简报。';
+      detail = '点击下方“立即刷新”生成第一份简报。';
     }
 
     els.emptyIcon.replaceChildren(createIcon(iconName));
     els.emptyIcon.classList.toggle('danger', dangerIcon);
-    setKickerText(els.emptyKicker, kickerText);
     els.emptyTitle.textContent = title;
     els.emptyDetail.textContent = detail;
 
@@ -3344,7 +3300,6 @@
     els.app = byId('app');
     els.settingsButton = byId('settings-button');
     els.hideButton = byId('hide-button');
-    els.headerSubtitle = byId('header-subtitle');
     els.holidayBadge = byId('holiday-badge');
     els.content = byId('content');
     els.startupState = byId('startup-state');
@@ -3383,7 +3338,6 @@
 
     els.emptyView = byId('empty-view');
     els.emptyIcon = byId('empty-icon');
-    els.emptyKicker = byId('empty-kicker');
     els.emptyTitle = byId('empty-title');
     els.emptyDetail = byId('empty-detail');
     els.emptyError = byId('empty-error');

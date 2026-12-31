@@ -50,17 +50,17 @@ node node_modules/electron/install.js
   `#settings-modal`（`role="dialog"`、`aria-modal`、`aria-labelledby`/`aria-describedby`）为单列滚动 + 吸底操作栏，打开时 `#app` 设为 `inert`、
   焦点陷阱、Esc 按“内联确认 > 放弃修改确认 > 关闭面板”顺序处理且不触发隐藏窗口。面板打开期间主进程暂停失焦自动隐藏（便于切换到密码管理器复制 Key）；
   显式隐藏/关闭窗口时主进程推送 `settings:close` 强制关闭面板并丢弃草稿/新输入 Key、取消在途测试连接。打开设置时先取消在途语音识别。
-- **生效方式提示**：三个分区顶部以 `.settings-effect-hint` 明确标出生效方式——内容偏好“立即生效”（下次生成简报时读取）；运行模式“保存后如模式变化自动重启本地服务”；AI 摘要“在线模式保存后自动重启本地服务，离线模式仅保存”。运行模式分区底部与文档同时说明端口、数据目录、代理等启动期参数仍由环境变量控制、修改后需重启整个应用。
+- **精简文案**：设置页与主卡片遵循高度凝练原则——报头仅保留品牌标题 `AI 简报`、节日徽标与设置/隐藏按钮（移除顶部 `AI BRIEFING / 每日简报` kicker 与右上角重复的 `手动刷新·日期` 副标题）；`今日要点` 不再带英文 `THE BRIEF`；天气、空状态与设置分区标题去除装饰性英文；设置项说明压缩为 1 句直接提示，默认/设置页值不再重复显示来源行（仅环境变量覆盖时显示来源提示），各分区顶部不再重复长篇“生效方式”段落（在线模式帮助内保留一句“模式变化保存后自动重启本地服务”，端口/数据目录/代理仍由环境变量并重启应用修改）。
 - **内容偏好**：话题复选（复用同一 `topicCatalog`/校验；空选保存不发 IPC、行内提示“请至少选择一项内容偏好”并聚焦）、恢复默认话题（确认，默认焦点在取消）、
   点击个性化开关、点击记录条数/字节数/最近时间（主进程只返回统计，不回传明细）、清空点击历史（确认文案含条数与不可恢复提示、默认焦点在取消；
   幂等删除 `interactions.jsonl`，不影响 `preferences.json`/`onboarded`，成功后 toast“点击历史已清空”）、只读数据目录与文件名、隐私说明。
-  保存内容偏好不重启后端，toast 提示“将在下次生成简报时生效”。
-- **运行模式（离线/在线）**：`RUNTIME` 分区提供“在线模式”开关（`#settings-online-mode`），默认离线（fixture 演示数据）。开关状态对应 `settings.json` 的 `offline`（`true`=离线）。保存时如**有效运行模式**发生变化（在线↔离线），主进程写入 `settings.json` 并调用 `backendManager.retry({ force: true })` 重启本地 Java 服务，`BackendManager` 每次启动/重启通过 `offlineProvider` 动态解析并注入 `BRIEFING_OFFLINE=true/false`（切换回离线同样重启以回到 fixture）；仅保存模式偏好但有效模式未变化时不重启。
-  分区显示“当前生效：离线/在线模式（使用默认值/来自设置页保存值/由环境变量 BRIEFING_OFFLINE 覆盖）”；**实际生效模式以最近一次 Java 后端就绪时的模式为准**（主进程在后端 `ready` 时把 `BackendManager` 的 `launchInfo.offline` 传给 `SettingsService.markBackendReady`，不重新读取可能已变更的设置目标），保存成功但因生成竞态未切换时显示“当前生效：离线模式；已保存为在线模式，但本地服务尚未切换生效，请重新保存设置并重试重启本地服务”。主进程在后端状态变为 `stopped`/`failed`（含重启失败停掉旧后端）时调用 `SettingsService.markBackendStopped()`，失效已生效 LLM 指纹并记录 `backendStopped`：此后视图 `offlineSetting` 返回 `backendStopped=true`、`pendingRestart=true`、`effectiveKnown=false`，状态文案改为“本地服务未运行：已保存为…，尚未重启生效；请重新保存设置重试重启本地服务”，不再声称“当前生效：离线模式”，且之后任何保存（切回原模式、仅改偏好、相同配置）都会强制 `retry({force:true})` 重启本地服务而不能返回 unchanged；正常重启的 `starting` 不标记停止，成功 `ready` 后由 `markBackendReady` 清除 `backendStopped`/`pendingRestart` 并恢复指纹。初始尚未观测到 ready 时保持 `backendStopped=false`、`effectiveKnown=true` 的回退视图。外部后端不跟踪实际生效/待重启（`pendingRestart`/`backendStopped` 恒为 false，`effectiveKnown=false` 且 `externalBackend=true`），界面不显示桌面端推算的“当前生效：离线/在线模式”，而明确提示“当前为外部后端模式：桌面端不管理其运行模式，以下开关仅保存本机偏好，修改后需自行重启外部服务生效”，并隐藏 `#settings-online-mode-override`（不声称桌面端推算生效值）与 `#settings-offline-notice`（仅保留 `#settings-external-notice`），`formatOfflineNoticeText` 对本地后端停止返回“本地服务未运行…”重启提示、对外部后端返回空串。环境变量 `BRIEFING_OFFLINE` 非空时优先于设置页并显示覆盖提示，此时开关修改仍写入 `settings.json` 但不生效也不触发重启，移除环境变量后生效。外部后端模式不重启并返回 `external-not-applied`，提示自行重启外部服务。生成任务进行中且切换会重启本地服务时阻止模式/AI 保存（内容偏好仍保存），写入后重启前再次复核。
+  保存内容偏好不重启后端，toast 提示“内容偏好已保存，下次生成生效”。
+- **运行模式（离线/在线）**：`运行模式` 分区提供“在线模式”开关（`#settings-online-mode`），默认离线（fixture 演示数据）。开关状态对应 `settings.json` 的 `offline`（`true`=离线）。保存时如**有效运行模式**发生变化（在线↔离线），主进程写入 `settings.json` 并调用 `backendManager.retry({ force: true })` 重启本地 Java 服务，`BackendManager` 每次启动/重启通过 `offlineProvider` 动态解析并注入 `BRIEFING_OFFLINE=true/false`（切换回离线同样重启以回到 fixture）；仅保存模式偏好但有效模式未变化时不重启。
+  分区简明显示 `当前：离线/在线（默认/设置页/环境变量）`；**实际生效模式以最近一次 Java 后端就绪时的模式为准**（主进程在后端 `ready` 时把 `BackendManager` 的 `launchInfo.offline` 传给 `SettingsService.markBackendReady`，不重新读取可能已变更的设置目标），保存成功但因生成竞态/重启失败未切换时显示 `当前：离线 · 已保存为在线，待重启本地服务`，再次保存相同模式会重新触发重启而不会误判 unchanged。主进程在后端状态变为 `stopped`/`failed`（含重启失败停掉旧后端）时调用 `SettingsService.markBackendStopped()`，失效已生效 LLM 指纹并记录 `backendStopped`：此后视图 `offlineSetting` 返回 `backendStopped=true`、`pendingRestart=true`、`effectiveKnown=false`，状态文案为 `本地服务未运行：已保存为…，请重新保存设置重试重启本地服务`，不再声称“当前生效”，且之后任何保存（切回原模式、仅改偏好、相同配置）都会强制 `retry({force:true})` 重启本地服务而不能返回 unchanged；正常重启的 `starting` 不标记停止，成功 `ready` 后由 `markBackendReady` 清除 `backendStopped`/`pendingRestart` 并恢复指纹。初始尚未观测到 ready 时保持 `backendStopped=false`、`effectiveKnown=true` 的回退视图。外部后端不跟踪实际生效/待重启（`pendingRestart`/`backendStopped` 恒为 false，`effectiveKnown=false` 且 `externalBackend=true`），界面不显示桌面端推算的离线/在线，而明确提示 `外部后端模式：桌面端不管理运行模式，以下开关仅保存偏好，修改后需重启外部服务生效`，并隐藏 `#settings-online-mode-override` 与 `#settings-offline-notice`（仅保留 `#settings-external-notice`），`formatOfflineNoticeText` 对本地后端停止返回 `本地服务未运行：AI 摘要仅在线采集时调用；请重新保存设置重试重启本地服务。`、对外部后端返回空串。环境变量 `BRIEFING_OFFLINE` 非空时优先于设置页并显示 `由环境变量 BRIEFING_OFFLINE 覆盖，移除前不生效`，此时开关修改仍写入 `settings.json` 但不生效也不触发重启，移除环境变量后生效。外部后端模式不重启并返回 `external-not-applied`，提示自行重启外部服务。生成任务进行中且切换会重启本地服务时阻止模式/AI 保存（内容偏好仍保存），写入后重启前再次复核。
 - **AI 自动摘要**：启用开关、Base URL（默认 `https://api.deepseek.com`，自动追加 `/chat/completions`；仅 HTTPS，回环 HTTP 例外与 Java
   `OpenAiCompatibleClient` 规则一致；拒绝 userinfo/查询串/片段/控制字符/超长）、模型名（默认 `deepseek-chat`，≤128 字符）、
   API Key（`type=password`、`autocomplete=new-password`、永不回显/预填；显隐切换只作用于当前新输入；可清除已保存 Key，需确认，保存后生效）、
-  高级超时（1000–120000ms 整数，默认 20000）、只读端点预览；每个字段下方显示当前生效值来源（`当前使用默认值：…` / `当前生效值来自设置页：…` / `当前由环境变量 X 覆盖（当前生效值：…）`），非法环境变量在 AI 分区顶部以 `role=status` 警告提示。所有校验在渲染层行内提示且主进程为准。
+  高级超时（1000–120000ms 整数，默认 20000）、只读端点预览；默认/设置页值不再重复显示来源行，仅在环境变量覆盖时显示 `由环境变量 X 覆盖，移除前不生效（当前：…）`，非法环境变量在 AI 分区顶部以 `role=status` 警告提示。所有校验在渲染层行内提示且主进程为准。
 - **测试连接**：使用当前表单草稿（Base URL/模型/超时/新输入 Key；Key 为空时回退当前有效 Key：环境变量优先，其次已保存 Key）；
   对**未被用户编辑**（仍等于设置页保存值/默认值）且被环境变量覆盖的字段，主进程按合并后的生效值请求，避免把环境变量 Key 发往设置页里的默认端点；用户显式修改后的草稿优先；传入草稿 Key 时不会解密已保存密文；
   主进程 `lib/llm-connection-tester.js` 仅发送 `POST <base>/chat/completions`、`stream:false`、`max_tokens:1` 的合成 `ping` 消息；
@@ -91,7 +91,7 @@ node node_modules/electron/install.js
   | 超时 | `BRIEFING_LLM_TIMEOUT_MS`（正整数） | `settings.json`（1000–120000） | `20000` |
   | 离线/在线 | `BRIEFING_OFFLINE`（非空即覆盖：仅显式 `false` 忽略大小写/空白表示在线，其它非空值均离线） | `settings.json` 的 `offline`（设置页“在线模式”开关，默认 `true` 离线） | 离线 |
 
-  设置页返回 `sources`/`overrides`/`warnings`，UI 每字段展示生效值来源与当前生效值，环境变量非法时显示可读警告；测试连接与子进程启动都以合并后的有效配置为准（测试连接对未编辑字段使用生效值，已编辑草稿优先）。环境变量 Key 不会被复制到密文文件，
+  设置页返回 `sources`/`overrides`/`warnings`，UI 仅在字段被环境变量覆盖时展示来源与当前生效值，环境变量非法时显示简短可读警告；测试连接与子进程启动都以合并后的有效配置为准（测试连接对未编辑字段使用生效值，已编辑草稿优先）。环境变量 Key 不会被复制到密文文件，
   清除已保存 Key 不影响环境变量 Key。
 - **IPC / preload 边界**：新增 `settings:get`、`settings:save`、`settings:testAiConnection`、`settings:clearClickHistory`、`settings:setPanelOpen`
   与主进程推送 `settings:open`/`settings:close`；`window.briefing` 仅新增 `getSettings`/`saveSettings`/`testAiConnection`/`clearClickHistory`/
@@ -109,9 +109,9 @@ node node_modules/electron/install.js
 
 - **主题与版面（420×680 无边框置顶卡片）**：暖象牙纸面 `#F7F5EF` + 近白 tonal surface `#FCFBF8` + hairline 边框 `#D8D4C9` + 8–14px 柔和圆角；
   不用渐变按钮、玻璃拟态、厚重阴影/发光或旧蓝紫配色，层级由留白、tonal surface 与发丝线建立。
-  自上而下：报头（mono eyebrow + serif 品牌标题 + 右侧日期/slot 副标题 + 克制的内容偏好/隐藏按钮，可拖拽）→ 内容区纵向滚动：
+  自上而下：报头（serif 品牌标题 + 节日徽标 + 右侧设置/隐藏按钮，可拖拽；去除顶部 kicker 与重复副标题）→ 内容区纵向滚动：
   日期/slot/生成时间 → 天气 metric strip（大号 mono 温度 + 城市/高低温/降水/AQI 三栏 hairline 分隔；不可用时显示说明）→
-  serif 关键结论（`今日要点 / THE BRIEF`）→ 晚报待办提醒 note card → 今日要闻（mono 序号/来源/时间 → serif 标题 → sans 摘要 → 内联“查看原文”）→
+  serif 关键结论（`今日要点`）→ 晚报待办提醒 note card → 今日要闻（mono 序号/来源/时间 → serif 标题 → sans 摘要 → 内联“查看原文”）→
   数据源状态（细线列表 + 状态点）→ 待办（输入框 + 麦克风语音键入按钮 + clay 添加按钮、可选的北京时间截止时间 `datetime-local` 输入与“临近截止时发送系统提醒”提示、
   截止/提醒时间展示、小复选框、内联编辑/删除）→ 固定底栏（mono 更新状态 + clay“立即刷新”按钮）。
   内联编辑同时提供文本框与 `datetime-local` 截止输入（预填当前 `due_at`），保存时只提交发生变化的字段（清空截止发送 `due_at: null`），
@@ -281,8 +281,8 @@ npm.cmd run test:smoke:packaged  # 打包产物 dist/win-unpacked 端到端冒�
   `test/ai-settings.test.mjs`（`settings.json` 默认/读写/原子写/损坏与未知版本回退/未知字段拒绝、`offline` 运行模式持久化与旧文件缺省兼容；假 `safeStorage` 加密保存/替换/清除/不可用/加密抛错/损坏密文无法解密/密钥文件头与临时文件仅密文/错误与日志不含明文 Key）、
   `test/llm-connection-tester.test.mjs`（本机 mock HTTP：请求方法/路径/Authorization/合成 ping 体/`stream:false`、200 兼容结构、401/403/404/429/5xx、其它非 2xx、超时、连接拒绝、TLS 失败、非法 JSON/结构、3xx 不跟随、响应超限、Abort 取消、错误/结果不泄露 Key/响应体/异常原文）、
   `test/settings-service.test.mjs`（聚合视图脱敏与默认/环境变量覆盖来源、`BRIEFING_LLM_ENABLED` Spring 布尔别名与非法 env 警告、环境变量覆盖时测试连接按生效 Base URL/模型/超时请求、离线保存写入偏好/settings/密文且全目录无明文 Key、在线托管保存后强制重启（`retry({force:true})`）并在重启时注入新配置/重复保存不重启、运行模式切换强制重启且重复保存不重启、环境变量 `BRIEFING_OFFLINE` 优先于设置页模式且不触发重启、模式切换生成中阻止/竞态不重启/外部后端提示/严格入参、实际生效模式与待重启视图（`pendingRestart`，按 `launchInfo.offline` 记录实际启动模式）/竞态或重启失败后再次保存重试重启/LLM 已生效指纹仅在就绪后提升（spawn 失败或生成竞态后再次保存相同 AI 配置仍重试）/外部后端不跟踪 pending 且模式切换后重复保存为 unchanged、重启失败/停止后切回原模式与仅改偏好/相同配置均强制重启并显示 `backendStopped`/`pendingRestart`/`effectiveKnown=false`（成功后清除且重复保存 unchanged）、retry 异常路径、初始未就绪与后端停止状态区分/ready 清除、外部后端不纳入停止跟踪、离线生成中仅保存 AI 不被阻止、环境变量强制离线提示/外部后端+离线保持离线优先提示、重启失败保留设置并提示、外部/离线 apply 状态、生成中阻止 AI 保存但内容偏好仍保存、重启前二次生成检查、严格入参校验失败不写文件、safeStorage 不可用/加密失败/设置保存失败返回结构化 partial 结果且非敏感字段仍保存、损坏密文+环境变量兜底/重输恢复、查看视图/草稿 Key 测试连接/回退已保存 Key 的解密次数、清空点击历史幂等、测试连接超时/校验拦截/单飞取消/面板状态校验）、
-  `test/format.test.mjs` 新增设置页纯函数（Base URL 回环规则表驱动与主进程一致、模型/超时/Key 校验文案、端点预览、点击统计/字节/Key 状态/覆盖提示文案、离线提示按默认/环境变量/外部后端/待重启/后端停止状态区分，外部后端返回空串不误报、后端停止提示“本地服务未运行”）、
-  `test/ui.test.mjs` 新增设置面板入口/模态无障碍/去重确认/运行模式分区与生效方式提示/保存载荷含 `mode`/来源与覆盖提示/样式 tokens/对比度/最小字号/`prefers-reduced-motion`/无 `innerHTML` 静态检查/外部后端不声称桌面端推算模式生效且隐藏覆盖生效值与离线提示/后端停止显示未运行与重试重启提示、`test/backend-manager.test.mjs` 新增 `llmEnvProvider` 注入/删除 Key/launchInfo 不含 Key/provider 异常降级、`offlineProvider` 每次启动/重试动态解析 `BRIEFING_OFFLINE` 与异常回退、`test/ipc-handlers.test.mjs`/`preload.test.mjs` 新增设置通道包络/来源校验/缺失服务/异常脱敏/键白名单/订阅/主进程静态检查（含托盘“设置…”、失焦隐藏暂停、safeStorage、禁止明文降级、NSIS 桌面快捷方式、有效离线模式解析与 `offlineProvider`、仅 `failed`/`stopped` 调用 `markBackendStopped` 而 `starting` 不误伤）、
+  `test/format.test.mjs` 新增设置页纯函数（Base URL 回环规则表驱动与主进程一致、模型/超时/Key 校验文案、端点预览、点击统计/字节/Key 状态/覆盖提示文案、离线提示文案精简并按默认/环境变量/外部后端/待重启/后端停止状态区分，外部后端返回空串不误报、后端停止提示“本地服务未运行”）、
+  `test/ui.test.mjs` 设置面板入口/模态无障碍/去重确认/主卡片精简（无 kicker/重复副标题/装饰英文）/运行模式分区与后端停止/外部后端提示/保存载荷含 `mode`/仅环境变量覆盖时来源提示/样式 tokens/对比度/最小字号/`prefers-reduced-motion`/无 `innerHTML` 静态检查、`test/backend-manager.test.mjs` 新增 `llmEnvProvider` 注入/删除 Key/launchInfo 不含 Key/provider 异常降级、`offlineProvider` 每次启动/重试动态解析 `BRIEFING_OFFLINE` 与异常回退、`test/ipc-handlers.test.mjs`/`preload.test.mjs` 新增设置通道包络/来源校验/缺失服务/异常脱敏/键白名单/订阅/主进程静态检查（含托盘“设置…”、失焦隐藏暂停、safeStorage、禁止明文降级、NSIS 桌面快捷方式、有效离线模式解析与 `offlineProvider`、仅 `failed`/`stopped` 调用 `markBackendStopped` 而 `starting` 不误伤）、
   到期提醒接口 `GET /api/todos/reminders/due`（带 token/无 Origin）与 `POST /api/todos/{id}/reminder-ack`（校验 ID、无 body、404 包络）、
   语音键入（`voice-input.test.mjs`：文本清洗/按码点截断/引擎 JSON 解析与错误映射/就绪事件 `onReady`/一次性临时目录创建与成功/错误/取消/超时/首删失败重试/退避定时器重试与用尽有界/PID 感知与期限遗留清理/引擎目录回退 WAV 兜底清理/taskkill `/T /F` 进程树终止与回退/取消/超时/防重入/日志与 stderr 脱敏/子进程环境白名单/真实 PowerShell 测试脚本端到端（仅 Windows）/`recognize.ps1` AST 语法解析、纯 ASCII（含 `prepare-voice.ps1` 与 fixture）、本地 sherpa-onnx 引擎、LiteralPath 且无网络调用；`format.test.mjs` 覆盖正常/追加/截断/满 500 字/低置信度提示文案与 `mergeVoiceTranscript` 拼接/容量边界；`ipc-handlers.test.mjs` 覆盖 `notifyVoiceState('listening')` 推送；`preload.test.mjs` 覆盖 `onVoiceState` 订阅）、
   界面设计静态检查（本地 WOFF2 `@font-face`/`font-display: swap`/`unicode-range`/许可文件/无远程 URL/无字体 npm 依赖、
