@@ -1895,13 +1895,17 @@ function attach(context) {
     assert(afterSave.llm.length === 0, `保存/重启本身不应触发 LLM 请求：${JSON.stringify(afterSave.llm)}`);
 
     await exec("document.getElementById('refresh-button').click()");
-    await waitFor(
+    const refreshed = await waitFor(
       '在线刷新使用设置页保存的 Base URL/模型/Key 生成成功',
       async () => {
         const snap = await readUi();
         return snap.headline === onlineHeadline && snap.refreshDisabled === false ? snap : null;
       },
       { timeoutMs: 90000, intervalMs: 200 },
+    );
+    assert(
+      refreshed.newsSources.includes('中国新闻网·要闻'),
+      `默认新闻源应显示新来源名：${JSON.stringify(refreshed.newsSources)}`,
     );
     const stats = await getJson(`${base}/__stats`);
     assert(stats.llm.length >= 1, `刷新后应调用 mock LLM：${JSON.stringify(stats)}`);
@@ -1910,8 +1914,8 @@ function attach(context) {
       `LLM 请求配置不符：${JSON.stringify(stats.llm)}`,
     );
     assert(
-      stats.rss >= 3 && stats.weather >= 2,
-      `采集 mock 调用不足：${JSON.stringify({ rss: stats.rss, weather: stats.weather })}`,
+      stats.rss === 6 && stats.weather >= 2,
+      `默认 6 源采集 mock 调用不符：${JSON.stringify({ rss: stats.rss, paths: stats.rssPaths, weather: stats.weather })}`,
     );
     const liveScan = scanDirForSecrets(process.env.BRIEFING_DATA_DIR || '', [onlineKey]);
     assert(liveScan.hits.length === 0, `数据目录不得含明文 Key：${JSON.stringify(liveScan.hits)}`);

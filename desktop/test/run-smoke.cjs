@@ -91,6 +91,10 @@ function cleanBaseEnv() {
   delete env.BRIEFING_TODO_REMINDER_LEAD_MINUTES;
   delete env.BRIEFING_VOICE_SCRIPT;
   delete env.BRIEFING_DISABLE_VOICE;
+  // 隔离宿主自定义新闻源覆盖，保证冒烟只访问本地 mock RSS。
+  for (const key of Object.keys(env)) {
+    if (key.startsWith('BRIEFING_RSS_')) delete env[key];
+  }
   // 隔离宿主 LLM/离线环境变量，保证设置页冒烟（默认值/环境变量覆盖/保存）结果确定且不接触真实 Key。
   for (const key of [
     'BRIEFING_OFFLINE',
@@ -570,7 +574,7 @@ async function scenarioRealOnline() {
   const onlineKey = 'sk-smoke-online-key-123';
   const onlineModel = 'mock-online-model';
   const onlineHeadline = '在线设置生效：摘要已更新';
-  const state = { llm: [], weather: 0, rss: 0 };
+  const state = { llm: [], weather: 0, rss: 0, rssPaths: [] };
   const mock = http.createServer((req, res) => {
     const u = new URL(req.url || '/', 'http://127.0.0.1');
     const sendJson = (status, obj) => {
@@ -596,6 +600,7 @@ async function scenarioRealOnline() {
     }
     if (req.method === 'GET' && u.pathname.startsWith('/rss-')) {
       state.rss += 1;
+      state.rssPaths.push(u.pathname);
       const name = u.pathname.slice('/rss-'.length);
       const pubDate = new Date(Date.now() - 10 * 60 * 1000).toUTCString();
       res.writeHead(200, { 'Content-Type': 'application/rss+xml; charset=utf-8' });
@@ -681,9 +686,12 @@ async function scenarioRealOnline() {
     BRIEFING_SMOKE_COLLECT_BASE: collectBase,
     BRIEFING_WEATHER_FORECAST_URL: `${collectBase}/forecast`,
     BRIEFING_WEATHER_AIR_QUALITY_URL: `${collectBase}/air-quality`,
-    BRIEFING_RSS_HN_URL: `${collectBase}/rss-hn`,
+    BRIEFING_RSS_CHINANEWS_HEADLINES_URL: `${collectBase}/rss-chinanews-headlines`,
+    BRIEFING_RSS_CHINANEWS_FINANCE_URL: `${collectBase}/rss-chinanews-finance`,
+    BRIEFING_RSS_CHINANEWS_WORLD_URL: `${collectBase}/rss-chinanews-world`,
+    BRIEFING_RSS_CHINANEWS_SOCIETY_URL: `${collectBase}/rss-chinanews-society`,
+    BRIEFING_RSS_36KR_NEWSFLASH_URL: `${collectBase}/rss-36kr-newsflash`,
     BRIEFING_RSS_SSPAI_URL: `${collectBase}/rss-sspai`,
-    BRIEFING_RSS_TECHCRUNCH_URL: `${collectBase}/rss-techcrunch`,
   });
 
   let run;
@@ -702,8 +710,22 @@ async function scenarioRealOnline() {
         failures.push(`LLM 请求配置不符：${JSON.stringify(req)}`);
       }
     }
-    if (state.rss < 3 || state.weather < 2) {
-      failures.push(`采集 mock 调用不足：rss=${state.rss} weather=${state.weather}`);
+    const expectedRssPaths = [
+      '/rss-chinanews-headlines',
+      '/rss-chinanews-finance',
+      '/rss-chinanews-world',
+      '/rss-chinanews-society',
+      '/rss-36kr-newsflash',
+      '/rss-sspai',
+    ];
+    if (
+      state.rss !== expectedRssPaths.length ||
+      expectedRssPaths.some((p) => !state.rssPaths.includes(p)) ||
+      state.weather < 2
+    ) {
+      failures.push(
+        `默认 6 源采集 mock 调用不符（备选源不应默认抓取）：rss=${state.rss} paths=${JSON.stringify(state.rssPaths)} weather=${state.weather}`,
+      );
     }
     const keyHits = scanDirForSecrets(ws.dataDir, SMOKE_SECRET_KEYS);
     for (const hit of keyHits) failures.push(`数据目录含明文测试 Key：${hit}`);

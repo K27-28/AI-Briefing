@@ -94,6 +94,15 @@ class BriefingPropertiesTest {
     }
 
     @Test
+    void rssSourceEnabledDefaultsTrueAndCanBeDisabledForBackupSources() {
+        BriefingProperties.RssSource source =
+                new BriefingProperties.RssSource("IT之家", "https://www.ithome.com/rss/");
+        assertTrue(source.isEnabled());
+        source.setEnabled(false);
+        assertEquals(false, source.isEnabled());
+    }
+
+    @Test
     void blankDataDirResolvesToAppDataBriefingCard() {
         BriefingProperties properties = new BriefingProperties();
         Path expected;

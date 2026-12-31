@@ -291,6 +291,31 @@ class RssCollectorTest {
     }
 
     @Test
+    void collectAllSkipsDisabledBackupSourcesAndPreservesEnabledOrder() {
+        put("/feeds/main", 200, "application/rss+xml",
+                "<?xml version=\"1.0\"?><rss version=\"2.0\"><channel><item><title>Main</title>"
+                        + "<link>https://example.com/main</link><pubDate>Tue, 29 Dec 2026 07:00:00 GMT</pubDate>"
+                        + "</item></channel></rss>", 0);
+        put("/feeds/backup", 200, "application/rss+xml",
+                "<?xml version=\"1.0\"?><rss version=\"2.0\"><channel><item><title>Backup</title>"
+                        + "<link>https://example.com/backup</link><pubDate>Tue, 29 Dec 2026 07:00:00 GMT</pubDate>"
+                        + "</item></channel></rss>", 0);
+        RssCollector collector = newCollector(2000);
+        BriefingProperties.RssSource disabled = source("IT之家", url("/feeds/backup"));
+        disabled.setEnabled(false);
+
+        List<SourceFetchResult> results = collector.collectAll(List.of(
+                source("Main", url("/feeds/main")),
+                disabled,
+                source("Blank URL", " ")));
+
+        assertEquals(1, results.size());
+        assertEquals("Main", results.get(0).sourceName());
+        assertEquals("Main", results.get(0).items().get(0).title());
+        assertTrue(collector.collectAll(List.of(disabled)).isEmpty(), "all-disabled sources return no results");
+    }
+
+    @Test
     void parsePublishedHandlesRfc1123Rfc822AndIso8601() {
         assertEquals(Instant.parse("2026-12-29T07:00:00Z"), RssCollector.parsePublished("Tue, 29 Dec 2026 07:00:00 GMT"));
         assertEquals(Instant.parse("2026-12-29T04:30:00Z"),
@@ -309,6 +334,15 @@ class RssCollectorTest {
         assertEquals(Instant.parse("2026-12-28T23:00:00Z"),
                 RssCollector.parsePublished("2026-12-29T07:00:00"));
         assertEquals(Instant.parse("2026-12-28T16:00:00Z"), RssCollector.parsePublished("2026-12-29"));
+        // 36Kr style timestamps (space separator, double space before +0800) must parse in business zone.
+        assertEquals(Instant.parse("2026-12-31T07:22:00Z"),
+                RssCollector.parsePublished("2026-12-31 15:22:00  +0800"));
+        assertEquals(Instant.parse("2026-12-31T07:22:00Z"),
+                RssCollector.parsePublished("2026-12-31 15:22:00 +08:00"));
+        assertEquals(Instant.parse("2026-12-31T07:22:00Z"),
+                RssCollector.parsePublished("2026-12-31 15:22:00"));
+        assertEquals(Instant.parse("2026-12-31T07:22:00Z"),
+                RssCollector.parsePublished("2026-12-31 15:22"));
 
         assertNull(RssCollector.parsePublished(null));
         assertNull(RssCollector.parsePublished(""));

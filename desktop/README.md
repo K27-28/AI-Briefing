@@ -226,6 +226,7 @@ npm.cmd run test:smoke        # Electron + 真实 Java 后端，同样支持首�
 **8.4 在线模式与 LLM**：`BRIEFING_OFFLINE=false` 时，日报摘要由 Java 后端调用 LLM 生成（失败时按后端规则回退到旧快照并标记 `is_stale`）。
 Electron 每次启动/重启 Java 子进程时通过 `BackendManager` 的 `llmEnvProvider` 解析合并后的有效 LLM 配置并注入子进程 env（见设置页面章节优先级），
 API Key 仅在启动瞬间按需从密文解密到内存，不进入 `getLastLaunchInfo()`、状态事件、日志或渲染进程。`BackendManager` 的 provider 异常时记录固定安全日志并回退继承环境。
+在线新闻源默认面向泛中文读者，使用官方 RSS/Atom（每源最多 5 条、仅消费 feed 标题/链接/摘要，不抓取正文）：中国新闻网·要闻/财经/国际/社会（`BRIEFING_RSS_CHINANEWS_HEADLINES_URL` / `BRIEFING_RSS_CHINANEWS_FINANCE_URL` / `BRIEFING_RSS_CHINANEWS_WORLD_URL` / `BRIEFING_RSS_CHINANEWS_SOCIETY_URL`）、36氪·快讯（`BRIEFING_RSS_36KR_NEWSFLASH_URL`）、少数派（`BRIEFING_RSS_SSPAI_URL`）。备选源 IT之家（`BRIEFING_RSS_ITHOME_URL`，默认 `https://www.ithome.com/rss/`）与界面新闻（`BRIEFING_RSS_JIEMIAN_URL`，默认 `https://a.jiemian.com/index.php?m=article&a=rss`）在 `application.yml` 中预置但 `enabled: false` 默认不抓取，可分别设置 `BRIEFING_RSS_ITHOME_ENABLED=true` / `BRIEFING_RSS_JIEMIAN_ENABLED=true` 启用。
 晚报的“今日还有 N 项未完成 / 今日待办已全部完成”提醒由桌面端本地模板根据待办未完成数量拼接，不调用 LLM，也不写入简报 payload。
 
 ### 限时待办与到期系统提醒（桌面端）
@@ -307,7 +308,7 @@ npm.cmd run test:smoke:packaged  # 打包产物 dist/win-unpacked 端到端冒�
   stale/evening/empty/first-failed/generating 等状态及 `09-backend-down.png`）。
 - `npm run test:smoke` 以临时数据目录与随机端口启动 Electron → 托管 Java 后端，依次运行：
   `real/happy`（默认离线：完整 UI/待办/语音/设置页离线流程与退出后数据目录 Key 扫描）与
-  `real/online-settings`（`BRIEFING_OFFLINE=false` + 调度器关闭 + 本地 mock 天气/RSS/LLM：在设置页填写 mock Base URL/模型/Key 并保存 → 在线+托管重启 Java → 手动刷新 → 真实 Java 后端使用设置页保存的模型与 Key 调通 mock LLM 并生成简报 → 断言启动诊断/数据目录无明文 Key）。
+  `real/online-settings`（`BRIEFING_OFFLINE=false` + 调度器关闭 + 本地 mock 天气/RSS/LLM：在设置页填写 mock Base URL/模型/Key 并保存 → 在线+托管重启 Java → 手动刷新 → 真实 Java 后端使用设置页保存的模型与 Key 调通 mock LLM 并生成简报 → 断言默认 6 个新闻源均被请求且 2 个备选源默认不抓取、新来源名展示、启动诊断/数据目录无明文 Key）。
   模拟模式下可用 `node test/run-smoke.cjs --mock --scenario=happy|states|backend-down` 单独运行某个场景；真实模式可用 `--scenario=online-settings` 单独运行在线设置页集成场景。
   真实模式默认宽松校验首屏内容（允许后端启动即补跑），但要求手动刷新成功；
   `BRIEFING_SMOKE_ALLOW_REFRESH_FAILURE=1` 可放宽刷新成功断言，`BRIEFING_SMOKE_STRICT=1` 让缺少 jar 时以退出码 2 结束。

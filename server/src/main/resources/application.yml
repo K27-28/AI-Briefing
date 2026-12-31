@@ -66,15 +66,29 @@ briefing:
       # Open-Meteo air-quality current field, e.g. us_aqi or european_aqi.
       aqi-index: ${BRIEFING_WEATHER_AQI_INDEX:us_aqi}
     rss:
-      # Public RSS/Atom feeds; each can be overridden via the listed env vars.
-      # Override the whole list with --briefing.collector.rss.sources[i].name/url=...
+      # Public official RSS/Atom feeds for general Chinese readers; each can be overridden via env vars.
+      # Only feed-provided title/link/summary are consumed (article pages are never fetched).
+      # Override the whole list with --briefing.collector.rss.sources[i].name/url/enabled=...
       sources:
-        - name: Hacker News
-          url: ${BRIEFING_RSS_HN_URL:https://hnrss.org/frontpage}
+        - name: 中国新闻网·要闻
+          url: ${BRIEFING_RSS_CHINANEWS_HEADLINES_URL:https://www.chinanews.com.cn/rss/importnews.xml}
+        - name: 中国新闻网·财经
+          url: ${BRIEFING_RSS_CHINANEWS_FINANCE_URL:https://www.chinanews.com.cn/rss/finance.xml}
+        - name: 中国新闻网·国际
+          url: ${BRIEFING_RSS_CHINANEWS_WORLD_URL:https://www.chinanews.com.cn/rss/world.xml}
+        - name: 中国新闻网·社会
+          url: ${BRIEFING_RSS_CHINANEWS_SOCIETY_URL:https://www.chinanews.com.cn/rss/society.xml}
+        - name: 36氪·快讯
+          url: ${BRIEFING_RSS_36KR_NEWSFLASH_URL:https://www.36kr.com/feed-newsflash}
         - name: 少数派
           url: ${BRIEFING_RSS_SSPAI_URL:https://sspai.com/feed}
-        - name: TechCrunch AI
-          url: ${BRIEFING_RSS_TECHCRUNCH_URL:https://techcrunch.com/category/artificial-intelligence/feed/}
+        # Backup/optional sources: disabled by default; enable with the listed env vars.
+        - name: IT之家
+          url: ${BRIEFING_RSS_ITHOME_URL:https://www.ithome.com/rss/}
+          enabled: ${BRIEFING_RSS_ITHOME_ENABLED:false}
+        - name: 界面新闻
+          url: ${BRIEFING_RSS_JIEMIAN_URL:https://a.jiemian.com/index.php?m=article&a=rss}
+          enabled: ${BRIEFING_RSS_JIEMIAN_ENABLED:false}
   llm:
     # true (default): online generation uses the OpenAI-compatible LLM once for headline
     # and summaries (retried once on failure). false: keep the 8.3 local strategy.

@@ -406,11 +406,12 @@ public class BriefingProperties {
         }
     }
 
-    /** One configured feed: display name + RSS/Atom URL. */
+    /** One configured feed: display name + RSS/Atom URL + enabled flag (disabled = optional/backup source). */
     public static class RssSource {
 
         private String name;
         private String url;
+        private boolean enabled = true;
 
         public RssSource() {
         }
@@ -434,6 +435,15 @@ public class BriefingProperties {
 
         public void setUrl(String url) {
             this.url = url;
+        }
+
+        /** False keeps the feed configured as an optional/backup source without fetching it. */
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
         }
     }
 }
