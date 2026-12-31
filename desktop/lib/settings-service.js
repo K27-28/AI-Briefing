@@ -422,7 +422,7 @@ class SettingsService {
    */
   async _applyAiChange(aiChanged, modeChanged, offlineEffective, offlineState) {
     if (!aiChanged && !modeChanged) return { state: 'unchanged' };
-    if (this._isExternal()) {
+    if (modeChanged && this._isExternal()) {
       return {
         state: 'external-not-applied',
         message: '已保存；当前为外部后端模式，需自行使用对应环境变量重启外部服务后生效',
@@ -435,6 +435,12 @@ class SettingsService {
         message: envOverride
           ? '当前由环境变量 BRIEFING_OFFLINE 强制离线：AI 摘要仅在线采集时调用；设置已保存，移除或调整该环境变量并重启应用后生效'
           : '当前离线模式：AI 摘要仅在线采集时调用；设置已保存，在设置页开启在线模式并保存后生效',
+      };
+    }
+    if (this._isExternal()) {
+      return {
+        state: 'external-not-applied',
+        message: '已保存；当前为外部后端模式，需自行使用对应环境变量重启外部服务后生效',
       };
     }
     if (await this._isGenerating()) {

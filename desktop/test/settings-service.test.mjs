@@ -1197,14 +1197,14 @@ test('settings-service: 运行模式切换在生成中/竞态/外部后端与非
       h.cleanup();
     }
   }
-  // 外部后端 + 离线：仅修改 AI 配置也应返回 external-not-applied（优先于 deferred-offline）
+  // 离线优先：外部后端 + 离线时仅修改 AI 配置仍返回 deferred-offline；在线时外部后端返回 external-not-applied
   {
     const h = makeHarness({ external: true });
     try {
       const res = await h.service.save(validSaveInput({ ai: { enabled: true, baseUrl: 'https://api.deepseek.com', model: 'deepseek-reasoner', timeoutMs: 20000, apiKeyAction: 'keep' } }));
       assert.equal(res.ok, true, JSON.stringify(res));
-      assert.equal(res.data.apply.state, 'external-not-applied');
-      assert.match(res.data.apply.message, /外部后端模式/);
+      assert.equal(res.data.apply.state, 'deferred-offline');
+      assert.match(res.data.apply.message, /当前离线模式/);
       assert.equal(h.calls.retry, 0);
     } finally {
       h.cleanup();
