@@ -776,25 +776,25 @@
     if (pendingClear) {
       text = '已标记清除，保存后生效';
       tone = 'warn';
-      if (envProvided) detail = `环境变量 ${envName} 仍会提供 Key，不受影响。`;
+      if (envProvided) detail = `环境变量 ${envName} 仍提供 Key。`;
     } else if (envProvided) {
-      text = `由环境变量 ${envName} 提供覆盖`;
+      text = `由环境变量 ${envName} 提供`;
       tone = 'env';
       if (keyState === 'undecryptable' || (hasSavedKey && !encryptionAvailable)) {
-        detail = '已保存的 API Key 无法解密或不可用；环境变量 Key 优先生效，重新输入并保存可覆盖修复。';
+        detail = '已保存的 Key 无法解密；环境变量 Key 优先生效。';
       } else if (hasSavedKey) {
-        detail = '环境变量优先于已保存的 Key；清除应用内保存的 Key 不会影响环境变量 Key。';
+        detail = '环境变量优先；清除应用内 Key 不影响它。';
       } else {
-        detail = '清除应用内保存的 Key 不会影响环境变量 Key。';
+        detail = '清除应用内 Key 不影响它。';
       }
     } else if (keyState === 'undecryptable') {
-      text = '已保存的 API Key 无法解密，请重新输入';
+      text = '已保存的 Key 无法解密，请重新输入';
       tone = 'error';
     } else if (!encryptionAvailable || keyState === 'unavailable') {
-      text = '当前系统无法安全加密保存 API Key，请配置环境变量或稍后重试';
+      text = '系统无法安全加密保存 Key，请配置环境变量或稍后重试';
       tone = 'warn';
     } else if (keyState === 'saved' || hasSavedKey) {
-      text = '已保存（加密存储），输入新值可替换';
+      text = '已保存（加密）';
       tone = 'saved';
     } else {
       text = '未配置';
@@ -804,13 +804,13 @@
     if (pendingClear) {
       placeholder = '已标记清除，可输入新值替换';
     } else if (hasSavedKey && keyState === 'saved') {
-      placeholder = '已保存（加密存储），输入新值可替换';
+      placeholder = '已保存（加密），输入新值可替换';
     } else if (envProvided) {
-      placeholder = `由环境变量 ${envName} 提供；可输入新值保存到本机`;
+      placeholder = `由环境变量 ${envName} 提供；可输入新值保存`;
     } else if (keyState === 'undecryptable') {
-      placeholder = '请输入新的 API Key 覆盖';
+      placeholder = '输入新 Key 覆盖';
     } else if (!encryptionAvailable || keyState === 'unavailable') {
-      placeholder = '无法加密保存；仅可用于本次测试连接';
+      placeholder = '无法加密保存；仅可用于测试连接';
     } else {
       placeholder = '未配置';
     }
@@ -837,7 +837,7 @@
     if (!envName) return '';
     const active = Boolean(overrides && typeof overrides === 'object' && overrides[field] === true);
     if (!active) return '';
-    return `当前由环境变量 ${envName} 覆盖，设置页修改在移除该环境变量前不生效`;
+    return `由环境变量 ${envName} 覆盖，移除前不生效`;
   }
 
   /**
@@ -855,15 +855,15 @@
     // 外部后端实际运行模式由外部服务管理，桌面端不推断离线/在线，也不显示离线提示。
     if (external) return '';
     if (backendStopped) {
-      return '本地服务未运行：AI 摘要仅在线采集时调用；设置已保存，请重新保存设置重试重启本地服务。';
+      return '本地服务未运行：AI 摘要仅在线采集时调用；请重新保存设置重试重启本地服务。';
     }
     if (envOverride) {
-      return '当前由环境变量 BRIEFING_OFFLINE 强制离线：AI 摘要仅在线采集时调用；设置会保存，移除或调整该环境变量并重启应用后生效。';
+      return '由 BRIEFING_OFFLINE 强制离线；调整环境变量并重启应用后生效。';
     }
     if (pendingOnline) {
-      return '当前实际仍为离线模式：已保存为在线模式但本地服务尚未切换生效；请重新保存设置并重试重启本地服务（若仍失败可重启应用）。';
+      return '已保存为在线模式，待重启本地服务生效。';
     }
-    return '当前离线模式：AI 摘要仅在线采集时调用；设置会保存，在上方开启在线模式并保存后自动重启本地服务生效。';
+    return '离线模式：AI 摘要仅在在线采集时生效。';
   }
 
   return {

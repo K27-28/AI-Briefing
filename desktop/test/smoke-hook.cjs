@@ -941,7 +941,7 @@ function attach(context) {
           '保存内容偏好后关闭面板并提示下次生成生效',
           async () => {
             const s = await readUi();
-            return s.settingsModalHidden === true && s.toasts.some((t) => t.includes('下次生成简报时生效')) ? s : null;
+            return s.settingsModalHidden === true && s.toasts.some((t) => t.includes('下次生成生效')) ? s : null;
           },
           { timeoutMs: 10000, intervalMs: 100 },
         );
@@ -1068,7 +1068,7 @@ function attach(context) {
         })()`);
         await waitFor('离线模式保存 AI 设置后关闭面板并提示离线生效', async () => {
           const s = await readUi();
-          return s.settingsModalHidden === true && s.toasts.some((t) => t.includes('当前离线模式')) ? s : null;
+          return s.settingsModalHidden === true && s.toasts.some((t) => t.includes('离线模式')) ? s : null;
         }, { timeoutMs: 12000, intervalMs: 100 });
         const settingsFile = JSON.parse(fs.readFileSync(path.join(settingsDataDir, 'settings.json'), 'utf8'));
         assert(
@@ -1774,8 +1774,8 @@ function attach(context) {
       const node = document.getElementById('empty-kicker');
       return node ? { children: node.children.length, text: node.textContent || '' } : null;
     })()`);
-    assert(kickerProbe && kickerProbe.children >= 1 && kickerProbe.text.includes('暂无简报'), `空状态 kicker 应保留英文主标签 + 中文 span 结构：${JSON.stringify(kickerProbe)}`);
-    record('空状态 kicker 保留双语结构');
+    assert(kickerProbe === null, `空状态不再保留冗余 kicker：${JSON.stringify(kickerProbe)}`);
+    record('空状态去除冗余英文 kicker，仅保留标题与指引');
     await capture('05-empty');
     record('状态 empty（无快照、last_attempt=null）：显示“暂无简报”');
 
@@ -1871,8 +1871,8 @@ function attach(context) {
     assert(offlinePanel.settingsOfflineNoticeHidden === false, '默认离线模式应显示离线提示');
     assert(offlinePanel.settingsOnlineModeChecked === false, '默认在线模式开关应为关闭');
     assert(
-      offlinePanel.settingsModeEffectiveText.includes('离线模式') &&
-        offlinePanel.settingsModeEffectiveText.includes('使用默认值'),
+      offlinePanel.settingsModeEffectiveText.includes('离线') &&
+        offlinePanel.settingsModeEffectiveText.includes('默认'),
       `默认模式提示不符：${offlinePanel.settingsModeEffectiveText}`,
     );
 
@@ -1933,8 +1933,8 @@ function attach(context) {
     assert(onlinePanel.settingsOnlineModeChecked === true, '重新打开时在线模式开关应为开启');
     assert(onlinePanel.settingsOfflineNoticeHidden === true, '在线模式不应显示离线提示');
     assert(
-      onlinePanel.settingsModeEffectiveText.includes('在线模式') &&
-        onlinePanel.settingsModeEffectiveText.includes('设置页保存值'),
+      onlinePanel.settingsModeEffectiveText.includes('在线') &&
+        onlinePanel.settingsModeEffectiveText.includes('设置页'),
       `在线模式提示不符：${onlinePanel.settingsModeEffectiveText}`,
     );
     await exec("document.getElementById('settings-close').click()");

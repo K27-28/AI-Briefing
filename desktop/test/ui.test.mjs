@@ -206,16 +206,15 @@ test('UI: 设置面板具备 dialog 语义、加载/失败/内容/吸底操作�
   const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]);
   assert.deepEqual(ids.filter((id, i) => ids.indexOf(id) !== i), [], 'HTML 中存在重复 id');
 
-  // 设置面板包含三个分区（内容偏好/运行模式/AI 自动摘要）与完整的确认文案
-  assert.match(html, /PREFERENCES <span>\/ 内容偏好<\/span>/);
-  assert.match(html, /RUNTIME <span>\/ 运行模式<\/span>/);
-  assert.match(html, /AI SUMMARY <span>\/ AI 自动摘要<\/span>/);
-  // 每个分区明确标出生效方式
-  assert.match(html, /生效方式：立即生效/);
-  assert.match(html, /生效方式：保存后如模式发生变化，会自动重启本地服务/);
-  assert.match(html, /生效方式：在线模式保存 AI 配置后自动重启本地服务/);
-  assert.match(html, /id="settings-reset-topics-confirm"[\s\S]*?将恢复默认话题，当前已选话题会被替换，无法撤销/);
-  assert.match(html, /id="settings-ai-key-clear-confirm"[\s\S]*?清除后需重新输入或配置环境变量才能使用 AI 摘要/);
+  // 设置面板包含三个分区（内容偏好/运行模式/AI 自动摘要），去除装饰性英文与冗长说明
+  assert.match(html, />内容偏好<\/h3>/);
+  assert.match(html, />运行模式<\/h3>/);
+  assert.match(html, />AI 自动摘要<\/h3>/);
+  assert.equal(/PREFERENCES|RUNTIME|AI SUMMARY|SETTINGS <span|UNSAVED CHANGES/.test(html), false);
+  assert.equal(html.includes('settings-effect-hint'), false, '分区顶部不再重复长篇生效方式说明');
+  assert.match(html, /模式变化保存后自动重启本地服务/);
+  assert.match(html, /id="settings-reset-topics-confirm"[\s\S]*?恢复默认话题？当前选择将被替换。/);
+  assert.match(html, /id="settings-ai-key-clear-confirm"[\s\S]*?清除后需重新输入 Key 或配置环境变量才能使用 AI 摘要/);
   assert.match(html, /id="settings-discard-confirm"[\s\S]*?放弃未保存的修改？/);
   assert.match(html, /id="settings-discard-cancel"[^>]*>继续编辑</);
   assert.match(html, /id="settings-discard-apply"[^>]*>放弃修改</);
@@ -243,14 +242,26 @@ test('UI: 设置面板具备 dialog 语义、加载/失败/内容/吸底操作�
   assert.match(appJs, /settingsDiscardCancel\.focus\(\)/);
 });
 
-test('UI: 设置页文案、隐私说明、离线/外部提示与错误语义齐全', () => {
-  assert.match(html, /当前离线模式：AI 摘要仅在线采集时调用；设置会保存，在上方开启在线模式并保存后自动重启本地服务生效/);
-  assert.match(html, /开启后由本地后端采集真实新闻\/天气并调用 AI 摘要；关闭时使用离线演示数据（fixture）/);
-  assert.match(html, /环境变量 BRIEFING_OFFLINE 非空时会覆盖此开关/);
-  assert.match(html, /端口、数据目录、代理等启动期参数仍由环境变量控制，修改后需重启整个应用/);
-  assert.match(html, /当前为外部后端模式：设置会保存在本机，但需自行使用对应环境变量重启外部服务后生效/);
-  assert.match(html, /关闭后在线生成使用本地摘要策略；开启时接口失败不会自动回退本地摘要/);
-  assert.match(html, /应用会自动追加 \/chat\/completions/);
+test('UI: 主卡片精简（去冗余页眉/英文标签）与设置页文案、隐私说明、错误语义齐全', () => {
+  // 顶部不再保留重复的英文 kicker 与右上角副标题；今日要点不再带英文翻译；空状态不再保留英文 kicker
+  assert.equal(html.includes('masthead-kicker'), false);
+  assert.equal(html.includes('header-subtitle'), false);
+  assert.equal(html.includes('brand-subtitle'), false);
+  assert.equal(html.includes('THE BRIEF'), false);
+  assert.equal(html.includes('empty-kicker'), false);
+  assert.equal(html.includes('WEATHER'), false);
+  assert.equal(html.includes('NO BRIEFING'), false);
+  assert.match(html, /<span class="eyebrow">天气<\/span>/);
+  assert.match(html, /class="eyebrow headline-eyebrow">今日要点<\/p>/);
+  assert.match(html, /<span id="holiday-badge"/, '节日徽标仍保留在报头品牌区');
+
+  assert.match(html, /离线模式：AI 摘要仅在在线采集时生效。/);
+  assert.match(html, /开启后采集真实新闻\/天气并调用 AI 摘要；关闭时使用离线演示数据。模式变化保存后自动重启本地服务。/);
+  assert.match(html, /环境变量 BRIEFING_OFFLINE 非空时覆盖此开关/);
+  assert.match(html, /端口、数据目录、代理需改环境变量并重启应用/);
+  assert.match(html, /外部后端模式：需自行用环境变量重启外部服务后生效。/);
+  assert.match(html, /开启后调用下方接口；关闭时使用本地摘要。接口失败不回退。/);
+  assert.match(html, /自动追加 \/chat\/completions/);
   assert.match(html, /interactions\.jsonl/);
   assert.match(html, /preferences\.json/);
   assert.match(html, /settings\.json/);
@@ -258,8 +269,7 @@ test('UI: 设置页文案、隐私说明、离线/外部提示与错误语义齐
   assert.match(html, /仅保存在本机纯文本文件/);
   assert.match(html, /不保存结构化 URL 字段/);
   assert.match(html, /不使用云端推荐或配置服务器/);
-  assert.match(html, /离线 fixture 是固定演示数据，不受个性化影响/);
-  assert.match(html, /不发送偏好或点击的结构化字段/);
+  assert.match(html, /在线生成只向 LLM 发送排序后的候选列表，不发送偏好或点击字段。/);
   assert.match(html, /id="settings-topics-error" class="form-error" role="alert"/);
   assert.match(html, /id="settings-clear-history-error" class="form-error" role="alert"/);
   assert.match(html, /id="settings-ai-base-url-error" class="form-error" role="alert"/);
@@ -286,11 +296,11 @@ test('UI: 设置页文案、隐私说明、离线/外部提示与错误语义齐
   assert.match(formatApp, /请输入 API Key/);
   assert.match(formatApp, /API Key 格式无效/);
   assert.match(formatApp, /已标记清除，保存后生效/);
-  assert.match(formatApp, /已保存的 API Key 无法解密，请重新输入/);
-  assert.match(formatApp, /当前系统无法安全加密保存 API Key，请配置环境变量或稍后重试/);
-  assert.match(formatApp, /将永久删除本机全部 \$\{n\} 条点击记录（interactions\.jsonl），删除后无法恢复；已选话题不受影响。/);
+  assert.match(formatApp, /已保存的 Key 无法解密，请重新输入/);
+  assert.match(formatApp, /系统无法安全加密保存 Key，请配置环境变量或稍后重试/);
+  assert.match(formatApp, /将删除全部 \$\{n\} 条点击记录，且无法恢复。/);
   assert.match(formatApp, /点击历史已清空/);
-  assert.match(formatApp, /设置已保存，内容偏好将在下次生成简报时生效/);
+  assert.match(formatApp, /内容偏好已保存，下次生成生效/);
   assert.match(formatApp, /设置已保存并生效/);
   assert.match(formatApp, /连接成功（模型：/);
   assert.match(formatApp, /正在应用设置并重启本地服务…/);
@@ -456,8 +466,9 @@ test('设置页：环境变量警告、字段来源/生效值提示、部分保�
   const app = fs.readFileSync(path.resolve(__dirname, '..', 'renderer', 'app.js'), 'utf8');
   assert.ok(html.includes('id="settings-ai-env-warning"'), '缺少环境变量警告容器');
   assert.ok(app.includes('function formatFieldSourceNote'), '缺少字段来源/生效值提示');
-  assert.ok(app.includes('当前生效值来自设置页'), '字段来源提示应显示设置页来源');
-  assert.ok(app.includes('当前使用默认值'), '字段来源提示应显示默认值来源');
+  assert.ok(app.includes('formatEnvOverrideNotice(overrides, field)'), '仅环境变量覆盖时显示来源提示');
+  assert.equal(app.includes('当前生效值来自设置页'), false, '默认/设置页来源不再重复显示提示行');
+  assert.equal(app.includes('当前使用默认值'), false, '默认来源不再重复显示提示行');
   assert.ok(app.includes('function handlePartialSaveState'), '缺少部分保存结果处理');
   assert.ok(app.includes('handlePartialSaveState(data)'), '保存流程应处理 partial 结果');
   assert.ok(app.includes('clearPending'), '清除 Key 标记需在输入清空后保留');
@@ -472,7 +483,7 @@ test('设置页：环境变量警告、字段来源/生效值提示、部分保�
   assert.ok(app.includes('s.baseline.offline = nextBaseline.offline'), 'partial 保存需同步运行模式基线');
   assert.ok(app.includes('settingsOnlineMode.addEventListener'), '缺少在线模式开关监听');
   assert.ok(app.includes('setting.pendingRestart'), '运行模式应区分已保存待重启与当前实际生效');
-  assert.ok(app.includes('本地服务尚未切换生效'), '待重启状态需要明确提示重新保存重试');
+  assert.ok(app.includes('待重启本地服务'), '待重启状态需要明确提示重新保存重试');
   assert.ok(app.includes('F.formatOfflineNoticeText(ai)'), '离线提示需按状态动态渲染');
   assert.ok(formatJs.includes('function formatOfflineNoticeText'), '缺少离线提示纯函数');
   assert.equal(app.includes('s.savedLocked = true'), false, '重启失败后应允许在同一面板重新保存重试');
@@ -495,14 +506,14 @@ test('UI: 外部后端不声称桌面端推算模式生效，后端停止时提�
   // 外部后端：不显示“当前生效：离线/在线模式”，明确仅保存本机偏好并自行重启外部服务
   assert.ok(
     modeFn.includes(
-      '当前为外部后端模式：桌面端不管理其运行模式，以下开关仅保存本机偏好，修改后需自行重启外部服务生效',
+      '外部后端模式：桌面端不管理运行模式，以下开关仅保存偏好，修改后需重启外部服务生效',
     ),
     '外部后端运行模式需明确不代表外部服务实际模式',
   );
   assert.ok(modeFn.includes("const external = ai.externalBackend === true || setting.externalBackend === true;"));
   assert.ok(modeFn.includes('if (external) {'));
   assert.ok(
-    modeFn.indexOf('if (external) {') < modeFn.indexOf('当前生效：${effectiveLabel}'),
+    modeFn.indexOf('if (external) {') < modeFn.indexOf('当前：${effectiveLabel}'),
     '外部后端分支必须在“当前生效”文案之前返回',
   );
   assert.match(
@@ -518,14 +529,13 @@ test('UI: 外部后端不声称桌面端推算模式生效，后端停止时提�
   );
   assert.ok(format.includes("if (external) return '';"), 'formatOfflineNoticeText 外部后端应返回空串');
   assert.ok(
-    format.includes('本地服务未运行：AI 摘要仅在线采集时调用；设置已保存，请重新保存设置重试重启本地服务。'),
+    format.includes('本地服务未运行：AI 摘要仅在线采集时调用；请重新保存设置重试重启本地服务。'),
     '后端停止时离线提示不得再断言当前离线模式',
   );
 
   // 后端停止/重启失败：模式状态改为提示本地服务未运行并需重新保存重试重启
   assert.ok(modeFn.includes('setting.backendStopped === true'));
-  assert.ok(modeFn.includes('本地服务未运行'));
-  assert.ok(modeFn.includes('尚未重启生效；请重新保存设置重试重启本地服务'));
+  assert.ok(modeFn.includes('本地服务未运行：已保存为${targetLabel}，请重新保存设置重试重启本地服务'));
   const sanitizeFn = /function sanitizeSettingsView\(raw\)[\s\S]*?\r?\n  \}\r?\n/.exec(app)?.[0] || '';
   assert.ok(sanitizeFn.includes('backendStopped'));
   assert.ok(sanitizeFn.includes('effectiveKnown'));

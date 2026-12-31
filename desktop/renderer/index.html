@@ -175,10 +175,10 @@
 
       <header class="app-header">
         <div class="masthead-row">
-          <p class="masthead-kicker">
-            AI BRIEFING <span class="masthead-sep">/</span> 每日简报
+          <div class="masthead-brand">
+            <h1 class="brand-title">AI 简报</h1>
             <span id="holiday-badge" class="holiday-badge" data-testid="holiday-badge" hidden></span>
-          </p>
+          </div>
           <div class="masthead-actions">
             <button
               id="settings-button"
@@ -200,17 +200,12 @@
             </button>
           </div>
         </div>
-        <div class="masthead-main">
-          <h1 class="brand-title">AI 简报</h1>
-          <p id="header-subtitle" class="brand-subtitle">你的每日信息速览</p>
-        </div>
       </header>
 
       <main id="content" class="content" tabindex="-1">
         <!-- 启动中 -->
         <section id="startup-state" class="state-panel" hidden aria-live="polite">
           <div class="state-card">
-            <p class="eyebrow">STARTING <span>/ 启动中</span></p>
             <div class="state-loading">
               <span class="spinner spinner-lg" aria-hidden="true"></span>
               <span>正在连接本地服务</span>
@@ -226,7 +221,6 @@
             <div class="state-icon danger" aria-hidden="true">
               <svg class="icon"><use href="#i-plug"></use></svg>
             </div>
-            <p class="eyebrow eyebrow-danger">CONNECTION LOST <span>/ 连接失败</span></p>
             <h2 class="state-title">后端不可用</h2>
             <p id="fatal-detail" class="state-text">无法连接本地简报服务。</p>
             <div class="state-actions">
@@ -291,13 +285,13 @@
 
                 <section class="weather-section" aria-label="天气">
                   <div class="weather-head">
-                    <span class="eyebrow">WEATHER <span>/ 天气</span></span>
+                    <span class="eyebrow">天气</span>
                   </div>
                   <div id="weather-panel" class="weather-panel"></div>
                 </section>
 
                 <div class="headline-block">
-                  <p class="eyebrow headline-eyebrow">今日要点 <span>/ THE BRIEF</span></p>
+                  <p class="eyebrow headline-eyebrow">今日要点</p>
                   <h2 id="briefing-heading" class="headline" data-testid="briefing-headline"></h2>
                 </div>
 
@@ -345,7 +339,6 @@
                 <div id="empty-icon" class="empty-icon" aria-hidden="true">
                   <svg class="icon"><use href="#i-inbox"></use></svg>
                 </div>
-                <p id="empty-kicker" class="eyebrow empty-kicker">NO BRIEFING <span>/ 暂无简报</span></p>
                 <h2 id="empty-title" class="empty-title">暂无简报</h2>
                 <p id="empty-detail" class="empty-detail"></p>
                 <p id="empty-error" class="empty-error" hidden></p>
@@ -475,7 +468,6 @@
         <header class="settings-header">
           <div class="settings-header-top">
             <div class="settings-heading">
-              <p class="eyebrow">SETTINGS <span>/ 本地设置</span></p>
               <h2 id="settings-title" class="modal-title settings-title">设置</h2>
             </div>
             <button
@@ -488,9 +480,7 @@
               <svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg>
             </button>
           </div>
-          <p id="settings-desc" class="modal-text settings-desc">
-            管理内容偏好、本地点击记录与 AI 自动摘要；偏好与密钥仅保存在本机。
-          </p>
+          <p id="settings-desc" class="modal-text settings-desc">偏好、记录与密钥仅保存在本机。</p>
         </header>
 
         <div class="settings-body">
@@ -508,10 +498,7 @@
           <form id="settings-form" class="settings-form" novalidate autocomplete="off" hidden>
             <!-- 内容偏好 -->
             <section class="settings-section" aria-labelledby="settings-pref-heading">
-              <h3 id="settings-pref-heading" class="eyebrow settings-section-eyebrow">
-                PREFERENCES <span>/ 内容偏好</span>
-              </h3>
-              <p class="settings-effect-hint">生效方式：立即生效（内容偏好与点击记录在下次生成简报时读取，无需重启）。</p>
+              <h3 id="settings-pref-heading" class="settings-section-eyebrow">内容偏好</h3>
 
               <div class="settings-field">
                 <div class="settings-field-head">
@@ -520,9 +507,7 @@
                     恢复默认话题
                   </button>
                 </div>
-                <p id="settings-topics-desc" class="settings-help">
-                  至少选择一项；简报会优先推送这些内容，保存后在下次生成简报时生效。
-                </p>
+                <p id="settings-topics-desc" class="settings-help">至少选一项，下次生成生效。</p>
                 <div
                   id="settings-topics"
                   class="preferences-options settings-topics"
@@ -541,7 +526,7 @@
                   hidden
                 >
                   <p id="settings-reset-topics-confirm-text" class="settings-confirm-text">
-                    将恢复默认话题，当前已选话题会被替换，无法撤销。
+                    恢复默认话题？当前选择将被替换。
                   </p>
                   <div class="settings-confirm-actions">
                     <button id="settings-reset-topics-cancel" class="button compact" type="button">取消</button>
@@ -552,11 +537,9 @@
 
               <div class="settings-toggle-row">
                 <div class="settings-toggle-text">
-                  <span id="settings-click-personalization-label" class="settings-label">
-                    记录点击以个性化排序
-                  </span>
+                  <span id="settings-click-personalization-label" class="settings-label">按点击个性化排序</span>
                   <p id="settings-click-personalization-help" class="settings-help">
-                    开启后会记录你点击的新闻标题、摘要与来源，用于调整后续排序；关闭后不再记录，排序也不再使用已有记录（话题加权仍然生效）。
+                    记录点击的标题、摘要与来源；关闭后不记录不参与排序，话题加权仍生效。
                   </p>
                 </div>
                 <label class="switch">
@@ -581,7 +564,7 @@
                 <p id="settings-click-stats" class="settings-stats" role="status" aria-live="polite" tabindex="-1">
                   暂无点击记录
                 </p>
-                <p class="settings-help">仅保存点击记录的标题、摘要与来源；清空不会影响已选话题或首次引导状态。</p>
+                <p class="settings-help">仅保存标题、摘要与来源；清空不影响话题。</p>
 
                 <div
                   id="settings-clear-history-confirm"
@@ -591,7 +574,7 @@
                   hidden
                 >
                   <p id="settings-clear-history-confirm-text" class="settings-confirm-text">
-                    将永久删除本机全部点击记录（interactions.jsonl），删除后无法恢复；已选话题不受影响。
+                    将删除全部点击记录，且无法恢复。
                   </p>
                   <div class="settings-confirm-actions">
                     <button id="settings-clear-history-cancel" class="button compact" type="button">取消</button>
@@ -626,25 +609,20 @@
                   </div>
                 </dl>
                 <p class="settings-privacy-note">
-                  偏好与点击记录仅保存在本机纯文本文件；点击记录只含标题、摘要与来源，不保存结构化 URL 字段（摘要原文中的链接文本会按原样保留）。不使用云端推荐或配置服务器。
+                  偏好与点击记录仅保存在本机纯文本文件，不使用云端推荐或配置服务器；点击记录只含标题、摘要与来源，不保存结构化 URL 字段。
                 </p>
-                <p class="settings-privacy-note">
-                  在线采集生成时，仅把按偏好排序后的候选列表交给所配置的 LLM（不发送偏好或点击的结构化字段，候选顺序可能体现个性化）；离线 fixture 是固定演示数据，不受个性化影响。
-                </p>
+                <p class="settings-privacy-note">在线生成只向 LLM 发送排序后的候选列表，不发送偏好或点击字段。</p>
               </div>
             </section>
 
             <!-- 运行模式 -->
             <section class="settings-section" aria-labelledby="settings-mode-heading">
-              <h3 id="settings-mode-heading" class="eyebrow settings-section-eyebrow">
-                RUNTIME <span>/ 运行模式</span>
-              </h3>
-              <p class="settings-effect-hint">生效方式：保存后如模式发生变化，会自动重启本地服务（Java 后端）使其生效。</p>
+              <h3 id="settings-mode-heading" class="settings-section-eyebrow">运行模式</h3>
               <div class="settings-toggle-row">
                 <div class="settings-toggle-text">
                   <span id="settings-online-mode-label" class="settings-label">在线模式</span>
                   <p id="settings-online-mode-help" class="settings-help">
-                    开启后由本地后端采集真实新闻/天气并调用 AI 摘要；关闭时使用离线演示数据（fixture）。保存后如模式变化会自动重启本地服务，不会关闭当前窗口。
+                    开启后采集真实新闻/天气并调用 AI 摘要；关闭时使用离线演示数据。模式变化保存后自动重启本地服务。
                   </p>
                   <p id="settings-online-mode-override" class="settings-override-note" hidden></p>
                 </div>
@@ -661,26 +639,21 @@
               </div>
               <p id="settings-mode-effective" class="settings-mode-effective" role="status" aria-live="polite"></p>
               <p class="settings-help">
-                端口、数据目录、代理等启动期参数仍由环境变量控制，修改后需重启整个应用；环境变量 BRIEFING_OFFLINE 非空时会覆盖此开关。
+                端口、数据目录、代理需改环境变量并重启应用；环境变量 BRIEFING_OFFLINE 非空时覆盖此开关。
               </p>
             </section>
 
             <!-- AI 自动摘要 -->
             <section class="settings-section" aria-labelledby="settings-ai-heading">
-              <h3 id="settings-ai-heading" class="eyebrow settings-section-eyebrow">
-                AI SUMMARY <span>/ AI 自动摘要</span>
-              </h3>
-              <p class="settings-effect-hint">生效方式：在线模式保存 AI 配置后自动重启本地服务；离线模式下仅保存，切换到在线模式后生效。</p>
+              <h3 id="settings-ai-heading" class="settings-section-eyebrow">AI 自动摘要</h3>
 
               <div id="settings-offline-notice" class="settings-notice" hidden>
                 <svg class="icon" aria-hidden="true"><use href="#i-cloud"></use></svg>
-                <p id="settings-offline-notice-text">
-                  当前离线模式：AI 摘要仅在线采集时调用；设置会保存，在上方开启在线模式并保存后自动重启本地服务生效。
-                </p>
+                <p id="settings-offline-notice-text">离线模式：AI 摘要仅在在线采集时生效。</p>
               </div>
               <div id="settings-external-notice" class="settings-notice" hidden>
                 <svg class="icon" aria-hidden="true"><use href="#i-plug"></use></svg>
-                <p>当前为外部后端模式：设置会保存在本机，但需自行使用对应环境变量重启外部服务后生效。</p>
+                <p>外部后端模式：需自行用环境变量重启外部服务后生效。</p>
               </div>
               <div id="settings-ai-settings-warning" class="settings-notice warn" role="status" hidden>
                 <svg class="icon" aria-hidden="true"><use href="#i-alert"></use></svg>
@@ -695,7 +668,7 @@
                 <div class="settings-toggle-text">
                   <span id="settings-ai-enabled-label" class="settings-label">启用 AI 摘要</span>
                   <p id="settings-ai-enabled-help" class="settings-help">
-                    开启后在线生成会调用下方配置的 OpenAI 兼容接口；关闭后在线生成使用本地摘要策略；开启时接口失败不会自动回退本地摘要。
+                    开启后调用下方接口；关闭时使用本地摘要。接口失败不回退。
                   </p>
                   <p id="settings-ai-enabled-override" class="settings-override-note" hidden></p>
                 </div>
@@ -714,8 +687,7 @@
               <div class="settings-field">
                 <label class="settings-label" for="settings-ai-base-url">Base URL</label>
                 <p id="settings-ai-base-url-help" class="settings-help">
-                  OpenAI 兼容接口根地址，只需填写 API 根地址；应用会自动追加 /chat/completions（可填写 https://api.openai.com/v1
-                  这类带路径前缀的根地址）。
+                  OpenAI 兼容接口根地址，自动追加 /chat/completions。
                 </p>
                 <input
                   id="settings-ai-base-url"
@@ -730,7 +702,7 @@
                   aria-describedby="settings-ai-base-url-help settings-ai-endpoint-line settings-ai-base-url-error settings-ai-base-url-override"
                 />
                 <p id="settings-ai-endpoint-line" class="settings-endpoint">
-                  请求端点：<code id="settings-ai-endpoint" class="settings-code">—</code>
+                  端点：<code id="settings-ai-endpoint" class="settings-code">—</code>
                 </p>
                 <p id="settings-ai-base-url-error" class="form-error" role="alert" hidden></p>
                 <p id="settings-ai-base-url-override" class="settings-override-note" hidden></p>
@@ -750,7 +722,7 @@
                   aria-describedby="settings-ai-model-help settings-ai-model-error settings-ai-model-override"
                 />
                 <p id="settings-ai-model-help" class="settings-help">
-                  例如 deepseek-chat、openai/gpt-4o-mini；必填，最多 128 个字符。
+                  如 deepseek-chat、openai/gpt-4o-mini；最多 128 字符。
                 </p>
                 <p id="settings-ai-model-error" class="form-error" role="alert" hidden></p>
                 <p id="settings-ai-model-override" class="settings-override-note" hidden></p>
@@ -786,12 +758,10 @@
                 <p id="settings-ai-key-note" class="settings-help" hidden></p>
                 <p id="settings-ai-encryption-warning" class="settings-notice warn" hidden>
                   <svg class="icon" aria-hidden="true"><use href="#i-alert"></use></svg>
-                  <span>
-                    当前系统无法安全加密保存 API Key，请配置环境变量或稍后重试；新输入的 Key 仅可用于本次测试连接，不会保存到本机。
-                  </span>
+                  <span>无法安全加密保存 Key：新输入仅可用于本次测试，不会保存。</span>
                 </p>
                 <p id="settings-ai-key-help" class="settings-help">
-                  已保存的 Key 永远不会回显；输入新值并保存即可替换，留空保持不变。显隐按钮仅作用于当前新输入，输入值只保留在本面板内存中。
+                  已保存的 Key 不回显；留空保持不变，输入新值保存即可替换。
                 </p>
                 <div class="settings-key-actions">
                   <button id="settings-ai-key-clear" class="link-button settings-inline-action" type="button" disabled>
@@ -806,7 +776,7 @@
                   hidden
                 >
                   <p id="settings-ai-key-clear-confirm-text" class="settings-confirm-text">
-                    清除后需重新输入或配置环境变量才能使用 AI 摘要。
+                    清除后需重新输入 Key 或配置环境变量才能使用 AI 摘要。
                   </p>
                   <div class="settings-confirm-actions">
                     <button id="settings-ai-key-clear-cancel" class="button compact" type="button">取消</button>
@@ -830,7 +800,7 @@
                     placeholder="20000"
                     aria-describedby="settings-ai-timeout-help settings-ai-timeout-error settings-ai-timeout-override"
                   />
-                  <p id="settings-ai-timeout-help" class="settings-help">1000–120000 之间的整数，留空恢复默认 20000。</p>
+                  <p id="settings-ai-timeout-help" class="settings-help">1000–120000 毫秒，默认 20000。</p>
                   <p id="settings-ai-timeout-error" class="form-error" role="alert" hidden></p>
                   <p id="settings-ai-timeout-override" class="settings-override-note" hidden></p>
                 </div>
@@ -871,10 +841,9 @@
             aria-labelledby="settings-discard-title"
             aria-describedby="settings-discard-text"
           >
-            <p class="eyebrow">UNSAVED CHANGES <span>/ 未保存</span></p>
             <h3 id="settings-discard-title" class="settings-confirm-title">放弃未保存的修改？</h3>
             <p id="settings-discard-text" class="settings-confirm-text">
-              关闭后，本次修改（包括新输入的 API Key）将被丢弃且无法恢复。
+              修改和新输入的 API Key 将被丢弃。
             </p>
             <div class="settings-confirm-actions">
               <button id="settings-discard-cancel" class="button compact" type="button">继续编辑</button>
