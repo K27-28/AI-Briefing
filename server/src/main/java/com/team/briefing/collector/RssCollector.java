@@ -53,7 +53,14 @@ public class RssCollector {
             DateTimeFormatter.ofPattern("EEE, d MMM yyyy HH:mm:ss Z", Locale.ENGLISH),
             DateTimeFormatter.ofPattern("EEE, d MMM yyyy HH:mm:ss zzz", Locale.ENGLISH),
             DateTimeFormatter.ofPattern("d MMM yyyy HH:mm:ss Z", Locale.ENGLISH),
-            DateTimeFormatter.ofPattern("EEE, d MMM yyyy HH:mm Z", Locale.ENGLISH));
+            DateTimeFormatter.ofPattern("EEE, d MMM yyyy HH:mm Z", Locale.ENGLISH),
+            // Common Chinese feed style, e.g. 36Kr: "2026-12-31 15:22:00 +0800".
+            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss Z", Locale.ENGLISH),
+            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss XXX", Locale.ENGLISH));
+    private static final List<DateTimeFormatter> LOCAL_DATE_TIME_FORMATTERS = List.of(
+            DateTimeFormatter.ISO_LOCAL_DATE_TIME,
+            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss", Locale.ENGLISH),
+            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.ENGLISH));
 
     private final HttpFetcher http;
     private final ExecutorService executor;
@@ -82,7 +89,10 @@ public class RssCollector {
         }
         List<BriefingProperties.RssSource> valid = new ArrayList<>();
         for (BriefingProperties.RssSource source : sources) {
-            if (source != null && !isBlank(source.getName()) && !isBlank(source.getUrl())) {
+            if (source != null
+                    && source.isEnabled()
+                    && !isBlank(source.getName())
+                    && !isBlank(source.getUrl())) {
                 valid.add(source);
             }
         }
@@ -306,7 +316,8 @@ public class RssCollector {
         if (raw == null) {
             return null;
         }
-        String value = raw.strip();
+        // Collapse whitespace so feeds like 36Kr ("2026-12-31 15:22:00  +0800") parse reliably.
+        String value = raw.strip().replaceAll("\\s+", " ");
         if (value.isEmpty()) {
             return null;
         }
@@ -332,11 +343,13 @@ public class RssCollector {
                 // try next format
             }
         }
-        try {
-            return LocalDateTime.parse(value, DateTimeFormatter.ISO_LOCAL_DATE_TIME)
-                    .atZone(TimeService.BUSINESS_ZONE).toInstant();
-        } catch (DateTimeParseException ignored) {
-            // try next format
+        for (DateTimeFormatter formatter : LOCAL_DATE_TIME_FORMATTERS) {
+            try {
+                return LocalDateTime.parse(value, formatter)
+                        .atZone(TimeService.BUSINESS_ZONE).toInstant();
+            } catch (DateTimeParseException ignored) {
+                // try next format
+            }
         }
         try {
             return LocalDate.parse(value, DateTimeFormatter.ISO_LOCAL_DATE)
