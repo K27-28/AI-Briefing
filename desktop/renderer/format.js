@@ -361,9 +361,48 @@
     return null;
   }
 
+  /** 把“上午/下午/晚上/今晚/明晚”等时段前缀换算为 24 小时制，并返回跨日偏移。 */
+  function applyClockPeriod(hour, period) {
+    let dayOffset = 0;
+    if (period) {
+      if (/凌晨|清晨|早上|早晨|上午/.test(period)) hour = hour === 12 ? 0 : hour;
+      else if (/中午/.test(period)) hour = hour < 11 ? hour + 12 : hour;
+      else if (/下午|傍晚/.test(period)) hour = hour < 12 ? hour + 12 : hour;
+      else if (/晚上|夜里|今晚|明晚/.test(period)) {
+        if (hour === 0) {
+          dayOffset = 1;
+        } else if (hour === 12) {
+          hour = 0;
+          dayOffset = 1;
+        } else if (hour >= 1 && hour <= 5) {
+          // “晚上一点 / 夜里两点”指次日凌晨，不是下午 13/14 点。
+          dayOffset = 1;
+        } else if (hour < 12) {
+          hour += 12;
+        }
+      }
+    }
+    if (hour === 24) {
+      hour = 0;
+      dayOffset = 1;
+    }
+    return { hour, dayOffset };
+  }
+
   function parseInferredClock(norm, hasDate) {
-    const colon = /(?:^|[^\d])([01]?\d|2[0-3])\s*:\s*([0-5]\d)(?!\d)/.exec(norm);
-    if (colon) return { hour: Number(colon[1]), minute: Number(colon[2]), explicit: true };
+    // 冒号时间与“N 点”共用时段换算，避免“晚上8:30 / 明晚12:30 / 下午3:30”丢失时段或跨日语义。
+    const colon = /(凌晨|清晨|早上|早晨|上午|中午|下午|傍晚|晚上|夜里|今晚|明晚)?\s*(?<!\d)([01]?\d|2[0-3])\s*:\s*([0-5]\d)(?!\d)/.exec(norm);
+    if (colon) {
+      const period = colon[1] || '';
+      const normalized = applyClockPeriod(Number(colon[2]), period);
+      if (normalized.hour > 23) return null;
+      return {
+        hour: normalized.hour,
+        minute: Number(colon[3]),
+        dayOffset: normalized.dayOffset,
+        explicit: Boolean(period) || hasDate,
+      };
+    }
     // “第 10 点 / 十点建议 / 9 点注意事项”等是序号或观点数量，不是时刻。
     const nonClockNouns = /^(?:建议|要点|注意事项|要求|总结|事项|心得|原则|理由|内容|说明|看法|意见|理解|认识|体会|特点|区别|优势|好处|问题|原因|方法|技巧|清单|小贴士|tips)/i;
     const pointPattern = /(凌晨|清晨|早上|早晨|上午|中午|下午|傍晚|晚上|夜里|今晚|明晚)?\s*([零〇一二两三四五六七八九十\d]{1,3})\s*(?:点|时)\s*(半|一刻|三刻|[零〇一二两三四五六七八九十\d]{1,3}\s*分?)?/g;
@@ -371,7 +410,6 @@
     while ((point = pointPattern.exec(norm)) !== null) {
       const period = point[1] || '';
       let hour = parseChineseNumber(point[2]);
-      let dayOffset = 0;
       if (hour === null || hour < 0 || hour > 24) continue;
       // 裸 N 点缺少日期/时段语境时保守返回模糊；即使有日期，低小时数仍可能是“早一点/快一点”。
       if (!period && !hasDate) continue;
@@ -380,28 +418,8 @@
       if (/第$/.test(before)) continue;
       const after = norm.slice(point.index + point[0].length).replace(/^[\s，,。.、:：;；!！?？]+/, '');
       if (nonClockNouns.test(after)) continue;
-      if (period) {
-        if (/凌晨|清晨|早上|早晨|上午/.test(period)) hour = hour === 12 ? 0 : hour;
-        else if (/中午/.test(period)) hour = hour < 11 ? hour + 12 : hour;
-        else if (/下午|傍晚/.test(period)) hour = hour < 12 ? hour + 12 : hour;
-        else if (/晚上|夜里|今晚|明晚/.test(period)) {
-          if (hour === 0) {
-            dayOffset = 1;
-          } else if (hour === 12) {
-            hour = 0;
-            dayOffset = 1;
-          } else if (hour >= 1 && hour <= 5) {
-            // “晚上一点 / 夜里两点”指次日凌晨，不是下午 13/14 点。
-            dayOffset = 1;
-          } else if (hour < 12) {
-            hour += 12;
-          }
-        }
-      }
-      if (hour === 24) {
-        hour = 0;
-        dayOffset = 1;
-      }
+      const normalized = applyClockPeriod(hour, period);
+      hour = normalized.hour;
       if (hour > 23) continue;
       const minuteToken = point[3] ? point[3].replace(/分/g, '').trim() : '';
       let minute = 0;
@@ -412,7 +430,7 @@
         minute = parseChineseNumber(minuteToken);
         if (minute === null || minute < 0 || minute > 59) continue;
       }
-      return { hour, minute, dayOffset, explicit: Boolean(period) || hasDate };
+      return { hour, minute, dayOffset: normalized.dayOffset, explicit: Boolean(period) || hasDate };
     }
     return null;
   }
@@ -424,10 +442,13 @@
     return Math.max(0, Math.min(DEFAULT_DUE_LEAD_MINUTES, Math.floor(remainingMs / 60000)));
   }
 
-  function makeInferredExact(candidateMs, nowMs) {
+  function makeInferredExact(candidateMs, nowMs, leadOverride) {
     if (!Number.isFinite(candidateMs) || candidateMs <= nowMs) return null;
     const dueAt = formatShanghaiApiTime(candidateMs);
-    const lead = leadMinutesForDue(candidateMs, nowMs);
+    const remainingMinutes = Math.max(0, Math.floor((candidateMs - nowMs) / 60000));
+    const lead = Number.isInteger(leadOverride)
+      ? Math.max(0, Math.min(leadOverride, remainingMinutes))
+      : leadMinutesForDue(candidateMs, nowMs);
     return {
       kind: 'exact',
       dueAt,
@@ -490,14 +511,22 @@
     if (pastReference.test(norm)) {
       return { kind: 'none', ...intervalPolicy };
     }
-    // “每周五下午三点”是重复日程，不是一次性的确定截止时间，不据此生成 due_at。
-    if (/(?:每|每个|每逢)\s*(?:周|星期|礼拜)/.test(norm)) {
+    // “每天上午9点 / 每周五下午三点 / 每隔两小时”等是重复规则，不是一次性的确定截止时间，不据此生成 due_at。
+    const repeatPattern =
+      /(?:每|每逢)\s*(?:天|日|晚|早|晨|夜|周|星期|礼拜|月|年|季度|工作日|周末|小时|分钟|钟头|刻|隔|个\s*(?:天|日|晚|早|周|星期|礼拜|月|年|季度|工作日|周末|小时|分钟|钟头|刻|早上|早晨|上午|中午|下午|晚上|夜里)|(?:\d+|[零〇一二两三四五六七八九十半]+)\s*个?\s*(?:天|日|晚|早|周|星期|礼拜|月|年|季度|工作日|周末|小时|分钟|钟头|刻))/;
+    if (repeatPattern.test(norm)) {
       return { kind: 'none', ...intervalPolicy };
     }
 
+    // “提醒我/叫我/通知我”等意图描述的是目标时刻本身，应到点提醒而不是再提前。
+    const reminderIntent = /(?:提醒我|叫我|喊我|通知我|提醒一下|记得提醒)/.test(norm);
+    const leadOverride = reminderIntent ? 0 : undefined;
+
+    // 相对时长（如“10分钟后提醒我 / 半小时后”）描述的是从现在起的目标时刻，
+    // 强行套用提前量会把提醒排到当前甚至过去，因此同样到点提醒。
     const relativeMinutes = parseRelativeDurationMinutes(norm);
     if (relativeMinutes !== null) {
-      const exact = makeInferredExact(now + Math.round(relativeMinutes * 60000), now);
+      const exact = makeInferredExact(now + Math.round(relativeMinutes * 60000), now, 0);
       if (exact) return exact;
     }
 
@@ -515,7 +544,7 @@
       let candidate =
         shanghaiMs(date.year, date.month, date.day, clock.hour, clock.minute) +
         (clock.dayOffset || 0) * DAY_MS;
-      const exact = makeInferredExact(candidate, now);
+      const exact = makeInferredExact(candidate, now, leadOverride);
       if (exact) return exact;
     }
 
@@ -524,7 +553,7 @@
         shanghaiMs(nowWall.year, nowWall.month, nowWall.day, clock.hour, clock.minute) +
         (clock.dayOffset || 0) * DAY_MS;
       if (candidate <= now) candidate += DAY_MS;
-      const exact = makeInferredExact(candidate, now);
+      const exact = makeInferredExact(candidate, now, leadOverride);
       if (exact) return exact;
     }
 

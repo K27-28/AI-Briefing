@@ -219,6 +219,31 @@ test('inferTodoTime: 中文分数小时/小数小时/半分钟的相对持续时
   assert.ok(Date.parse(boundaryDue.dueAt) > nearBoundary);
 });
 
+test('inferTodoTime: 相对时长与明确“提醒我”意图到点提醒，不再提前消耗时长', () => {
+  const now = Date.parse('2026-12-31T13:36:20.500+08:00');
+  const cases = [
+    ['10分钟后提醒我', '2026-12-31T13:46:20.500+08:00'],
+    ['半小时后提醒我', '2026-12-31T14:06:20.500+08:00'],
+    ['1小时后提醒我', '2026-12-31T14:36:20.500+08:00'],
+    ['两小时后提交', '2026-12-31T15:36:20.500+08:00'],
+  ];
+  for (const [text, expected] of cases) {
+    const inferred = F.inferTodoTime(text, now);
+    assert.equal(inferred.kind, 'exact', text);
+    assert.equal(inferred.dueAt, expected, text);
+    assert.equal(inferred.reminderLeadMinutes, 0, `${text} 应到点提醒而不是把提醒排到过去`);
+    assert.equal(inferred.reminderAtLabel, inferred.label, text);
+    assert.ok(Date.parse(inferred.dueAt) > now, `${text} 的提醒不得早于或等于当前时间`);
+  }
+  const explicit = F.inferTodoTime('明天下午三点提醒我交周报', now);
+  assert.equal(explicit.kind, 'exact');
+  assert.equal(explicit.dueAt, '2027-01-01T15:00:00.000+08:00');
+  assert.equal(explicit.reminderLeadMinutes, 0);
+  assert.equal(explicit.reminderAtLabel, '明天 15:00');
+  // 未表达“提醒我”的明确截止时间仍默认提前 15 分钟。
+  assert.equal(F.inferTodoTime('明天下午三点前提交周报', now).reminderLeadMinutes, 15);
+});
+
 test('inferTodoTime: 下周星期五/下个星期五排到下一周，本周和每周规则不混淆', () => {
   const now = Date.parse('2026-12-31T13:36:00+08:00'); // 周四
   for (const text of ['下周星期五', '下个星期五', '下周五', '下个星期五']) {
@@ -230,6 +255,33 @@ test('inferTodoTime: 下周星期五/下个星期五排到下一周，本周和�
   assert.equal(F.inferTodoTime('本周五', now).dueDate, '2027-01-01');
   assert.equal(F.inferTodoTime('周五', now).dueDate, '2027-01-01');
   assert.equal(F.inferTodoTime('每周星期五下午三点开会', now).kind, 'none');
+});
+
+test('inferTodoTime: 每天/每日/每晚/每月/每个工作日/每隔…等重复规则不生成单次截止', () => {
+  const now = Date.parse('2026-12-31T13:36:00+08:00');
+  for (const text of [
+    '每天上午9点吃药',
+    '每日上午9点吃药',
+    '每天晚上10点吃药',
+    '每晚10点吃药',
+    '每早8点跑步',
+    '每月15号交房租',
+    '每年12月31日复盘',
+    '每个工作日上午9点开站会',
+    '每个晚上9点复盘',
+    '每隔一天浇花',
+    '每隔两小时起来活动',
+    '每30分钟喝水',
+    '每半小时休息一下',
+    '每两周整理一次文件',
+  ]) {
+    const inferred = F.inferTodoTime(text, now);
+    assert.equal(inferred.kind, 'none', `${text} 被误判为一次性截止：${JSON.stringify(inferred)}`);
+    assert.equal(inferred.dueAt, undefined, text);
+    assert.equal(inferred.dueDate, undefined, text);
+    assert.equal(inferred.reminderMode, 'interval', text);
+    assert.equal(inferred.reminderIntervalMinutes, 240, text);
+  }
 });
 
 test('leadMinutesForDue: 短时截止缩小提前量，提醒不会早于当前时间', () => {
@@ -293,6 +345,34 @@ test('inferTodoTime: 晚上/夜里 1–5 点落到次日凌晨，12 点和白天
     assert.equal(inferred.dueAt, expected, text);
     assert.ok(Date.parse(inferred.dueAt) > now, `${text} 应为未来时间`);
   }
+});
+
+test('inferTodoTime: 冒号时间同样遵循上午/下午/晚上/今晚/明晚时段与跨日语义', () => {
+  const now = Date.parse('2026-12-31T13:36:20.500+08:00');
+  const cases = [
+    ['明天晚上8:30开会', '2027-01-01T20:30:00.000+08:00'],
+    ['明晚12:30前提交', '2027-01-02T00:30:00.000+08:00'],
+    ['明晚8:30开会', '2027-01-01T20:30:00.000+08:00'],
+    ['下午3:30交报告', '2026-12-31T15:30:00.000+08:00'],
+    ['今天晚上8:30开会', '2026-12-31T20:30:00.000+08:00'],
+    ['今晚8:30开会', '2026-12-31T20:30:00.000+08:00'],
+    ['上午9:30开会', '2027-01-01T09:30:00.000+08:00'],
+    ['晚上12:30前提交', '2027-01-01T00:30:00.000+08:00'],
+    ['凌晨1:30出发', '2027-01-01T01:30:00.000+08:00'],
+    ['明天凌晨1:30出发', '2027-01-01T01:30:00.000+08:00'],
+    ['明天中午1:30开会', '2027-01-01T13:30:00.000+08:00'],
+    ['明天下午3:30开会', '2027-01-01T15:30:00.000+08:00'],
+    ['15:30开会', '2026-12-31T15:30:00.000+08:00'],
+    ['15:30:45开会', '2026-12-31T15:30:00.000+08:00'],
+  ];
+  for (const [text, expected] of cases) {
+    const inferred = F.inferTodoTime(text, now);
+    assert.equal(inferred.kind, 'exact', text);
+    assert.equal(inferred.dueAt, expected, text);
+    assert.ok(Date.parse(inferred.dueAt) > now, `${text} 应为未来时间`);
+  }
+  // 冒号左侧紧邻数字时不当作时刻（避免从编号/长数字中截取）。
+  assert.equal(F.inferTodoTime('编号123:45的附件', now).kind, 'none');
 });
 
 test('describeTodoSchedule: 分别说明截止、提醒与无期限间隔，避免假截止', () => {
