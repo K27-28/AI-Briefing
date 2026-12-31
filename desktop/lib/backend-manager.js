@@ -482,9 +482,14 @@ class BackendManager extends EventEmitter {
     return promise;
   }
 
-  /** 停止当前后端（如有）并重新启动。 */
-  async retry() {
-    if (this._state === 'starting' && this._startingPromise) {
+  /**
+   * 停止当前后端（如有）并重新启动。
+   * @param {{force?: boolean}} [options] force=true 时即使正在 starting 也停止旧启动并以最新 env 重新启动
+   *   （设置页保存 AI 配置后使用，避免复用旧配置的启动 Promise）。
+   */
+  async retry(options = {}) {
+    const force = Boolean(options && options.force === true);
+    if (!force && this._state === 'starting' && this._startingPromise) {
       return this._startingPromise;
     }
     await this.stop();

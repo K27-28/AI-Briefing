@@ -285,32 +285,38 @@ function buildEndpoint(baseUrl) {
   return `${normalized}/chat/completions`;
 }
 
+const TRUE_TOKENS = new Set(['true', 'on', 'yes', '1']);
+const FALSE_TOKENS = new Set(['false', 'off', 'no', '0']);
+
 function parseEnabledEnv(raw) {
   if (raw === undefined || raw === null) return { state: 'unset' };
   if (typeof raw !== 'string') return { state: 'invalid' };
   const trimmed = raw.trim();
   if (trimmed.length === 0) return { state: 'unset' };
   const lowered = trimmed.toLowerCase();
-  if (lowered === 'true') return { state: 'valid', value: true };
-  if (lowered === 'false') return { state: 'valid', value: false };
+  // 与 Spring StringToBooleanConverter 对齐：true/on/yes/1 与 false/off/no/0（忽略大小写/空白）。
+  if (TRUE_TOKENS.has(lowered)) return { state: 'valid', value: true };
+  if (FALSE_TOKENS.has(lowered)) return { state: 'valid', value: false };
   return { state: 'invalid' };
 }
 
 function parseBaseUrlEnv(raw) {
   if (raw === undefined || raw === null) return { state: 'unset' };
-  if (typeof raw !== 'string') return { state: 'invalid' };
-  if (raw.trim().length === 0) return { state: 'unset' };
+  if (typeof raw !== 'string') return { state: 'invalid', value: '' };
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return { state: 'unset' };
   const checked = validateBaseUrl(raw);
-  if (!checked.ok) return { state: 'invalid' };
+  if (!checked.ok) return { state: 'invalid', value: trimmed };
   return { state: 'valid', value: checked.value };
 }
 
 function parseModelEnv(raw) {
   if (raw === undefined || raw === null) return { state: 'unset' };
-  if (typeof raw !== 'string') return { state: 'invalid' };
-  if (raw.trim().length === 0) return { state: 'unset' };
+  if (typeof raw !== 'string') return { state: 'invalid', value: '' };
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return { state: 'unset' };
   const checked = validateModel(raw);
-  if (!checked.ok) return { state: 'invalid' };
+  if (!checked.ok) return { state: 'invalid', value: trimmed };
   return { state: 'valid', value: checked.value };
 }
 
@@ -391,13 +397,19 @@ function resolveEffectiveAiConfig(input = {}) {
     }
   }
 
-  // baseUrl
+  // baseUrl：非法但非空的环境变量仍作为显式覆盖值使用（不回退到默认地址，避免把 Key 发往错误端点）；
+  // 测试连接会因其校验失败而拒绝发请求，后端也会拒绝不合法地址。
   let baseUrl = DEFAULT_BASE_URL;
   const envBaseUrl = parseBaseUrlEnv(env.BRIEFING_LLM_BASE_URL);
   if (envBaseUrl.state === 'valid') {
     baseUrl = envBaseUrl.value;
     sources.baseUrl = 'env';
     overrides.baseUrl = true;
+  } else if (envBaseUrl.state === 'invalid' && envBaseUrl.value) {
+    baseUrl = envBaseUrl.value;
+    sources.baseUrl = 'env';
+    overrides.baseUrl = true;
+    warnings.push('INVALID_ENV:BRIEFING_LLM_BASE_URL');
   } else {
     if (envBaseUrl.state === 'invalid') warnings.push('IGNORED_ENV:BRIEFING_LLM_BASE_URL');
     const storedBaseUrl = validateBaseUrl(stored.baseUrl);
@@ -410,13 +422,18 @@ function resolveEffectiveAiConfig(input = {}) {
     }
   }
 
-  // model
+  // model：非法但非空的环境变量同样保持显式覆盖，测试连接会拒绝。
   let model = DEFAULT_MODEL;
   const envModel = parseModelEnv(env.BRIEFING_LLM_MODEL);
   if (envModel.state === 'valid') {
     model = envModel.value;
     sources.model = 'env';
     overrides.model = true;
+  } else if (envModel.state === 'invalid' && envModel.value) {
+    model = envModel.value;
+    sources.model = 'env';
+    overrides.model = true;
+    warnings.push('INVALID_ENV:BRIEFING_LLM_MODEL');
   } else {
     if (envModel.state === 'invalid') warnings.push('IGNORED_ENV:BRIEFING_LLM_MODEL');
     const storedModel = validateModel(stored.model);
@@ -471,7 +488,8 @@ function resolveEffectiveAiConfig(input = {}) {
     const stateAllowsStored =
       keyState === undefined || keyState === null || keyState === 'saved';
     const usableStoredKey = stateAllowsStored ? nonEmptyTrimmed(storedKey) : null;
-    if (usableStoredKey) {
+    const hasStored = opts.hasStoredKey === true && stateAllowsStored;
+    if (usableStoredKey || hasStored) {
       apiKey = usableStoredKey;
       sources.apiKey = 'settings';
     } else {

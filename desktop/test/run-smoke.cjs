@@ -18,6 +18,7 @@
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
+const http = require('node:http');
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
@@ -197,7 +198,11 @@ function runElectron(label, env, timeoutMs) {
 }
 
 // 冒烟使用的假 Key：进程退出后全量扫描数据目录（含 logs/server.log、data.db、settings/密文），明文零命中。
-const SMOKE_SECRET_KEYS = ['sk-smoke-secret-key-123456', 'sk-smoke-wrong-key-000'];
+const SMOKE_SECRET_KEYS = [
+  'sk-smoke-secret-key-123456',
+  'sk-smoke-wrong-key-000',
+  'sk-smoke-online-key-123',
+];
 
 function scanDirForSecrets(dir, secrets) {
   const hits = [];
@@ -396,6 +401,7 @@ async function scenarioMockHappy() {
 
   let run;
   let result;
+  let overallPassed = false;
   try {
     log(`mock/happy：启动 Electron（模拟后端 127.0.0.1:${port}）`);
     run = await runElectron('mock/happy', env, 120000);
@@ -407,13 +413,13 @@ async function scenarioMockHappy() {
     for (const failure of failures) log(`mock/happy · 请求/落盘校验失败：${failure}`);
     if (keyHits.length === 0) log('mock/happy · PASS：退出后数据目录全量扫描无明文测试 Key（含日志/数据库/设置）');
     const passed = evalResult.passed && failures.length === 0;
+    overallPassed = passed;
     log(`mock/happy 请求统计：共 ${mock.requests.length} 次，令牌校验/无 Origin 校验/接口覆盖校验${failures.length === 0 ? '通过' : '未通过'}`);
     return { name: 'mock/happy', ok: passed, skipped: false, workspace: ws.dir };
   } finally {
     await mock.close();
-    // 成功后清理临时目录；失败时保留现场供排查
-    const okNow = Boolean(run && result && result.ok && run.code === 0);
-    if (okNow && mock.requests.length > 0) cleanupDir(ws.dir);
+    // 仅在进程退出码/结果/请求校验/Key 扫描全部通过后清理临时目录；失败保留现场供排查
+    if (overallPassed && mock.requests.length > 0) cleanupDir(ws.dir);
     else log(`mock/happy：保留临时目录 ${ws.dir}`);
   }
 }
@@ -550,6 +556,176 @@ async function scenarioReal() {
   return { name: 'real/happy', ok: passed, skipped: false, workspace: ws.dir };
 }
 
+/**
+ * 在线 + 托管后端集成冒烟：本地 mock 天气/RSS/LLM。
+ * 验证设置页保存 AI 配置（Base URL/模型/Key）后重启 Java 并以新 env 生效，
+ * 手动刷新时真实 Java 后端使用设置页保存的端点/模型/Key（新 key 仅来自 DPAPI 密文解密）。
+ */
+async function scenarioRealOnline() {
+  const jar = process.env.BRIEFING_SERVER_JAR ? path.resolve(process.env.BRIEFING_SERVER_JAR) : DEFAULT_JAR;
+  if (!fs.existsSync(jar)) {
+    log(`SMOKE_SKIPPED: 未找到后端 jar（${jar}），跳过 real/online-settings。`);
+    return { name: 'real/online-settings', ok: true, skipped: true };
+  }
+  const onlineKey = 'sk-smoke-online-key-123';
+  const onlineModel = 'mock-online-model';
+  const onlineHeadline = '在线设置生效：摘要已更新';
+  const state = { llm: [], weather: 0, rss: 0 };
+  const mock = http.createServer((req, res) => {
+    const u = new URL(req.url || '/', 'http://127.0.0.1');
+    const sendJson = (status, obj) => {
+      res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify(obj));
+    };
+    if (req.method === 'GET' && u.pathname === '/forecast') {
+      state.weather += 1;
+      sendJson(200, {
+        current: { temperature_2m: 12.5 },
+        daily: {
+          temperature_2m_max: [15.0],
+          temperature_2m_min: [5.5],
+          precipitation_probability_max: [20],
+        },
+      });
+      return;
+    }
+    if (req.method === 'GET' && u.pathname === '/air-quality') {
+      state.weather += 1;
+      sendJson(200, { current: { us_aqi: 62 } });
+      return;
+    }
+    if (req.method === 'GET' && u.pathname.startsWith('/rss-')) {
+      state.rss += 1;
+      const name = u.pathname.slice('/rss-'.length);
+      const pubDate = new Date(Date.now() - 10 * 60 * 1000).toUTCString();
+      res.writeHead(200, { 'Content-Type': 'application/rss+xml; charset=utf-8' });
+      res.end(
+        `<?xml version="1.0" encoding="UTF-8"?>` +
+          `<rss version="2.0"><channel><title>Mock ${name}</title><link>https://example.com/</link><description>mock</description>` +
+          `<item><title>在线设置冒烟新闻 ${name}</title><link>https://example.com/${name}/1</link>` +
+          `<description>用于验证在线采集与设置页保存的 AI 配置生效。</description><pubDate>${pubDate}</pubDate></item>` +
+          `</channel></rss>`,
+      );
+      return;
+    }
+    if (req.method === 'POST' && u.pathname === '/v1/chat/completions') {
+      const chunks = [];
+      req.on('data', (chunk) => chunks.push(chunk));
+      req.on('end', () => {
+        let body = null;
+        try {
+          body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        } catch {
+          body = null;
+        }
+        const auth = req.headers.authorization || '';
+        const record = {
+          path: u.pathname,
+          model: body && body.model,
+          stream: body && body.stream,
+          authOk: auth === `Bearer ${onlineKey}`,
+        };
+        state.llm.push(record);
+        if (!record.authOk || record.model !== onlineModel) {
+          sendJson(401, { error: { message: 'unauthorized' } });
+          return;
+        }
+        sendJson(200, {
+          id: 'mock-chat-online',
+          object: 'chat.completion',
+          choices: [
+            {
+              index: 0,
+              message: {
+                role: 'assistant',
+                content: JSON.stringify({
+                  headline: onlineHeadline,
+                  items: [{ index: 0, summary: '设置页保存的模型与密钥已生效' }],
+                }),
+              },
+              finish_reason: 'stop',
+            },
+          ],
+        });
+      });
+      return;
+    }
+    if (req.method === 'GET' && u.pathname === '/__stats') {
+      sendJson(200, state);
+      return;
+    }
+    sendJson(404, { error: 'not found' });
+  });
+  await new Promise((resolve) => mock.listen(0, '127.0.0.1', resolve));
+  const collectBase = `http://127.0.0.1:${mock.address().port}`;
+  const port = await getFreePort();
+  const ws = makeTempWorkspace('online');
+  const env = cleanBaseEnv();
+  delete env.BRIEFING_EXTERNAL_SERVER;
+  delete env.BRIEFING_LOCAL_TOKEN;
+  delete env.BRIEFING_FIXTURES_DIR;
+  Object.assign(env, {
+    BRIEFING_SMOKE_TEST: '1',
+    BRIEFING_KEEP_OPEN: '1',
+    BRIEFING_SERVER_JAR: jar,
+    BRIEFING_PORT: String(port),
+    BRIEFING_DATA_DIR: ws.dataDir,
+    BRIEFING_FIXTURES_DIR: path.join(REPO_ROOT, 'data', 'fixtures'),
+    BRIEFING_OFFLINE: 'false',
+    BRIEFING_SCHEDULER_ENABLED: 'false',
+    BRIEFING_DISABLE_REMINDERS: '1',
+    BRIEFING_DISABLE_VOICE: '1',
+    BRIEFING_STARTUP_TIMEOUT_MS: '45000',
+    BRIEFING_SMOKE_RESULT_FILE: ws.resultFile,
+    BRIEFING_SMOKE_SCENARIO: 'online-settings',
+    BRIEFING_SMOKE_COLLECT_BASE: collectBase,
+    BRIEFING_WEATHER_FORECAST_URL: `${collectBase}/forecast`,
+    BRIEFING_WEATHER_AIR_QUALITY_URL: `${collectBase}/air-quality`,
+    BRIEFING_RSS_HN_URL: `${collectBase}/rss-hn`,
+    BRIEFING_RSS_SSPAI_URL: `${collectBase}/rss-sspai`,
+    BRIEFING_RSS_TECHCRUNCH_URL: `${collectBase}/rss-techcrunch`,
+  });
+
+  let run;
+  let result;
+  let evalResult = { passed: false, failures: [] };
+  let integrationPassed = false;
+  try {
+    log(`real/online-settings：启动 Electron + 托管 Java 后端（BRIEFING_OFFLINE=false，本地 mock 采集/LLM ${collectBase}）`);
+    run = await runElectron('real/online-settings', env, 240000);
+    result = readResult(ws.resultFile);
+    evalResult = evaluateRun('real/online-settings', run, result, ws.dir);
+    const failures = [];
+    if (state.llm.length === 0) failures.push('LLM mock 未收到任何请求（保存设置后刷新未使用新配置）');
+    for (const req of state.llm) {
+      if (req.path !== '/v1/chat/completions' || req.model !== onlineModel || !req.authOk) {
+        failures.push(`LLM 请求配置不符：${JSON.stringify(req)}`);
+      }
+    }
+    if (state.rss < 3 || state.weather < 2) {
+      failures.push(`采集 mock 调用不足：rss=${state.rss} weather=${state.weather}`);
+    }
+    const keyHits = scanDirForSecrets(ws.dataDir, SMOKE_SECRET_KEYS);
+    for (const hit of keyHits) failures.push(`数据目录含明文测试 Key：${hit}`);
+    for (const failure of failures) log(`real/online-settings · 集成校验失败：${failure}`);
+    if (failures.length === 0) {
+      log(
+        `real/online-settings · PASS：保存设置后重启后端并以新配置生成（LLM 请求 ${state.llm.length} 次，RSS ${state.rss} 次，天气 ${state.weather} 次）`,
+      );
+      log('real/online-settings · PASS：退出后数据目录全量扫描无明文测试 Key');
+    }
+    const passed = evalResult.passed && failures.length === 0;
+    integrationPassed = passed;
+    return { name: 'real/online-settings', ok: passed, skipped: false, workspace: ws.dir };
+  } finally {
+    await new Promise((resolve) => mock.close(resolve));
+    const okNow =
+      Boolean(run && result && result.ok && run.code === 0 && evalResult.passed && integrationPassed);
+    if (okNow) cleanupDir(ws.dir);
+    else log(`real/online-settings：保留临时目录 ${ws.dir}（含 result.json / server.log）`);
+  }
+}
+
 async function main() {
   const results = [];
   if (mockFlag) {
@@ -559,7 +735,11 @@ async function main() {
     if (which === 'all' || which === 'backend-down') results.push(await scenarioMockBackendDown());
     if (results.length === 0) throw new Error(`未知场景：${scenarioArg}（可选 happy / states / backend-down）`);
   } else {
-    results.push(await scenarioReal());
+    if (!scenarioArg || scenarioArg === 'happy' || scenarioArg === 'real') results.push(await scenarioReal());
+    if (!scenarioArg || scenarioArg === 'online-settings') results.push(await scenarioRealOnline());
+    if (scenarioArg && !['happy', 'real', 'online-settings'].includes(scenarioArg)) {
+      throw new Error(`未知真实模式场景：${scenarioArg}（可选 online-settings）`);
+    }
   }
 
   log('========== 冒烟测试汇总 ==========');

@@ -203,10 +203,9 @@ function closeSettingsForHide() {
       /* ignore */
     }
   }
-  if (settingsPanelOpen) {
-    settingsPanelOpen = false;
-    sendToRenderer(CHANNELS.SETTINGS_CLOSE_EVENT, {});
-  }
+  settingsPanelOpen = false;
+  // 无条件通知渲染层强制关闭设置面板并丢弃草稿/未保存 Key（覆盖 setPanelOpen(true) 尚未到达主进程的竞态）。
+  sendToRenderer(CHANNELS.SETTINGS_CLOSE_EVENT, {});
 }
 
 function hideMainWindow() {
@@ -277,6 +276,25 @@ function createMainWindow() {
   });
   wc.on('render-process-gone', (_event, details) => {
     console.error('[desktop] renderer process gone:', details && details.reason);
+    // 渲染进程崩溃/重载后设置面板状态丢失：重置失焦隐藏豁免并取消在途测试。
+    settingsPanelOpen = false;
+    if (settingsService) {
+      try {
+        settingsService.cancelActiveTest();
+      } catch {
+        /* ignore */
+      }
+    }
+  });
+  wc.on('did-start-loading', () => {
+    settingsPanelOpen = false;
+    if (settingsService) {
+      try {
+        settingsService.cancelActiveTest();
+      } catch {
+        /* ignore */
+      }
+    }
   });
 
   mainWindow.once('ready-to-show', () => {

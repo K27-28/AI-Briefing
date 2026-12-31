@@ -57,35 +57,37 @@ node node_modules/electron/install.js
 - **AI 自动摘要**：启用开关、Base URL（默认 `https://api.deepseek.com`，自动追加 `/chat/completions`；仅 HTTPS，回环 HTTP 例外与 Java
   `OpenAiCompatibleClient` 规则一致；拒绝 userinfo/查询串/片段/控制字符/超长）、模型名（默认 `deepseek-chat`，≤128 字符）、
   API Key（`type=password`、`autocomplete=new-password`、永不回显/预填；显隐切换只作用于当前新输入；可清除已保存 Key，需确认，保存后生效）、
-  高级超时（1000–120000ms 整数，默认 20000）、环境变量覆盖提示与只读端点预览。所有校验在渲染层行内提示且主进程为准。
+  高级超时（1000–120000ms 整数，默认 20000）、只读端点预览；每个字段下方显示当前生效值来源（`当前使用默认值：…` / `当前生效值来自设置页：…` / `当前由环境变量 X 覆盖（当前生效值：…）`），非法环境变量在 AI 分区顶部以 `role=status` 警告提示。所有校验在渲染层行内提示且主进程为准。
 - **测试连接**：使用当前表单草稿（Base URL/模型/超时/新输入 Key；Key 为空时回退当前有效 Key：环境变量优先，其次已保存 Key）；
+  对**未被用户编辑**（仍等于设置页保存值/默认值）且被环境变量覆盖的字段，主进程按合并后的生效值请求，避免把环境变量 Key 发往设置页里的默认端点；用户显式修改后的草稿优先；传入草稿 Key 时不会解密已保存密文；
   主进程 `lib/llm-connection-tester.js` 仅发送 `POST <base>/chat/completions`、`stream:false`、`max_tokens:1` 的合成 `ping` 消息；
   不跟随重定向、TLS 校验证书、总超时与 256 KiB 响应上限、单飞并可通过 `settings:setPanelOpen(false)`/关闭/隐藏取消；
   成功显示“连接成功（模型：X，耗时 N ms）”，401/403/404/429/5xx/超时/TLS/网络/非法响应均映射为固定文案（可含 HTTP 状态码/耗时），
   绝不返回 Key、Authorization、上游响应体或原始异常。结果不写日志/设置。
 - **保存与生效**：非敏感设置原子写入 `<DATA_DIR>/settings.json`（`{version:1, llm:{enabled,baseUrl,model,timeoutMs}, updated_at}`）；
   API Key 经 Electron `safeStorage.encryptString`（Windows DPAPI）加密后写入独立密文文件 `<DATA_DIR>/secrets/llm-key.dat`（带版本头，二进制原子替换，
-  临时文件只含密文；禁止 `setUsePlainTextEncryption`）。只有主进程在启动/重启 Java 或测试连接时按需解密到内存；不写日志/状态快照/SQLite/HTTP 请求体。
-  - 在线模式 + 托管后端保存 AI 配置（含替换/清除 Key）且生效配置变化时，主进程调用 `backendManager.retry()` 重启后端并注入合并后的
-    `BRIEFING_LLM_*` 子进程环境变量（`BRIEFING_LLM_API_KEY` 统一承载有效 Key、`DEEPSEEK_API_KEY` 显式删除）；重启成功界面关闭并 toast“设置已保存并生效”；
-    重启失败保持已保存设置并显示“设置已保存，但本地服务重启失败：<原因>”，不提示保存失败。
-  - 生成任务进行中（`last_attempt.status` 为 `queued`/`running`）保存：跳过 AI 设置/Key 写入与重启，但内容偏好仍保存，返回 `apply.state='blocked-generating'` 并提示“正在生成简报，请稍后再保存 AI 设置”。
+  临时文件只含密文；禁止 `setUsePlainTextEncryption`）。主进程不长期缓存明文 Key：启动/重启 Java 子进程与测试连接回退已保存 Key 时各解密一次；打开设置读取视图时为判定密文是否可解密（`undecryptable` 提示）会做一次校验但不保留明文；不写日志/状态快照/SQLite/HTTP 请求体。
+  - 在线模式 + 托管后端保存 AI 配置（含替换/清除 Key）且生效配置变化时，主进程调用 `backendManager.retry({ force: true })` 停止旧启动/旧进程并重启后端，注入合并后的
+    `BRIEFING_LLM_*` 子进程环境变量（`BRIEFING_LLM_API_KEY` 统一承载有效 Key、`DEEPSEEK_API_KEY` 显式删除）；即使后端处于 `starting` 也以最新配置重新启动。
+    重启成功界面关闭并 toast“设置已保存并生效”；重启失败保持已保存设置并显示“设置已保存，但本地服务重启失败：<原因>”，不提示保存失败。
+  - 生成任务进行中（`last_attempt.status` 为 `queued`/`running`）保存：写入前检查一次并在停止/重启后端前再次复核；生成中跳过 AI 设置/Key 写入与重启，但内容偏好仍保存，返回 `apply.state='blocked-generating'` 并提示“正在生成简报，请稍后再保存 AI 设置”；若竞态发生在写入后，返回 `failed` 提示“设置已保存，但正在生成简报，未重启本地服务…”。
   - 离线模式（默认）：允许编辑/测试/保存，AI 配置生效变化返回 `deferred-offline` 并提示需 `BRIEFING_OFFLINE=false` 启动后生效，不重启后端；
     外部后端模式返回 `external-not-applied` 并提示自行用对应环境变量重启外部服务。
-  - `safeStorage` 不可用或加密失败：拒绝保存 Key、不回退明文；非敏感字段照常保存并返回 `ENCRYPTION_UNAVAILABLE`（“当前系统无法安全加密保存 API Key，请配置环境变量或稍后重试”）；仍可用会话内输入 Key 测试连接。
+  - `safeStorage` 不可用或加密失败/清除失败：拒绝保存/清除 Key、不回退明文；非敏感字段照常保存，主进程返回 `{ok:true, data:{partial:true, savedParts:{preferences,settings,key}, keyError, view, apply:{state:'failed', message}}}`（如“设置已保存，但 API Key 未保存：当前系统无法安全加密保存 API Key…”）；面板保持打开、同步已保存的非敏感字段到基线、保留 Key 输入/清除标记与错误提示以便稍后重试。AI 设置保存失败但偏好已保存时同样返回 `partial:true` 并同步偏好。仍可用会话内输入 Key 测试连接。
     密文损坏/跨用户复制无法解密时视为无应用内 Key（`keyState='undecryptable'`）并提示重新输入，不自动删除密文；重新输入保存可覆盖修复。
+    已确认“清除已保存 Key”后在 Key 输入框输入又清空，仍恢复为待清除标记（不会静默取消清除）。
 - **环境变量优先级（环境变量显式覆盖 > 设置页 > 默认）**：
 
   | 配置项 | 环境变量（有效非空才覆盖） | 设置页 | 内置默认 |
   |---|---|---|---|
-  | 启用开关 | `BRIEFING_LLM_ENABLED`（仅 `true`/`false`，忽略大小写/空白；非法值忽略） | `settings.json` | `true` |
-  | Base URL | `BRIEFING_LLM_BASE_URL`（合法地址；非法值忽略） | `settings.json` | `https://api.deepseek.com` |
-  | 模型名 | `BRIEFING_LLM_MODEL`（合法模型名；非法值忽略） | `settings.json` | `deepseek-chat` |
+  | 启用开关 | `BRIEFING_LLM_ENABLED`（与 Spring 绑定一致：`true/on/yes/1` 与 `false/off/no/0`，忽略大小写/空白；非法值忽略并显示警告） | `settings.json` | `true` |
+  | Base URL | `BRIEFING_LLM_BASE_URL`（合法地址规范化后覆盖；非法但非空的值**不回退默认**，保持显式覆盖并警告，测试连接/后端会拒绝该无效地址以防 Key 外发） | `settings.json` | `https://api.deepseek.com` |
+  | 模型名 | `BRIEFING_LLM_MODEL`（合法模型名覆盖；非法但非空的值保持显式覆盖并警告，测试连接会拒绝） | `settings.json` | `deepseek-chat` |
   | API Key | `BRIEFING_LLM_API_KEY` > `DEEPSEEK_API_KEY`（非空） | `secrets/llm-key.dat`（可解密时） | 未配置 |
   | 超时 | `BRIEFING_LLM_TIMEOUT_MS`（正整数） | `settings.json`（1000–120000） | `20000` |
   | 离线/在线 | `BRIEFING_OFFLINE`（默认离线） | 只读展示（本期不提供切换） | 离线 |
 
-  设置页返回 `sources`/`overrides` 用于字段提示“由环境变量 X 覆盖”；测试连接与子进程启动都以合并后的有效配置为准。环境变量 Key 不会被复制到密文文件，
+  设置页返回 `sources`/`overrides`/`warnings`，UI 每字段展示生效值来源与当前生效值，环境变量非法时显示可读警告；测试连接与子进程启动都以合并后的有效配置为准（测试连接对未编辑字段使用生效值，已编辑草稿优先）。环境变量 Key 不会被复制到密文文件，
   清除已保存 Key 不影响环境变量 Key。
 - **IPC / preload 边界**：新增 `settings:get`、`settings:save`、`settings:testAiConnection`、`settings:clearClickHistory`、`settings:setPanelOpen`
   与主进程推送 `settings:open`/`settings:close`；`window.briefing` 仅新增 `getSettings`/`saveSettings`/`testAiConnection`/`clearClickHistory`/
@@ -263,13 +265,13 @@ npm.cmd run test:smoke           # Electron + 真实 Java 后端；jar 不存在
 npm.cmd run test:smoke:packaged  # 打包产物 dist/win-unpacked 端到端冒烟（需先打包）
 ```
 
-- `npm test`（当前 217 项）覆盖：外链白名单（`url-policy`）、API 客户端请求头/无 `Origin`/包络与错误（本地 http 测试 server）、
+- `npm test`（当前 223 项）覆盖：外链白名单（`url-policy`）、API 客户端请求头/无 `Origin`/包络与错误（本地 http 测试 server）、
   `test/autostart.test.mjs`（打包/开发期登录项参数、Windows `launchItems` 状态匹配与错误回退；开发模式 `launchItems.args` 为空时仍能识别并关闭）、
   `test/preferences.test.mjs`（本地偏好文件、话题过滤、点击记录字段与输入校验、版本校验、emoji 安全截断、点击日志轮转、`click_personalization` 默认/保存/非法值、关闭时不记录点击、点击统计/清空幂等/不删除偏好、恢复默认话题）与内容偏好/点击 IPC 通道、
   `test/llm-config.test.mjs`（常量/回环规则表驱动与 Java 一致/URL 协议/userinfo/query/fragment/控制字符/超长/model/timeout/API Key 校验、环境变量 > 设置页 > 默认来源与非法 env 忽略、Key 优先级 `BRIEFING_LLM_API_KEY` > `DEEPSEEK_API_KEY` > 已保存、`buildChildLlmEnv` 删除语义与错误文案不含值）、
   `test/ai-settings.test.mjs`（`settings.json` 默认/读写/原子写/损坏与未知版本回退/未知字段拒绝；假 `safeStorage` 加密保存/替换/清除/不可用/加密抛错/损坏密文无法解密/密钥文件头与临时文件仅密文/错误与日志不含明文 Key）、
   `test/llm-connection-tester.test.mjs`（本机 mock HTTP：请求方法/路径/Authorization/合成 ping 体/`stream:false`、200 兼容结构、401/403/404/429/5xx、其它非 2xx、超时、连接拒绝、TLS 失败、非法 JSON/结构、3xx 不跟随、响应超限、Abort 取消、错误/结果不泄露 Key/响应体/异常原文）、
-  `test/settings-service.test.mjs`（聚合视图脱敏与默认/环境变量覆盖来源、离线保存写入偏好/settings/密文且全目录无明文 Key、在线托管保存后重启并在重启时注入新配置/重复保存不重启、重启失败保留设置并提示、外部/离线 apply 状态、生成中阻止 AI 保存但内容偏好仍保存、严格入参校验失败不写文件、safeStorage 不可用/加密失败拒绝 Key 且非敏感字段仍保存、损坏密文+环境变量兜底/重输恢复、清空点击历史幂等、测试连接草稿/Key 回退/超时/校验拦截/单飞取消/面板状态校验）、
+  `test/settings-service.test.mjs`（聚合视图脱敏与默认/环境变量覆盖来源、`BRIEFING_LLM_ENABLED` Spring 布尔别名与非法 env 警告、环境变量覆盖时测试连接按生效 Base URL/模型/超时请求、离线保存写入偏好/settings/密文且全目录无明文 Key、在线托管保存后强制重启（`retry({force:true})`）并在重启时注入新配置/重复保存不重启、重启失败保留设置并提示、外部/离线 apply 状态、生成中阻止 AI 保存但内容偏好仍保存、重启前二次生成检查、严格入参校验失败不写文件、safeStorage 不可用/加密失败/设置保存失败返回结构化 partial 结果且非敏感字段仍保存、损坏密文+环境变量兜底/重输恢复、查看视图/草稿 Key 测试连接/回退已保存 Key 的解密次数、清空点击历史幂等、测试连接超时/校验拦截/单飞取消/面板状态校验）、
   `test/format.test.mjs` 新增设置页纯函数（Base URL 回环规则表驱动与主进程一致、模型/超时/Key 校验文案、端点预览、点击统计/字节/Key 状态/覆盖提示文案）、
   `test/ui.test.mjs` 新增设置面板入口/模态无障碍/去重确认/样式 tokens/对比度/最小字号/`prefers-reduced-motion`/无 `innerHTML` 静态检查、`test/backend-manager.test.mjs` 新增 `llmEnvProvider` 注入/删除 Key/launchInfo 不含 Key/provider 异常降级、`test/ipc-handlers.test.mjs`/`preload.test.mjs` 新增设置通道包络/来源校验/缺失服务/异常脱敏/键白名单/订阅/主进程静态检查（含托盘“设置…”、失焦隐藏暂停、safeStorage、禁止明文降级、NSIS 桌面快捷方式）、
   到期提醒接口 `GET /api/todos/reminders/due`（带 token/无 Origin）与 `POST /api/todos/{id}/reminder-ack`（校验 ID、无 body、404 包络）、
@@ -299,8 +301,10 @@ npm.cmd run test:smoke:packaged  # 打包产物 dist/win-unpacked 端到端冒�
   `backend-down`（无后端时的降级界面、“重试”与“查看日志”、日志文件创建且冒烟下不拉起外部编辑器）。
   设置 `BRIEFING_SMOKE_SCREENSHOT_DIR=<目录>` 可保存各状态截图（含 happy 首屏 `00-happy-initial.png`、限时待办列表/编辑 `10-timed-todo-list.png`/`11-timed-todo-edit.png`、语音键入 `12-voice-input.png`、设置面板 `13-settings-panel.png`、
   stale/evening/empty/first-failed/generating 等状态及 `09-backend-down.png`）。
-- `npm run test:smoke` 以临时数据目录与随机端口启动 Electron → 托管 Java 后端 → 运行 `happy` 场景。
-  模拟模式下可用 `node test/run-smoke.cjs --mock --scenario=happy|states|backend-down` 单独运行某个场景。
+- `npm run test:smoke` 以临时数据目录与随机端口启动 Electron → 托管 Java 后端，依次运行：
+  `real/happy`（默认离线：完整 UI/待办/语音/设置页离线流程与退出后数据目录 Key 扫描）与
+  `real/online-settings`（`BRIEFING_OFFLINE=false` + 调度器关闭 + 本地 mock 天气/RSS/LLM：在设置页填写 mock Base URL/模型/Key 并保存 → 在线+托管重启 Java → 手动刷新 → 真实 Java 后端使用设置页保存的模型与 Key 调通 mock LLM 并生成简报 → 断言启动诊断/数据目录无明文 Key）。
+  模拟模式下可用 `node test/run-smoke.cjs --mock --scenario=happy|states|backend-down` 单独运行某个场景；真实模式可用 `--scenario=online-settings` 单独运行在线设置页集成场景。
   真实模式默认宽松校验首屏内容（允许后端启动即补跑），但要求手动刷新成功；
   `BRIEFING_SMOKE_ALLOW_REFRESH_FAILURE=1` 可放宽刷新成功断言，`BRIEFING_SMOKE_STRICT=1` 让缺少 jar 时以退出码 2 结束。
   失败时保留临时目录（含 `result.json`、失败截图、`data/logs/server.log`）便于排查。
@@ -473,4 +477,5 @@ resources/
   不影响 IPC 返回与业务闭环。
 - Newsreader / Instrument Sans / IBM Plex Mono 仅包含 latin 子集，不含中日韩字形；中文标题/正文/标签按 `style.css` 的字体栈回退到系统 CJK 字体
   （本机为 Noto Serif SC / Noto Sans SC；缺失时回退宋体/微软雅黑），拉丁字母、数字与符号仍使用三套自托管字体。
+- Electron 45 已将同步 `safeStorage.isEncryptionAvailable/encryptString/decryptString` 标记为 deprecated（推荐异步 API），当前实现仍使用同步接口以保持主进程 `getChildLlmEnv` 的同步注入与现有注入式测试兼容，运行时会输出弃用警告；后续升级 Electron 前需迁移到异步 `safeStorage` API（或用可缓存密文/异步启动流程替代），本期不阻塞。
 - 设置页 API Key 经 Electron `safeStorage`（Windows DPAPI）加密，密文绑定当前 Windows 用户；把数据目录复制到其它用户/机器后无法解密（按 `undecryptable` 提示重新输入，不自动删除，也不回退明文）。`safeStorage` 不可用时（极少数无 DPAPI 环境）拒绝保存 Key，可改用环境变量或仅用输入框值测试连接；环境变量 Key 会进入 Java 子进程环境，同一 Windows 用户下具有调试权限的进程理论上可读取该环境边界与既有模型一致。Key 保存/替换/清除后，在线+托管模式会重启后端使新环境变量生效；离线模式仅保存并提示以 `BRIEFING_OFFLINE=false` 启动后生效。测试连接会访问用户填写的 Base URL（需网络），失败不改变已保存设置；测试连接不做 DNS 解析的回环策略与后端一致，不跟随重定向。

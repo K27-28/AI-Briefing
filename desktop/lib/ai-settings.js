@@ -216,7 +216,8 @@ class AiSettingsStore {
     }
   }
 
-  _inspectKey() {
+  _inspectKey(options = {}) {
+    const verify = options.verify !== false;
     const encryptionAvailable = this._isEncryptionAvailable();
     const file = this._readKeyFile();
     const hasSavedKey = file.exists;
@@ -245,6 +246,10 @@ class AiSettingsStore {
       if (!header.equals(KEY_FILE_HEADER_BUF)) throw new Error('invalid key header');
       const payload = file.buffer.subarray(KEY_FILE_HEADER_BUF.length);
       if (payload.length === 0) throw new Error('empty key payload');
+      if (!verify) {
+        // 仅做元数据检查：不调用 decryptString，不产生明文 Key；状态为暂定 saved（仅在不需要取明文时使用）。
+        return { encryptionAvailable: true, hasSavedKey: true, keyState: 'saved', key: null };
+      }
       if (!this.safeStorage || typeof this.safeStorage.decryptString !== 'function') {
         throw new Error('decrypt unavailable');
       }
@@ -264,9 +269,9 @@ class AiSettingsStore {
   }
 
   /** @returns {{encryptionAvailable: boolean, hasSavedKey: boolean, keyState: 'none'|'saved'|'undecryptable'|'unavailable'}} */
-  getKeyInfo() {
+  getKeyInfo(options = {}) {
     try {
-      const inspected = this._inspectKey();
+      const inspected = this._inspectKey(options && typeof options === 'object' ? options : {});
       return {
         encryptionAvailable: inspected.encryptionAvailable,
         hasSavedKey: inspected.hasSavedKey,

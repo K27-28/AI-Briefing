@@ -204,10 +204,38 @@ class SettingsService {
   _effectiveForView(env) {
     const stored = this.aiSettingsStore.readSettings();
     const keyInfo = this._safeKeyInfo();
-    const savedKey = this._getSavedKeyIfAny(keyInfo);
+    // 视图只需要知道是否存在可用的已保存 Key（来源标记用 hasStoredKey），不解密明文。
     const effective = resolveEffectiveAiConfig({
       env: env || this._env(),
       // 尚未保存过 settings.json 时使用内置默认值（来源标记为 default 而非 settings）。
+      stored: stored.exists ? stored.llm : null,
+      storedKey: null,
+      keyState: keyInfo.keyState,
+      hasStoredKey: keyInfo.keyState === 'saved',
+    });
+    return { stored, keyInfo, effective };
+  }
+
+  /** 启动/重启后端时按需解密一次已保存 Key。 */
+  _effectiveForLaunch(env) {
+    const stored = this.aiSettingsStore.readSettings();
+    let keyInfo;
+    let savedKey = null;
+    try {
+      const inspected = this.aiSettingsStore.getSavedKey();
+      keyInfo = {
+        encryptionAvailable: Boolean(inspected && inspected.encryptionAvailable),
+        hasSavedKey: Boolean(inspected && inspected.hasSavedKey),
+        keyState: inspected && typeof inspected.keyState === 'string' ? inspected.keyState : 'unavailable',
+      };
+      if (keyInfo.keyState === 'saved' && inspected && typeof inspected.key === 'string' && inspected.key) {
+        savedKey = inspected.key;
+      }
+    } catch {
+      keyInfo = this._safeKeyInfo();
+    }
+    const effective = resolveEffectiveAiConfig({
+      env: env || this._env(),
       stored: stored.exists ? stored.llm : null,
       storedKey: savedKey,
       keyState: keyInfo.keyState,
@@ -278,6 +306,7 @@ class SettingsService {
         externalBackend: Boolean(this._isExternal()),
         settingsExists: Boolean(stored.exists),
         settingsWarning: stored.warning || null,
+        warnings: Array.isArray(effective.warnings) ? effective.warnings.slice() : [],
       },
     };
   }
@@ -285,7 +314,7 @@ class SettingsService {
   /** 供 BackendManager 在每次启动/重启 Java 子进程时调用；Key 仅在此刻按需解密到内存。 */
   getChildLlmEnv() {
     try {
-      const { effective } = this._effectiveForView();
+      const { effective } = this._effectiveForLaunch();
       const childEnv = buildChildLlmEnv(effective);
       this._lastAppliedLlmFingerprint = this._fingerprintChildLlmEnv(childEnv);
       return childEnv;
@@ -319,7 +348,51 @@ class SettingsService {
   }
 
   /**
+   * 根据生效配置是否变化决定应用方式：离线/外部仅提示；在线+托管强制重启后端；
+   * 重启前再次检查生成任务（竞态复核），生成中不中断在途任务，返回明确 failed 提示。
+   */
+  async _applyAiChange(aiChanged) {
+    if (!aiChanged) return { state: 'unchanged' };
+    if (this._isOffline()) {
+      return {
+        state: 'deferred-offline',
+        message:
+          '当前离线模式：AI 摘要仅在在线采集（BRIEFING_OFFLINE=false）时生效；设置会保存，启用在线模式并重启应用后生效',
+      };
+    }
+    if (this._isExternal()) {
+      return {
+        state: 'external-not-applied',
+        message: '已保存；当前为外部后端模式，需自行使用对应环境变量重启外部服务后生效',
+      };
+    }
+    if (await this._isGenerating()) {
+      return {
+        state: 'failed',
+        message: '设置已保存，但正在生成简报，未重启本地服务；请在生成完成后重试或重启应用',
+      };
+    }
+    const backend = this._getBackend();
+    let status = null;
+    if (backend && typeof backend.retry === 'function') {
+      try {
+        // force：即使后端处于 starting，也停止旧启动并以最新 env 重新启动，避免复用旧配置的启动 Promise。
+        status = await backend.retry({ force: true });
+      } catch {
+        status = null;
+      }
+    }
+    if (status && status.state === 'ready') {
+      return { state: 'restarted', message: '设置已保存并生效' };
+    }
+    const reason = status && typeof status.message === 'string' && status.message ? status.message : '未知原因';
+    return { state: 'failed', message: `设置已保存，但本地服务重启失败：${reason}` };
+  }
+
+  /**
    * 聚合保存内容偏好与 AI 配置。
+   * 任一步写入失败时：若此前没有任何部分写入，返回普通错误；若已有部分写入（偏好/非敏感设置已保存），
+   * 返回 {ok:true, partial:true, savedParts, view, apply:{state:'failed', message}} 让界面同步已保存状态并保留未保存草稿。
    * @param {unknown} input
    * @returns {Promise<object>} 统一包络
    */
@@ -336,7 +409,7 @@ class SettingsService {
       const oldSavedKey = this._getSavedKeyIfAny(oldKeyInfo);
       const oldEffective = resolveEffectiveAiConfig({
         env,
-        stored: oldStored.llm,
+        stored: oldStored.exists ? oldStored.llm : null,
         storedKey: oldSavedKey,
         keyState: oldKeyInfo.keyState,
       });
@@ -385,67 +458,88 @@ class SettingsService {
         if (!savedPrefs.ok) return savedPrefs;
       }
 
-      // 先保存非敏感设置，再写/清密文：即使加密不可用或 Key 保存失败，非敏感字段仍已保存，
-      // 返回错误提示用户 Key 未保存（不会回退明文）。
+      const savedParts = {
+        preferences: true, // 偏好未变化或已成功写入（失败会提前返回）
+        settings: false,
+        key: ai.apiKeyAction === 'keep',
+      };
       let aiSaved = false;
+      let keyError = null;
       if (!aiBlocked) {
         const savedSettings = this.aiSettingsStore.saveSettings(newLlm);
-        if (!savedSettings.ok) return savedSettings;
+        if (!savedSettings.ok) {
+          if (!preferencesChanged) return savedSettings;
+          const view = this._buildView();
+          const message = `内容偏好已保存，但 AI 设置保存失败：${savedSettings.error.message}`;
+          this._logFixed('[settings] saved partial preferences=true settings=false key=false');
+          return {
+            ok: true,
+            data: {
+              saved: true,
+              partial: true,
+              preferencesChanged,
+              aiChanged: false,
+              aiBlocked: false,
+              savedParts: { preferences: true, settings: false, key: false },
+              view,
+              apply: { state: 'failed', message },
+            },
+          };
+        }
+        savedParts.settings = true;
         aiSaved = true;
         if (ai.apiKeyAction === 'replace') {
           const keyResult = this.aiSettingsStore.saveKey(ai.apiKey);
-          if (!keyResult.ok) return keyResult;
+          if (!keyResult.ok) keyError = keyResult.error;
+          else savedParts.key = true;
         } else if (ai.apiKeyAction === 'clear') {
           const keyResult = this.aiSettingsStore.clearKey();
-          if (!keyResult.ok) return keyResult;
+          if (!keyResult.ok) keyError = keyResult.error;
+          else savedParts.key = true;
         }
       }
 
-      const view = this._buildView();
-      const freshStored = this.aiSettingsStore.readSettings();
-      const freshKeyInfo = this._safeKeyInfo();
-      const freshSavedKey = this._getSavedKeyIfAny(freshKeyInfo);
-      const freshEffective = resolveEffectiveAiConfig({
-        env: this._env(),
-        stored: freshStored.llm,
-        storedKey: freshSavedKey,
-        keyState: freshKeyInfo.keyState,
-      });
-      const freshFingerprint = this._fingerprintChildLlmEnv(buildChildLlmEnv(freshEffective));
+      const freshState = this._effectiveForLaunch();
+      const freshFingerprint = this._fingerprintChildLlmEnv(buildChildLlmEnv(freshState.effective));
       const aiChanged = aiSaved && oldChildFingerprint !== freshFingerprint;
 
       let apply;
       if (aiBlocked) {
         apply = { state: 'blocked-generating', message: '正在生成简报，请稍后再保存 AI 设置' };
-      } else if (!aiChanged) {
-        apply = { state: 'unchanged' };
-      } else if (this._isOffline()) {
-        apply = {
-          state: 'deferred-offline',
-          message:
-            '当前离线模式：AI 摘要仅在在线采集（BRIEFING_OFFLINE=false）时生效；设置会保存，启用在线模式并重启应用后生效',
-        };
-      } else if (this._isExternal()) {
-        apply = {
-          state: 'external-not-applied',
-          message: '已保存；当前为外部后端模式，需自行使用对应环境变量重启外部服务后生效',
-        };
       } else {
-        const backend = this._getBackend();
-        let status = null;
-        if (backend && typeof backend.retry === 'function') {
-          try {
-            status = await backend.retry();
-          } catch {
-            status = null;
-          }
-        }
-        if (status && status.state === 'ready') {
-          apply = { state: 'restarted', message: '设置已保存并生效' };
+        apply = await this._applyAiChange(aiChanged);
+      }
+
+      let view = this._buildView();
+      if (keyError) {
+        const keyLabel = ai.apiKeyAction === 'replace' ? 'API Key 未保存' : 'API Key 未清除';
+        let message;
+        if (apply.state === 'restarted') {
+          message = `AI 设置已保存并生效，但${keyLabel}：${keyError.message}`;
+        } else if (apply.state === 'failed') {
+          message = `${apply.message}；且${keyLabel}：${keyError.message}`;
         } else {
-          const reason = status && typeof status.message === 'string' && status.message ? status.message : '未知原因';
-          apply = { state: 'failed', message: `设置已保存，但本地服务重启失败：${reason}` };
+          message = `设置已保存，但${keyLabel}：${keyError.message}`;
         }
+        apply = { state: 'failed', message };
+        view = this._buildView();
+        this._logFixed(
+          `[settings] saved partial preferencesChanged=${preferencesChanged} aiChanged=${aiChanged} keyError=${keyError.code}`,
+        );
+        return {
+          ok: true,
+          data: {
+            saved: true,
+            partial: true,
+            preferencesChanged,
+            aiChanged,
+            aiBlocked: false,
+            savedParts,
+            keyError,
+            view,
+            apply,
+          },
+        };
       }
 
       this._logFixed(
@@ -459,6 +553,7 @@ class SettingsService {
           preferencesChanged,
           aiChanged,
           aiBlocked,
+          savedParts,
           view,
           apply,
         },
@@ -504,24 +599,58 @@ class SettingsService {
       if (!isPlainObject(payload) || !hasOnlyKeys(payload, ['baseUrl', 'model', 'apiKey', 'timeoutMs'])) {
         return fail('INVALID_REQUEST', '测试请求格式无效');
       }
-      const baseCheck = validateBaseUrl(payload.baseUrl);
+      const env = this._env();
+      const storedRec = this.aiSettingsStore.readSettings();
+      // 仅解析环境变量/设置页字段（不读取已保存 Key，避免无谓解密）；用于把未编辑字段对齐到生效值。
+      const envEffective = resolveEffectiveAiConfig({
+        env,
+        stored: storedRec.exists ? storedRec.llm : null,
+        storedKey: null,
+        keyState: 'undecryptable',
+      });
+
+      // 未编辑的字段（值与设置页保存值相同）若被环境变量覆盖，测试连接按合并后的生效值请求，
+      // 避免把环境变量 Key 发往设置页里的旧/默认端点；用户显式修改后的草稿优先。
+      let baseRaw = payload.baseUrl;
+      if (
+        typeof baseRaw === 'string' &&
+        baseRaw.trim() === storedRec.llm.baseUrl &&
+        envEffective.overrides.baseUrl
+      ) {
+        baseRaw = envEffective.baseUrl;
+      }
+      const baseCheck = validateBaseUrl(baseRaw);
       if (!baseCheck.ok) return fail('TEST_INVALID_URL', baseCheck.error.message);
-      const modelCheck = validateModel(payload.model);
+
+      let modelRaw = payload.model;
+      if (
+        typeof modelRaw === 'string' &&
+        modelRaw.trim() === storedRec.llm.model &&
+        envEffective.overrides.model
+      ) {
+        modelRaw = envEffective.model;
+      }
+      const modelCheck = validateModel(modelRaw);
       if (!modelCheck.ok) return fail('TEST_INVALID_MODEL', modelCheck.error.message);
 
-      const { effective } = this._effectiveForView();
-      let timeoutMs = effective.timeoutMs;
+      let timeoutMs;
       if (
-        payload.timeoutMs !== undefined &&
-        payload.timeoutMs !== null &&
-        !(typeof payload.timeoutMs === 'string' && payload.timeoutMs.trim() === '')
+        payload.timeoutMs === undefined ||
+        payload.timeoutMs === null ||
+        (typeof payload.timeoutMs === 'string' && payload.timeoutMs.trim() === '')
       ) {
+        timeoutMs = envEffective.timeoutMs;
+      } else {
         const timeoutCheck = validateTimeoutMs(payload.timeoutMs);
         if (!timeoutCheck.ok) return fail('TEST_INVALID_TIMEOUT', timeoutCheck.error.message);
         timeoutMs = timeoutCheck.value;
+        if (timeoutMs === storedRec.llm.timeoutMs && envEffective.overrides.timeoutMs) {
+          timeoutMs = envEffective.timeoutMs;
+        }
       }
 
       let apiKey = null;
+      let draftKeyProvided = false;
       if (Object.prototype.hasOwnProperty.call(payload, 'apiKey') && payload.apiKey !== undefined) {
         if (typeof payload.apiKey !== 'string') {
           return fail('INVALID_REQUEST', '测试请求格式无效');
@@ -530,9 +659,21 @@ class SettingsService {
           const keyCheck = validateApiKey(payload.apiKey);
           if (!keyCheck.ok) return fail('TEST_INVALID_API_KEY', keyCheck.error.message);
           apiKey = keyCheck.value;
+          draftKeyProvided = true;
         }
       }
-      if (!apiKey) apiKey = effective.apiKey;
+      if (!apiKey) apiKey = envEffective.apiKey;
+      if (!apiKey && !draftKeyProvided) {
+        // 仅在需要回退到已保存 Key 时才解密（getSavedKey 一次完成元数据校验与解密）。
+        try {
+          const saved = this.aiSettingsStore.getSavedKey();
+          if (saved && saved.keyState === 'saved' && typeof saved.key === 'string' && saved.key) {
+            apiKey = saved.key;
+          }
+        } catch {
+          apiKey = null;
+        }
+      }
       if (!apiKey) {
         return fail('TEST_MISSING_KEY', '请先填写 API Key 或配置环境变量');
       }

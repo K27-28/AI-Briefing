@@ -427,3 +427,17 @@ test('UI: 设置面板样式仅使用 tokens、无渐变、最小字号 >= 11px�
   assert.match(css, /@media \(prefers-reduced-motion: reduce\)\s*\{[\s\S]*?animation-duration:\s*0\.01ms !important/);
   assert.match(css, /@media \(prefers-reduced-motion: reduce\)\s*\{[\s\S]*?transition-duration:\s*0\.01ms !important/);
 });
+
+test('设置页：环境变量警告、字段来源/生效值提示、部分保存同步与清除标记保护存在', () => {
+  const html = fs.readFileSync(path.resolve(__dirname, '..', 'renderer', 'index.html'), 'utf8');
+  const app = fs.readFileSync(path.resolve(__dirname, '..', 'renderer', 'app.js'), 'utf8');
+  assert.ok(html.includes('id="settings-ai-env-warning"'), '缺少环境变量警告容器');
+  assert.ok(app.includes('function formatFieldSourceNote'), '缺少字段来源/生效值提示');
+  assert.ok(app.includes('当前生效值来自设置页'), '字段来源提示应显示设置页来源');
+  assert.ok(app.includes('当前使用默认值'), '字段来源提示应显示默认值来源');
+  assert.ok(app.includes('function handlePartialSaveState'), '缺少部分保存结果处理');
+  assert.ok(app.includes('handlePartialSaveState(data)'), '保存流程应处理 partial 结果');
+  assert.ok(app.includes('clearPending'), '清除 Key 标记需在输入清空后保留');
+  assert.ok(app.includes('function formatEnvWarning'), '需要将环境变量 warnings 转为可读提示');
+  assert.equal(/innerHTML\s*=/.test(app), false);
+});

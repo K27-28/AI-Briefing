@@ -1237,6 +1237,62 @@ test('backend-manager: 重启/retry 时再次调用 llmEnvProvider 并使用新�
   }
 });
 
+test('backend-manager: starting 状态调用 retry({force:true}) 会停止旧启动并以最新 provider env 重启', async () => {
+  const providerCalls = [];
+  let releaseFirstHealth;
+  const firstHealthGate = new Promise((resolve) => {
+    releaseFirstHealth = resolve;
+  });
+  let healthCalls = 0;
+  const h = createHarness({
+    llmEnvProvider: () => {
+      providerCalls.push(providerCalls.length + 1);
+      return {
+        BRIEFING_LLM_ENABLED: 'true',
+        BRIEFING_LLM_BASE_URL: `https://provider-${providerCalls.length}.example.com/v1`,
+        BRIEFING_LLM_MODEL: `model-${providerCalls.length}`,
+        BRIEFING_LLM_TIMEOUT_MS: '20000',
+        BRIEFING_LLM_API_KEY: `sk-provider-${providerCalls.length}`,
+        DEEPSEEK_API_KEY: null,
+      };
+    },
+    healthCheck: async () => {
+      healthCalls += 1;
+      if (healthCalls === 1) {
+        await firstHealthGate;
+      }
+      return true;
+    },
+  });
+
+  const firstStart = h.manager.start();
+  // 等第一次启动完成 spawn 并进入健康检查阶段
+  for (let i = 0; i < 50 && !(h.spawnCalls.length === 1 && healthCalls === 1); i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 2));
+  }
+  assert.equal(h.spawnCalls.length, 1);
+  assert.equal(healthCalls, 1);
+  assert.equal(h.manager.status.state, 'starting');
+  assert.equal(h.spawnCalls[0].opts.env.BRIEFING_LLM_MODEL, 'model-1');
+
+  const forced = await h.manager.retry({ force: true });
+  assert.equal(forced.state, 'ready');
+  assert.equal(providerCalls.length, 2, 'force retry 必须重新调用 provider');
+  assert.equal(h.spawnCalls.length, 2, 'force retry 必须用新配置重新 spawn');
+  assert.equal(h.children[0].killed, true, '旧的 starting 子进程应被停止');
+  assert.equal(h.spawnCalls[1].opts.env.BRIEFING_LLM_BASE_URL, 'https://provider-2.example.com/v1');
+  assert.equal(h.spawnCalls[1].opts.env.BRIEFING_LLM_MODEL, 'model-2');
+  assert.equal(h.spawnCalls[1].opts.env.BRIEFING_LLM_API_KEY, 'sk-provider-2');
+
+  // 旧启动的健康检查随后返回也不能把状态改回/覆盖新子进程
+  releaseFirstHealth();
+  const firstResult = await firstStart;
+  assert.equal(firstResult.state, 'ready');
+  assert.equal(h.spawnCalls.length, 2);
+  assert.equal(h.manager.status.state, 'ready');
+  await h.manager.stop();
+});
+
 test('backend-manager: llmEnvProvider 抛错时安全降级为继承环境并输出固定日志', async () => {
   const previousPrimary = process.env.BRIEFING_LLM_API_KEY;
   const previousFallback = process.env.DEEPSEEK_API_KEY;

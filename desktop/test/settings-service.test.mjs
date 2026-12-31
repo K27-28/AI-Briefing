@@ -16,12 +16,18 @@ const {
 } = require('../lib/llm-config.js');
 
 function makeSafeStorage(options = {}) {
-  const state = { available: options.available !== false, failEncrypt: Boolean(options.failEncrypt) };
+  const state = {
+    available: options.available !== false,
+    failEncrypt: Boolean(options.failEncrypt),
+    encryptCalls: 0,
+    decryptCalls: 0,
+  };
   // 用简单 XOR 模拟 DPAPI 密文：输出不等于明文，也不包含明文或 Base64(明文)。
   return {
     state,
     isEncryptionAvailable: () => state.available,
     encryptString: (plain) => {
+      state.encryptCalls += 1;
       if (state.failEncrypt) throw new Error('encrypt failed');
       const bytes = Buffer.from(plain, 'utf8');
       const out = Buffer.alloc(3 + bytes.length);
@@ -32,6 +38,7 @@ function makeSafeStorage(options = {}) {
       return out;
     },
     decryptString: (buffer) => {
+      state.decryptCalls += 1;
       const buf = Buffer.from(buffer);
       if (buf.length < 4 || buf[0] !== 0x45 || buf[1] !== 0x4e || buf[2] !== 0x43) {
         throw new Error('bad ciphertext');
@@ -62,7 +69,7 @@ function makeHarness(options = {}) {
   const prefs = new PreferencesStore(dir);
   const safeStorage = options.safeStorage === undefined ? makeSafeStorage() : options.safeStorage;
   const ai = new AiSettingsStore(dir, { safeStorage });
-  const calls = { retry: 0, testAi: [], logs: [], panelOpen: [], envAtRetry: null };
+  const calls = { retry: 0, retryArgs: [], testAi: [], logs: [], panelOpen: [], envAtRetry: null };
   const backend =
     options.backend !== undefined
       ? options.backend
@@ -73,11 +80,17 @@ function makeHarness(options = {}) {
           },
         };
   let latestStatus = options.generating ? 'running' : 'succeeded';
+  let sequenceIndex = 0;
   const api = {
-    getLatestBriefing: async () => ({
-      ok: true,
-      data: { briefing: null, is_stale: false, last_attempt: { status: latestStatus } },
-    }),
+    getLatestBriefing: async () => {
+      const status = Array.isArray(options.generatingSequence)
+        ? options.generatingSequence[Math.min(sequenceIndex++, options.generatingSequence.length - 1)]
+        : latestStatus;
+      return {
+        ok: true,
+        data: { briefing: null, is_stale: false, last_attempt: { status } },
+      };
+    },
   };
   let service;
   const fakeTestAi =
@@ -103,9 +116,10 @@ function makeHarness(options = {}) {
   // 让在线托管测试可观测重启时注入的环境（实际由 BackendManager 在 spawn 前调用 provider）。
   if (options.backend === undefined && backend && typeof backend.retry === 'function') {
     const originalRetry = backend.retry;
-    backend.retry = async () => {
+    backend.retry = async (...args) => {
+      calls.retryArgs.push(args);
       calls.envAtRetry = service.getChildLlmEnv();
-      return originalRetry();
+      return originalRetry(...args);
     };
   }
   return {
@@ -195,7 +209,7 @@ test('settings-service: 默认视图脱敏且反映默认值/点击个性化开�
   }
 });
 
-test('settings-service: 环境变量覆盖优先级（字段/Key）且视图不泄露环境变量 Key', () => {
+test('settings-service: 环境变量覆盖优先级（字段/Key）、测试连接按生效值且视图不泄露 Key', async () => {
   const env = {
     BRIEFING_LLM_ENABLED: 'false',
     BRIEFING_LLM_BASE_URL: 'https://env.example.com/v1/',
@@ -235,6 +249,36 @@ test('settings-service: 环境变量覆盖优先级（字段/Key）且视图不�
     assert.equal(childEnv.BRIEFING_LLM_BASE_URL, 'https://env.example.com/v1');
     assert.equal(childEnv.BRIEFING_LLM_MODEL, 'env-model');
     assert.equal(childEnv.BRIEFING_LLM_TIMEOUT_MS, '15000');
+    assert.deepEqual(view.ai.warnings, []);
+
+    // 环境变量覆盖 + 未编辑的设置页默认值：测试连接必须使用生效的环境变量 Base URL/模型/超时/Key，
+    // 不能把环境变量 Key 发往设置页里的默认端点。
+    const envTest = await h.service.testAiConnection({
+      baseUrl: DEFAULT_BASE_URL,
+      model: DEFAULT_MODEL,
+      timeoutMs: String(DEFAULT_TIMEOUT_MS),
+    });
+    assert.equal(envTest.ok, true, JSON.stringify(envTest));
+    assert.equal(h.calls.testAi.length, 1);
+    assert.equal(h.calls.testAi[0].baseUrl, 'https://env.example.com/v1');
+    assert.equal(h.calls.testAi[0].model, 'env-model');
+    assert.equal(h.calls.testAi[0].timeoutMs, 15000);
+    assert.equal(h.calls.testAi[0].apiKey, 'env-secret-123');
+    assert.equal(JSON.stringify(envTest).includes('env-secret-123'), false);
+
+    // 用户显式修改草稿字段时，测试连接使用草稿（Key 为空仍回退环境变量 Key）。
+    await h.service.testAiConnection({
+      baseUrl: 'https://draft.example.com/v1',
+      model: 'draft-model',
+      timeoutMs: '9000',
+      apiKey: 'draft-key',
+    });
+    assert.equal(h.calls.testAi[1].baseUrl, 'https://draft.example.com/v1');
+    assert.equal(h.calls.testAi[1].model, 'draft-model');
+    assert.equal(h.calls.testAi[1].timeoutMs, 9000);
+    assert.equal(h.calls.testAi[1].apiKey, 'draft-key');
+    // 草稿 Key 场景不应触发已保存 Key 解密（此环境变量场景下也无已保存文件）
+    assert.equal(h.safeStorage.state.decryptCalls, 0);
 
     // 仅 DEEPSEEK_API_KEY 时回退来源标注
     delete h.env.BRIEFING_LLM_API_KEY;
@@ -356,6 +400,7 @@ test('settings-service: 在线+托管保存 AI 配置后重启后端并在重启
     assert.equal(res.data.apply.state, 'restarted');
     assert.equal(res.data.apply.message, '设置已保存并生效');
     assert.equal(h.calls.retry, 1);
+    assert.deepEqual(h.calls.retryArgs[0][0], { force: true }, '设置页保存应强制重启，避免复用旧启动 Promise');
     assert.equal(h.calls.envAtRetry.BRIEFING_LLM_BASE_URL, 'http://127.0.0.1:11434/v1');
     assert.equal(h.calls.envAtRetry.BRIEFING_LLM_MODEL, 'qwen-max');
     assert.equal(h.calls.envAtRetry.BRIEFING_LLM_TIMEOUT_MS, '25000');
@@ -573,12 +618,19 @@ test('settings-service: safeStorage 不可用/加密失败时拒绝保存 Key、
           apiKey: 'sk-unavailable-secret',
         },
       });
-      assert.equal(res.ok, false);
-      assert.equal(res.error.code, 'ENCRYPTION_UNAVAILABLE');
+      // 非敏感字段已保存 + Key 失败：返回结构化 partial 结果，不误报整体失败
+      assert.equal(res.ok, true, JSON.stringify(res));
+      assert.equal(res.data.saved, true);
+      assert.equal(res.data.partial, true);
+      assert.deepEqual(res.data.savedParts, { preferences: true, settings: true, key: false });
+      assert.equal(res.data.keyError.code, 'ENCRYPTION_UNAVAILABLE');
       assert.equal(
-        res.error.message,
+        res.data.keyError.message,
         '当前系统无法安全加密保存 API Key，请配置环境变量或稍后重试',
       );
+      assert.equal(res.data.apply.state, 'failed');
+      assert.equal(res.data.apply.message.includes('API Key 未保存'), true);
+      assert.equal(res.data.apply.message.includes('当前系统无法安全加密保存 API Key'), true);
       assert.equal(JSON.stringify(res).includes('sk-unavailable-secret'), false);
       // 非敏感字段已保存
       const settingsFile = JSON.parse(fs.readFileSync(path.join(h.dir, 'settings.json'), 'utf8'));
@@ -591,11 +643,12 @@ test('settings-service: safeStorage 不可用/加密失败时拒绝保存 Key、
       for (const file of collectFiles(h.dir)) {
         assert.equal(fs.readFileSync(file).includes(Buffer.from('sk-unavailable-secret')), false);
       }
-      const view = h.service.getView().data;
+      const view = res.data.view;
       assert.equal(view.ai.apiKey.encryptionAvailable, false);
       assert.equal(view.ai.apiKey.keyState, 'unavailable');
       assert.equal(view.ai.apiKey.hasSavedKey, false);
       assert.equal(view.ai.stored.model, 'gpt-4o-mini');
+      assert.equal(view.preferences.topics.includes('science'), true);
     } finally {
       h.cleanup();
     }
@@ -615,13 +668,79 @@ test('settings-service: safeStorage 不可用/加密失败时拒绝保存 Key、
           apiKey: 'sk-encrypt-throw-secret',
         },
       });
-      assert.equal(res.ok, false);
-      assert.equal(res.error.code, 'ENCRYPTION_UNAVAILABLE');
+      assert.equal(res.ok, true, JSON.stringify(res));
+      assert.equal(res.data.partial, true);
+      assert.equal(res.data.keyError.code, 'ENCRYPTION_UNAVAILABLE');
+      assert.equal(res.data.savedParts.settings, true);
+      assert.equal(res.data.savedParts.key, false);
       assert.equal(fs.existsSync(path.join(h.dir, 'secrets', 'llm-key.dat')), false);
       assert.equal(JSON.stringify(res).includes('sk-encrypt-throw-secret'), false);
     } finally {
       h.cleanup();
     }
+  }
+});
+
+test('settings-service: AI 设置保存失败但偏好已保存时返回 partial 结果与最新视图', async () => {
+  const h = makeHarness({ offline: true });
+  try {
+    h.ai.saveSettings = () => ({
+      ok: false,
+      error: { code: 'SETTINGS_SAVE_FAILED', message: '保存 AI 设置失败' },
+    });
+    const res = await h.service.save({
+      preferences: { topics: ['ai', 'life'], clickPersonalization: true },
+      ai: {
+        enabled: true,
+        baseUrl: 'https://api.deepseek.com',
+        model: 'deepseek-chat',
+        timeoutMs: 20000,
+        apiKeyAction: 'keep',
+      },
+    });
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.equal(res.data.partial, true);
+    assert.equal(res.data.preferencesChanged, true);
+    assert.equal(res.data.aiChanged, false);
+    assert.deepEqual(res.data.savedParts, { preferences: true, settings: false, key: false });
+    assert.equal(res.data.apply.state, 'failed');
+    assert.equal(res.data.apply.message, '内容偏好已保存，但 AI 设置保存失败：保存 AI 设置失败');
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(h.dir, 'preferences.json'), 'utf8')).topics, [
+      'ai',
+      'life',
+    ]);
+    assert.equal(res.data.view.preferences.topics.includes('life'), true);
+    assert.equal(fs.existsSync(path.join(h.dir, 'settings.json')), false);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('settings-service: 在线托管保存时生成任务在重启前出现则跳过重启并明确提示', async () => {
+  const h = makeHarness({ offline: false, generatingSequence: ['succeeded', 'running'] });
+  try {
+    h.service.getChildLlmEnv();
+    const res = await h.service.save({
+      preferences: { topics: ['ai', 'dev', 'product'], clickPersonalization: true },
+      ai: {
+        enabled: true,
+        baseUrl: 'https://api.deepseek.com',
+        model: 'deepseek-reasoner',
+        timeoutMs: 20000,
+        apiKeyAction: 'replace',
+        apiKey: 'sk-race-secret',
+      },
+    });
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.equal(res.data.aiChanged, true);
+    assert.equal(res.data.apply.state, 'failed');
+    assert.equal(res.data.apply.message.includes('正在生成简报，未重启本地服务'), true);
+    assert.equal(h.calls.retry, 0, '竞态复核发现生成中时不得重启后端');
+    // 设置已保存
+    assert.equal(JSON.parse(fs.readFileSync(path.join(h.dir, 'settings.json'), 'utf8')).llm.model, 'deepseek-reasoner');
+    assert.equal(fs.existsSync(path.join(h.dir, 'secrets', 'llm-key.dat')), true);
+  } finally {
+    h.cleanup();
   }
 });
 
@@ -749,14 +868,26 @@ test('settings-service: 测试连接合并草稿/有效 Key/超时，校验失�
     }
   }
   {
-    // 已保存 Key 在未输入草稿时使用（主进程解密后仅内存传递）
+    // 已保存 Key 在未输入草稿时使用（主进程解密后仅内存传递）；传入草稿 Key 时不解密已保存密文
     const h = makeHarness();
     try {
       h.ai.saveKey('sk-saved-key-001');
+      h.safeStorage.state.decryptCalls = 0;
+      const draftRes = await h.service.testAiConnection({
+        baseUrl: 'https://api.deepseek.com',
+        model: 'deepseek-chat',
+        apiKey: 'sk-draft-key-002',
+      });
+      assert.equal(draftRes.ok, true);
+      assert.equal(h.calls.testAi[0].apiKey, 'sk-draft-key-002');
+      assert.equal(h.safeStorage.state.decryptCalls, 0, '有草稿 Key 时不应解密已保存 Key');
+
+      h.safeStorage.state.decryptCalls = 0;
       const res = await h.service.testAiConnection({ baseUrl: 'https://api.deepseek.com', model: 'deepseek-chat' });
       assert.equal(res.ok, true);
-      assert.equal(h.calls.testAi[0].apiKey, 'sk-saved-key-001');
+      assert.equal(h.calls.testAi[1].apiKey, 'sk-saved-key-001');
       assert.equal(JSON.stringify(res).includes('sk-saved-key-001'), false);
+      assert.equal(h.safeStorage.state.decryptCalls, 1, '回退已保存 Key 只应解密一次');
     } finally {
       h.cleanup();
     }

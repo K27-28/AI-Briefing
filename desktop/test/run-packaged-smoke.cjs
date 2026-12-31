@@ -332,11 +332,13 @@ async function scenarioHappy() {
   // 退出后全量扫描临时数据目录（settings/密钥密文/日志/SQLite）：假 Key 明文零命中
   const fakeKeys = ['sk-smoke-secret-key-123456', 'sk-smoke-wrong-key-000'];
   const keyHits = [];
+  const scanErrors = [];
   const scanDir = (current) => {
     let entries = [];
     try {
       entries = fs.readdirSync(current, { withFileTypes: true });
-    } catch {
+    } catch (err) {
+      scanErrors.push(`${path.relative(dataDir, current) || '.'}: ${err && err.code ? err.code : 'readdir'}`);
       return;
     }
     for (const entry of entries) {
@@ -346,7 +348,8 @@ async function scenarioHappy() {
         let buf;
         try {
           buf = fs.readFileSync(full);
-        } catch {
+        } catch (err) {
+          scanErrors.push(`${path.relative(dataDir, full)}: ${err && err.code ? err.code : 'read'}`);
           continue;
         }
         for (const key of fakeKeys) {
@@ -358,6 +361,8 @@ async function scenarioHappy() {
   scanDir(dataDir);
   if (keyHits.length > 0) {
     failures.push(`打包数据目录含明文测试 Key：${keyHits.join(', ')}`);
+  } else if (scanErrors.length > 0) {
+    failures.push(`打包数据目录存在未扫描文件：${scanErrors.join(', ')}`);
   } else {
     log('packaged/happy · PASS：退出后数据目录全量扫描无明文测试 Key（含日志/数据库/设置）');
   }

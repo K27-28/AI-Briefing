@@ -541,6 +541,9 @@
           typeof aiRaw.settingsWarning === 'string' && aiRaw.settingsWarning.trim()
             ? aiRaw.settingsWarning.trim()
             : null,
+        warnings: Array.isArray(aiRaw.warnings)
+          ? aiRaw.warnings.filter((item) => typeof item === 'string' && item.trim()).map((item) => item.trim())
+          : [],
       },
     };
   }
@@ -570,6 +573,7 @@
       model: baseline.model,
       timeout: baseline.timeout,
       keyAction: 'keep', // keep | replace | clear
+      clearPending: false, // 已确认“清除已保存 Key”：输入新值后清空时仍恢复为 clear
     };
   }
 
@@ -758,12 +762,62 @@
     show(el, Boolean(text));
   }
 
+  function formatFieldSourceNote(ai, field, effectiveText) {
+    if (!ai) return '';
+    const overrides = ai.overrides || {};
+    if (overrides[field] === true) {
+      const base = F.formatEnvOverrideNotice(overrides, field);
+      return `${base}（当前生效值：${effectiveText}）`;
+    }
+    if (ai.sources && ai.sources[field] === 'settings') {
+      return `当前生效值来自设置页：${effectiveText}`;
+    }
+    return `当前使用默认值：${effectiveText}`;
+  }
+
   function renderSettingsOverrides() {
-    const overrides = state.settings.view ? state.settings.view.ai.overrides : null;
-    setOverrideNote(els.settingsAiEnabledOverride, F.formatEnvOverrideNotice(overrides, 'enabled'));
-    setOverrideNote(els.settingsAiBaseUrlOverride, F.formatEnvOverrideNotice(overrides, 'baseUrl'));
-    setOverrideNote(els.settingsAiModelOverride, F.formatEnvOverrideNotice(overrides, 'model'));
-    setOverrideNote(els.settingsAiTimeoutOverride, F.formatEnvOverrideNotice(overrides, 'timeoutMs'));
+    const s = state.settings;
+    if (!s.view) return;
+    const ai = s.view.ai;
+    const effective = ai.effective || ai.stored;
+    setOverrideNote(
+      els.settingsAiEnabledOverride,
+      formatFieldSourceNote(ai, 'enabled', effective.enabled ? '开启' : '关闭'),
+    );
+    setOverrideNote(els.settingsAiBaseUrlOverride, formatFieldSourceNote(ai, 'baseUrl', effective.baseUrl));
+    setOverrideNote(els.settingsAiModelOverride, formatFieldSourceNote(ai, 'model', effective.model));
+    setOverrideNote(
+      els.settingsAiTimeoutOverride,
+      formatFieldSourceNote(ai, 'timeoutMs', `${effective.timeoutMs} 毫秒`),
+    );
+  }
+
+  function formatSettingsWarning(code) {
+    if (code === 'corrupt') return '设置文件已损坏，已回退默认值';
+    if (code === 'unsupported-version') return '设置文件版本不受支持，已回退默认值';
+    return code;
+  }
+
+  function formatEnvWarning(code) {
+    if (code === 'IGNORED_ENV:BRIEFING_LLM_ENABLED') {
+      return '环境变量 BRIEFING_LLM_ENABLED 的值无效，已忽略并使用设置页/默认值';
+    }
+    if (code === 'INVALID_ENV:BRIEFING_LLM_BASE_URL') {
+      return '环境变量 BRIEFING_LLM_BASE_URL 的值无效：测试连接会被拒绝，且不会回退到默认地址';
+    }
+    if (code === 'INVALID_ENV:BRIEFING_LLM_MODEL') {
+      return '环境变量 BRIEFING_LLM_MODEL 的值无效：测试连接会被拒绝';
+    }
+    if (code === 'IGNORED_ENV:BRIEFING_LLM_TIMEOUT_MS') {
+      return '环境变量 BRIEFING_LLM_TIMEOUT_MS 的值无效，已忽略并使用设置页/默认值';
+    }
+    if (code.startsWith('IGNORED_ENV:')) {
+      return `环境变量 ${code.slice('IGNORED_ENV:'.length)} 的值无效，已忽略`;
+    }
+    if (code.startsWith('INVALID_ENV:')) {
+      return `环境变量 ${code.slice('INVALID_ENV:'.length)} 的值无效`;
+    }
+    return code;
   }
 
   function renderSettingsNotices() {
@@ -773,8 +827,13 @@
     show(els.settingsOfflineNotice, ai.offline === true);
     show(els.settingsExternalNotice, ai.externalBackend === true);
     const warning = typeof ai.settingsWarning === 'string' ? ai.settingsWarning.trim() : '';
-    els.settingsAiSettingsWarningText.textContent = warning ? `设置文件提示：${warning}` : '';
+    els.settingsAiSettingsWarningText.textContent = warning
+      ? `设置文件提示：${formatSettingsWarning(warning)}`
+      : '';
     show(els.settingsAiSettingsWarning, Boolean(warning));
+    const envWarnings = Array.isArray(ai.warnings) ? ai.warnings.map((code) => formatEnvWarning(code)) : [];
+    els.settingsAiEnvWarningText.textContent = envWarnings.join('；');
+    show(els.settingsAiEnvWarning, envWarnings.length > 0);
   }
 
   function renderSettingsEndpointPreview() {
@@ -904,6 +963,8 @@
     show(els.settingsExternalNotice, false);
     show(els.settingsAiSettingsWarning, false);
     els.settingsAiSettingsWarningText.textContent = '';
+    show(els.settingsAiEnvWarning, false);
+    els.settingsAiEnvWarningText.textContent = '';
     setOverrideNote(els.settingsAiEnabledOverride, '');
     setOverrideNote(els.settingsAiBaseUrlOverride, '');
     setOverrideNote(els.settingsAiModelOverride, '');
@@ -1356,6 +1417,7 @@
       return;
     }
     s.draft.keyAction = 'clear';
+    s.draft.clearPending = true;
     els.settingsAiKey.value = '';
     setKeyInputVisible(false);
     s.confirm = null;
@@ -1623,6 +1685,57 @@
     renderAll();
   }
 
+  function handlePartialSaveState(data) {
+    const s = state.settings;
+    if (!s.draft || !s.baseline) return;
+    const view = sanitizeSettingsView(data.view);
+    const parts = data.savedParts && typeof data.savedParts === 'object' ? data.savedParts : {};
+    if (view) {
+      s.view = view;
+      s.catalog = view.preferences.topicCatalog;
+      const nextBaseline = buildSettingsBaseline(view);
+      const prefsSaved = parts.preferences === true || data.preferencesChanged === true;
+      if (prefsSaved) {
+        s.baseline.topics = nextBaseline.topics.slice();
+        s.baseline.clickPersonalization = nextBaseline.clickPersonalization;
+        s.draft.topics = new Set(nextBaseline.topics);
+        s.draft.clickPersonalization = nextBaseline.clickPersonalization;
+        syncPreferencesFromView(view);
+      }
+      if (parts.settings === true) {
+        s.baseline.enabled = nextBaseline.enabled;
+        s.baseline.baseUrl = nextBaseline.baseUrl;
+        s.baseline.model = nextBaseline.model;
+        s.baseline.timeout = nextBaseline.timeout;
+        s.draft.enabled = nextBaseline.enabled;
+        s.draft.baseUrl = nextBaseline.baseUrl;
+        s.draft.model = nextBaseline.model;
+        s.draft.timeout = nextBaseline.timeout;
+      }
+    }
+    s.saving = false;
+    s.applyingRestart = false;
+    s.confirm = null;
+    show(els.settingsResetTopicsConfirm, false);
+    show(els.settingsClearHistoryConfirm, false);
+    show(els.settingsAiKeyClearConfirm, false);
+    clearSettingsFieldErrors();
+    clearSettingsSaveError();
+    setClearHistoryError('');
+    setTestResult('', 'idle');
+    renderSettingsForm();
+    renderSettingsMeta();
+    renderSettingsPhase();
+    renderSettingsFooter();
+    renderAll();
+    const message =
+      data.apply && typeof data.apply.message === 'string' && data.apply.message.trim()
+        ? data.apply.message.trim()
+        : '设置已部分保存，请检查后重试';
+    showSettingsSaveError(message);
+    if (els.settingsSave && !els.settingsSave.disabled) els.settingsSave.focus();
+  }
+
   async function handleSaveSettings() {
     const s = state.settings;
     if (!s.open || s.phase !== 'ready' || s.saving || s.savedLocked) return;
@@ -1716,6 +1829,11 @@
     if (res && res.ok === true && res.data && typeof res.data === 'object') {
       const data = res.data;
       const apply = data.apply && typeof data.apply === 'object' ? data.apply : { state: 'unchanged' };
+      if (data.partial === true) {
+        // 部分保存：同步已保存状态，保留未保存草稿/Key 输入并显示明确错误（不关闭面板）。
+        handlePartialSaveState(data);
+        return;
+      }
       if (apply.state === 'blocked-generating') {
         handleBlockedGeneratingState(data, apply);
         return;
@@ -1724,6 +1842,7 @@
       els.settingsAiKey.value = '';
       setKeyInputVisible(false);
       draft.keyAction = 'keep';
+      draft.clearPending = false;
       if (apply.state === 'failed') {
         handleApplyFailedState(data, payload);
         return;
@@ -3166,6 +3285,8 @@
     els.settingsExternalNotice = byId('settings-external-notice');
     els.settingsAiSettingsWarning = byId('settings-ai-settings-warning');
     els.settingsAiSettingsWarningText = byId('settings-ai-settings-warning-text');
+    els.settingsAiEnvWarning = byId('settings-ai-env-warning');
+    els.settingsAiEnvWarningText = byId('settings-ai-env-warning-text');
     els.settingsAiEnabled = byId('settings-ai-enabled');
     els.settingsAiEnabledOverride = byId('settings-ai-enabled-override');
     els.settingsAiBaseUrl = byId('settings-ai-base-url');
@@ -3358,7 +3479,8 @@
           show(els.settingsAiKeyClearConfirm, false);
         }
       } else if (s.draft.keyAction === 'replace') {
-        s.draft.keyAction = 'keep';
+        // 已确认清除 Key 后输入又清空：恢复“清除”标记，避免静默取消清除操作。
+        s.draft.keyAction = s.draft.clearPending ? 'clear' : 'keep';
       }
       setSettingsFieldError('key', '');
       clearSettingsSaveError();

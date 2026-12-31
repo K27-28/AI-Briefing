@@ -73,6 +73,24 @@ function scanDirForSecrets(dir, secrets) {
   return { hits, skipped };
 }
 
+function getJson(url) {
+  return new Promise((resolve, reject) => {
+    const req = http.get(url, { timeout: 5000 }, (res) => {
+      const chunks = [];
+      res.on('data', (chunk) => chunks.push(chunk));
+      res.on('end', () => {
+        try {
+          resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+        } catch (err) {
+          reject(new Error(`invalid json from ${url}: ${err.message}`));
+        }
+      });
+    });
+    req.on('timeout', () => req.destroy(new Error('request timeout')));
+    req.on('error', reject);
+  });
+}
+
 function postJson(url, body) {
   return new Promise((resolve, reject) => {
     const payload = Buffer.from(JSON.stringify(body || {}), 'utf8');
@@ -1809,6 +1827,98 @@ function attach(context) {
     record('状态 generating（无快照 queued）：显示“排队中…”，自动轮询后恢复为最新简报');
   }
 
+  // 在线 + 托管后端集成：设置页保存 AI 配置 → 强制重启 Java → 手动刷新真实使用新配置生成。
+  async function runOnlineSettings() {
+    const base = process.env.BRIEFING_SMOKE_COLLECT_BASE || '';
+    assert(base, 'online-settings 场景需要 BRIEFING_SMOKE_COLLECT_BASE');
+    const onlineKey = 'sk-smoke-online-key-123';
+    const onlineModel = 'mock-online-model';
+    const onlineHeadline = '在线设置生效：摘要已更新';
+
+    await waitFor(
+      '在线后端就绪且刷新按钮可用',
+      async () => {
+        const snap = await readUi();
+        return snap.bootstrapped && snap.fatalHidden && snap.startupHidden && snap.refreshDisabled === false
+          ? snap
+          : null;
+      },
+      { timeoutMs: 60000, intervalMs: 150 },
+    );
+    const before = await getJson(`${base}/__stats`);
+    assert(before.llm.length === 0, `保存设置前不应已有 LLM 请求：${JSON.stringify(before.llm)}`);
+
+    await exec("document.getElementById('settings-button').click()");
+    await waitFor(
+      '在线模式设置面板加载完成',
+      async () => {
+        const snap = await readUi();
+        return snap.settingsLoaded && snap.settingsTopicValues.length > 0 ? snap : null;
+      },
+      { timeoutMs: 10000, intervalMs: 100 },
+    );
+    assert(
+      (await readUi()).settingsOfflineNoticeHidden === true,
+      '在线模式（BRIEFING_OFFLINE=false）不应显示离线提示',
+    );
+
+    await exec(`(() => {
+      const b = document.getElementById('settings-ai-base-url');
+      b.value = ${JSON.stringify(`${base}/v1`)};
+      b.dispatchEvent(new Event('input', { bubbles: true }));
+      const m = document.getElementById('settings-ai-model');
+      m.value = ${JSON.stringify(onlineModel)};
+      m.dispatchEvent(new Event('input', { bubbles: true }));
+      const k = document.getElementById('settings-ai-key');
+      k.value = ${JSON.stringify(onlineKey)};
+      k.dispatchEvent(new Event('input', { bubbles: true }));
+      document.getElementById('settings-save').click();
+    })()`);
+    await waitFor(
+      '在线托管模式保存 AI 设置后重启后端并提示已生效',
+      async () => {
+        const snap = await readUi();
+        return snap.settingsModalHidden === true && snap.toasts.some((t) => t.includes('设置已保存并生效'))
+          ? snap
+          : null;
+      },
+      { timeoutMs: 90000, intervalMs: 150 },
+    );
+    const launch = typeof context.getLastLaunchInfo === 'function' ? context.getLastLaunchInfo() : null;
+    assert(launch, '重启后应记录最近一次 Java 启动信息');
+    const launchJson = JSON.stringify(launch);
+    assert(
+      !launchJson.includes(onlineKey) && !launchJson.includes(onlineModel),
+      `启动诊断信息不应包含 Key/模型：${launchJson}`,
+    );
+    const afterSave = await getJson(`${base}/__stats`);
+    assert(afterSave.llm.length === 0, `保存/重启本身不应触发 LLM 请求：${JSON.stringify(afterSave.llm)}`);
+
+    await exec("document.getElementById('refresh-button').click()");
+    await waitFor(
+      '在线刷新使用设置页保存的 Base URL/模型/Key 生成成功',
+      async () => {
+        const snap = await readUi();
+        return snap.headline === onlineHeadline && snap.refreshDisabled === false ? snap : null;
+      },
+      { timeoutMs: 90000, intervalMs: 200 },
+    );
+    const stats = await getJson(`${base}/__stats`);
+    assert(stats.llm.length >= 1, `刷新后应调用 mock LLM：${JSON.stringify(stats)}`);
+    assert(
+      stats.llm.every((r) => r.path === '/v1/chat/completions' && r.model === onlineModel && r.authOk),
+      `LLM 请求配置不符：${JSON.stringify(stats.llm)}`,
+    );
+    assert(
+      stats.rss >= 3 && stats.weather >= 2,
+      `采集 mock 调用不足：${JSON.stringify({ rss: stats.rss, weather: stats.weather })}`,
+    );
+    const liveScan = scanDirForSecrets(process.env.BRIEFING_DATA_DIR || '', [onlineKey]);
+    assert(liveScan.hits.length === 0, `数据目录不得含明文 Key：${JSON.stringify(liveScan.hits)}`);
+    record('在线+托管：设置页保存 AI 配置后重启后端，真实刷新使用新 Base URL/模型/Key 生成成功');
+    record('在线+托管：启动诊断与数据目录无明文 Key/模型');
+  }
+
   // 打包在线开关检查：只验证已传给子进程的启动环境（不等待在线采集/LLM 完成）。
   async function runPackagedEnvCheck() {
     assert(envFlag('BRIEFING_SMOKE_EXPECT_PACKAGED'), 'packaged-env 场景需要 BRIEFING_SMOKE_EXPECT_PACKAGED=1');
@@ -1876,6 +1986,8 @@ function attach(context) {
           await runPackagedEnvCheck();
         } else if (scenario === 'packaged-prompt') {
           await runPackagedPromptCheck();
+        } else if (scenario === 'online-settings') {
+          await runOnlineSettings();
         } else {
           await runHappy();
         }

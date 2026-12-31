@@ -494,10 +494,34 @@ test('llm-config: DEEPSEEK_API_KEY 作为回退且环境变量 Key 优先于已�
   assert.equal(storedUsed.sources.apiKey, 'settings');
 });
 
-test('llm-config: 非法环境变量被忽略、回退设置并记录不含值的 warnings', () => {
+test('llm-config: BRIEFING_LLM_ENABLED 对齐 Spring 布尔绑定（true/on/yes/1 与 false/off/no/0）', () => {
+  for (const raw of ['true', 'TRUE', ' on ', 'Yes', '1']) {
+    const result = resolveEffectiveAiConfig({ env: { BRIEFING_LLM_ENABLED: raw }, stored: { enabled: false } });
+    assert.equal(result.enabled, true, raw);
+    assert.equal(result.sources.enabled, 'env');
+    assert.equal(result.overrides.enabled, true);
+    assert.deepEqual(result.warnings, []);
+  }
+  for (const raw of ['false', 'FALSE', ' off ', 'No', '0']) {
+    const result = resolveEffectiveAiConfig({ env: { BRIEFING_LLM_ENABLED: raw }, stored: { enabled: true } });
+    assert.equal(result.enabled, false, raw);
+    assert.equal(result.sources.enabled, 'env');
+    assert.equal(result.overrides.enabled, true);
+    assert.deepEqual(result.warnings, []);
+  }
+  for (const raw of ['maybe', '2', 'enabled']) {
+    const result = resolveEffectiveAiConfig({ env: { BRIEFING_LLM_ENABLED: raw }, stored: { enabled: false } });
+    assert.equal(result.enabled, false, raw);
+    assert.equal(result.sources.enabled, 'settings');
+    assert.equal(result.overrides.enabled, false);
+    assert.deepEqual(result.warnings, ['IGNORED_ENV:BRIEFING_LLM_ENABLED']);
+  }
+});
+
+test('llm-config: 非法环境变量处理（enabled/timeout 忽略，baseUrl/model 保持显式覆盖不回退默认）并记录不含值的 warnings', () => {
   const secret = 'sk-should-not-appear-in-warning';
   const env = {
-    BRIEFING_LLM_ENABLED: 'yes',
+    BRIEFING_LLM_ENABLED: 'maybe',
     BRIEFING_LLM_BASE_URL: 'http://remote.example.com',
     BRIEFING_LLM_MODEL: 'bad model',
     BRIEFING_LLM_TIMEOUT_MS: '0',
@@ -510,24 +534,26 @@ test('llm-config: 非法环境变量被忽略、回退设置并记录不含值�
   };
   const result = resolveEffectiveAiConfig({ env, stored, storedKey: null, keyState: 'none' });
   assert.equal(result.enabled, false);
-  assert.equal(result.baseUrl, 'https://settings.example.com/v1');
-  assert.equal(result.model, 'settings-model');
+  assert.equal(result.sources.enabled, 'settings');
+  // 非法 baseUrl/model 环境变量仍显式覆盖（避免把 Key 发往默认/旧端点；测试连接与 Java 会拒绝该值）
+  assert.equal(result.baseUrl, 'http://remote.example.com');
+  assert.equal(result.model, 'bad model');
   assert.equal(result.timeoutMs, 30000);
   assert.deepEqual(result.sources, {
     enabled: 'settings',
-    baseUrl: 'settings',
-    model: 'settings',
+    baseUrl: 'env',
+    model: 'env',
     timeoutMs: 'settings',
     apiKey: 'none',
   });
   assert.equal(result.overrides.enabled, false);
-  assert.equal(result.overrides.baseUrl, false);
-  assert.equal(result.overrides.model, false);
+  assert.equal(result.overrides.baseUrl, true);
+  assert.equal(result.overrides.model, true);
   assert.equal(result.overrides.timeoutMs, false);
   assert.deepEqual(result.warnings, [
     'IGNORED_ENV:BRIEFING_LLM_ENABLED',
-    'IGNORED_ENV:BRIEFING_LLM_BASE_URL',
-    'IGNORED_ENV:BRIEFING_LLM_MODEL',
+    'INVALID_ENV:BRIEFING_LLM_BASE_URL',
+    'INVALID_ENV:BRIEFING_LLM_MODEL',
     'IGNORED_ENV:BRIEFING_LLM_TIMEOUT_MS',
   ]);
   const warningText = JSON.stringify(result.warnings);
@@ -535,7 +561,7 @@ test('llm-config: 非法环境变量被忽略、回退设置并记录不含值�
   assert.equal(warningText.includes('remote.example.com'), false);
   assert.equal(warningText.includes('bad model'), false);
 
-  // 非法环境变量 + 无有效设置时回退默认值
+  // 非法环境变量 + 无有效设置：enabled 合法别名 1 生效 true；baseUrl 保持无效覆盖值；model 空白视为未设置回退默认
   const fallback = resolveEffectiveAiConfig({
     env: {
       BRIEFING_LLM_ENABLED: '1',
@@ -548,19 +574,44 @@ test('llm-config: 非法环境变量被忽略、回退设置并记录不含值�
     keyState: 'none',
   });
   assert.equal(fallback.enabled, true);
-  assert.equal(fallback.baseUrl, DEFAULT_BASE_URL);
+  assert.equal(fallback.sources.enabled, 'env');
+  assert.equal(fallback.baseUrl, 'not a url');
+  assert.equal(fallback.sources.baseUrl, 'env');
   assert.equal(fallback.model, DEFAULT_MODEL);
   assert.equal(fallback.timeoutMs, DEFAULT_TIMEOUT_MS);
-  assert.deepEqual(
-    fallback.sources,
-    { enabled: 'default', baseUrl: 'default', model: 'default', timeoutMs: 'default', apiKey: 'none' },
-  );
-  // model 为纯空白 -> 视为未设置，不产生 warning；其余非法值产生 warning
+  assert.deepEqual(fallback.sources, {
+    enabled: 'env',
+    baseUrl: 'env',
+    model: 'default',
+    timeoutMs: 'default',
+    apiKey: 'none',
+  });
+  // model 为纯空白 -> 视为未设置，不产生 warning；其余非法值产生 warning（不包含值）
   assert.deepEqual(fallback.warnings, [
-    'IGNORED_ENV:BRIEFING_LLM_ENABLED',
-    'IGNORED_ENV:BRIEFING_LLM_BASE_URL',
+    'INVALID_ENV:BRIEFING_LLM_BASE_URL',
     'IGNORED_ENV:BRIEFING_LLM_TIMEOUT_MS',
   ]);
+});
+
+test('llm-config: hasStoredKey 可在不解密明文的情况下标记 apiKey 来源为设置页', () => {
+  const result = resolveEffectiveAiConfig({
+    env: {},
+    stored: {},
+    storedKey: null,
+    keyState: 'saved',
+    hasStoredKey: true,
+  });
+  assert.equal(result.apiKey, null);
+  assert.equal(result.sources.apiKey, 'settings');
+  assert.equal(result.overrides.apiKey, false);
+  const corrupt = resolveEffectiveAiConfig({
+    env: {},
+    stored: {},
+    storedKey: null,
+    keyState: 'undecryptable',
+    hasStoredKey: true,
+  });
+  assert.equal(corrupt.sources.apiKey, 'none');
 });
 
 test('llm-config: 空环境变量视为未设置且不产生 warning；超时 env 允许超出 UI 范围的正整数', () => {
