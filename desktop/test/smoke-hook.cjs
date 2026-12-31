@@ -20,6 +20,17 @@ const path = require('node:path');
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+function shanghaiDateAfterDays(days) {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date(Date.now() + days * 24 * 60 * 60 * 1000));
+  const get = (type) => parts.find((part) => part.type === type).value;
+  return `${get('year')}-${get('month')}-${get('day')}`;
+}
+
 function envFlag(name) {
   const value = process.env[name];
   return value === '1' || value === 'true';
@@ -179,6 +190,7 @@ const READ_UI_SCRIPT = `(() => {
         text: textNode ? (textNode.textContent || '') : '',
         due: dueNode ? (dueNode.textContent || '').trim() : '',
         editDueValue: editDueInput ? editDueInput.value : '',
+        snooze: Boolean(li.querySelector('[data-testid="todo-snooze"]')),
         checked: Boolean(checkbox && checkbox.checked),
         checkboxDisabled: Boolean(checkbox && checkbox.disabled),
       };
@@ -1605,6 +1617,10 @@ function attach(context) {
       { timeoutMs: 10000, intervalMs: 100 },
     );
     assert(naturalAdded.todoInferHidden === true, '提交后应清空推断预览');
+    assert(
+      naturalAdded.todoItems.find((t) => t.text === naturalText).snooze === false,
+      '尚未到提醒时间的 due 待办不应提前显示“10 分钟后提醒我”',
+    );
     const naturalList = await exec('window.briefing.listTodos()');
     const naturalTodo = naturalList.data.find((t) => t.text === naturalText);
     assert(naturalTodo && naturalTodo.reminder_mode === 'due', '应保存为截止前提醒');
@@ -1622,6 +1638,7 @@ function attach(context) {
     });
 
     const vagueText = '明天交报销单';
+    const expectedVagueDueDate = shanghaiDateAfterDays(1);
     await exec(`(() => {
       const input = document.getElementById('todo-input');
       input.value = ${JSON.stringify(vagueText)};
@@ -1647,12 +1664,16 @@ function attach(context) {
       { timeoutMs: 10000, intervalMs: 100 },
     );
     assert(vagueAdded.todoItems.length === 1, '应只添加当前这条待办');
+    assert(vagueAdded.todoItems[0].snooze === true, 'interval 待办应可重新安排为 10 分钟后提醒');
     const vagueList = await exec('window.briefing.listTodos()');
     const vagueTodo = vagueList.data.find((t) => t.text === vagueText);
     assert(vagueTodo && vagueTodo.due_at === null, '模糊日期不应伪造精确 due_at');
     assert(vagueTodo.reminder_mode === 'interval', '模糊日期应使用间隔提醒');
     assert(vagueTodo.reminder_interval_minutes === 240, '默认每 4 小时提醒');
-    assert(vagueTodo.due_date === '2027-01-01', '模糊日期应保留为 due_date');
+    assert(
+      vagueTodo.due_date === expectedVagueDueDate,
+      `模糊日期应保留为明天的上海日期 ${expectedVagueDueDate}，实际：${vagueTodo.due_date}`,
+    );
     await capture('15-fuzzy-interval-reminder');
     record('模糊日期待办：只记录日期，不伪造精确截止；每 4 小时提醒');
 

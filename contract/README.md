@@ -155,8 +155,9 @@ Windows PowerShell 若拦截 `npm.ps1`，使用 `npm.cmd install` 与 `npm.cmd t
 - 只更新请求中出现的字段，至少提供一个字段（`text` / `done` / `due_date` / `due_at`）。
 - `text` / `done` 不可设为 `null`；`due_date: null` 清除旧日期字段；`due_at: null` 清除截止时间并同时清空 `due_date`、`reminder_at` 及内部已发送提醒标记。
 - `due_date` 与 `due_at` 不得同时出现在同一请求中（即使值为 `null`）。
-- 还可提交 `reminder_mode` / `reminder_lead_minutes` / `reminder_interval_minutes` 修改提醒策略；`reminder_snooze_minutes`（1–1440）把下一次提醒重置为当前时间加若干分钟，**不改 `due_at`**，仅适用于已启用提醒的任务。
-- 修改提醒策略、把 `due_at` 改成新值或稍后提醒会重置提醒确认状态；只改 `text` / `done` / 相同 `due_at` 不重置。`due_at: null` 且未显式给 `reminder_mode` 时为 `none`；要转为无期限间隔提醒请同时提交 `reminder_mode: "interval"`。
+- 还可提交 `reminder_mode` / `reminder_lead_minutes` / `reminder_interval_minutes` 修改提醒策略；`reminder_snooze_minutes`（1–1440）把下一次提醒**重新安排**为当前时间加若干分钟（不保证晚于原计划，因此不叫“延后”），**不改 `due_at`**，仅适用于已启用提醒的任务。
+- **PATCH 的显式 null**：`reminder_lead_minutes: null` 清除自定义提前量，`due` 模式回落到服务端默认值；`reminder_interval_minutes: null` 清除自定义间隔，`interval` 模式回落到 240 分钟。目标模式不使用的旧字段可以直接用 `null` 清除（如 `{ "due_at": null, "reminder_mode": "interval", "reminder_interval_minutes": 60, "reminder_lead_minutes": null }`），不会被当成字段冲突；只有显式传入**非 null** 的旧模式数值才返回 400。`reminder_mode: "none"` 可同时传两个 null 清理旧覆盖值。
+- **只有实际生效值变化才重排期**：`reminder_mode`、提前量、间隔（按模式默认值折算后的有效值）或 `due_at` 真正改变时才重算 `reminder_at` 并重置提醒确认状态；重发相同 `reminder_mode` / 提前量 / 间隔或相同 `due_at` 是 no-op，不重置已确认的 `due`。只改 `text` / `done` / `due_date` 不重排期，也不写回旧快照里的 `reminder_at`，所以不会覆盖并发 `interval` ack 已推进的下一次提醒。`due_at: null` 且未显式给 `reminder_mode` 时：带非 null `reminder_interval_minutes` 可隐式转 `interval`，否则为 `none`；推荐仍显式提交 `reminder_mode: "interval"`。
 - 更新成功后返回完整待办对象。
 
 响应中的 `todo` 对象必须同时包含 `due_date`、`due_at`、`reminder_at`（均可为 `null`），并可选包含 `reminder_mode`、`reminder_lead_minutes`、`reminder_interval_minutes`，格式见 5.3。旧夹具不带这三个新字段仍合法；新版后端会返回它们。
@@ -195,16 +196,16 @@ Windows PowerShell 若拦截 `npm.ps1`，使用 `npm.cmd install` 与 `npm.cmd t
 - 限时待办是对 v1 契约的向后兼容增量扩展（`schema_version` 仍为 `1`）：`todo` 对象新增必填可空字段 `due_at`、`reminder_at`；旧字段 `due_date` 保留用于兼容旧客户端与旧数据。
 - `done` 为布尔值；`created_at` 首次创建时间；`updated_at` 每次实际更新后刷新。
 - `due_at`：可选的限时截止日期时间，必须为 ISO-8601 且偏移固定为 `+08:00`（Asia/Shanghai，允许 1–9 位小数秒）；响应统一规范化为带毫秒的 `yyyy-MM-dd'T'HH:mm:ss.SSS+08:00`。创建待办或把 `due_at` 修改为新值时必须晚于当前时刻（严格大于）；未修改已有 `due_at` 的 PATCH（PATCH 未携带 `due_at`，或携带与现有值相同的 `due_at`）可保留已过去的截止时间。
-- `reminder_at`：下一次提醒时刻，格式同 `due_at`（`+08:00`）。`due` 模式按 `due_at - reminder_lead_minutes` 计算（提前量默认 `15`，可用配置/环境变量 `BRIEFING_TODO_REMINDER_LEAD_MINUTES` 设默认，合法范围 `0–1440`）；`interval` 模式由后端按创建/确认时刻加 `reminder_interval_minutes` 推进；`none` 为 `null`。新增 `reminder_mode`（`none/due/interval`）、可空 `reminder_lead_minutes`、可空 `reminder_interval_minutes`；旧无时间待办迁移后为 `none`，旧 timed 待办回填为 `due/15`。
+- `reminder_at`：下一次提醒时刻，格式同 `due_at`（`+08:00`）。`due` 模式按 `due_at - reminder_lead_minutes` 计算（未显式提供时可用配置/环境变量 `BRIEFING_TODO_REMINDER_LEAD_MINUTES` 设默认，默认 `15`，合法范围 `0–1440`）；`interval` 模式由后端按创建/确认时刻加 `reminder_interval_minutes` 推进；`none` 为 `null`。新增 `reminder_mode`（`none/due/interval`）、可空 `reminder_lead_minutes`、可空 `reminder_interval_minutes`；旧无时间待办迁移后为 `none`，旧 timed 待办回填为 `due` 并根据两个既有时间戳的差值恢复实际提前量。
 - `due_date` 兼容规则：
   - 设置 `due_at` 时，`due_date` 自动取 `due_at` 在 Asia/Shanghai 的日期（`YYYY-MM-DD`，跨日按上海时区计算）；
   - 只提交旧字段 `due_date`（不提交 `due_at`）时：若没有明确 `reminder_mode`，保持旧语义即 `none`、不提醒；若同时提交 `reminder_mode: "interval"`，可保存“仅有模糊日期 + 间隔提醒”，此时 `due_at` 为 `null`、`due_date` 保留；PATCH 只提交 `due_date` 不改已有 `due_at` / `reminder_at`；
   - 清除 `due_at`（显式提交 `due_at: null`）时同时清空派生的 `due_date` 和原提醒；若未显式提交 `reminder_mode` 则为 `none`。要转为无期限间隔提醒，同一请求需提交 `reminder_mode: "interval"` 与 `reminder_interval_minutes`；
   - 同一请求中 `due_date` 与 `due_at` 不得同时出现（即使值为 `null`），否则 400 `INVALID_REQUEST`。
 - 提醒待发送条件（`GET /api/todos/reminders/due`，复用 `todoListResponse`）：返回 `done = false`、`reminder_at <= 当前时间` 的待办；其中 `due` 模式必须尚未发送/确认，`interval` 模式每次到达当前 `reminder_at` 即可再次发送。按 `reminder_at` 升序、相同则按 `id` 升序返回。
-- 确认提醒（`POST /api/todos/{id}/reminder-ack`，无请求体）：`due` 幂等标记一次性提醒已确认；`interval` 仅在当前 `reminder_at <= now` 时把 `reminder_at` 推进为 `now + reminder_interval_minutes` 并记录内部 `reminder_sent_at`，立即重复 ack 不会重复推进。返回 `{ "id": <id>, "acknowledged": true }`；待办不存在返回 404 `NOT_FOUND`。
+- 确认提醒（`POST /api/todos/{id}/reminder-ack`，无请求体）：`due` 仅在该行仍为 `due`、`reminder_at <= now` 且未确认时幂等写入 `reminder_sent_at`（迟到 ack 不会把 snooze/改期到未来的提醒提前标记已确认）；`interval` 仅在当前 `reminder_at <= now` 时把 `reminder_at` 推进为 `now + reminder_interval_minutes` 并记录内部 `reminder_sent_at`，立即重复 ack 不会重复推进。返回 `{ "id": <id>, "acknowledged": true }`；待办不存在返回 404 `NOT_FOUND`。
 - 状态交互规则：
-  - `due` ack 后不再出现；`interval` ack 后需等到新的 `reminder_at` 才再次出现。修改 `due_at` 为新值会重新计算 `reminder_at` 并重置确认标记，到期后可再次提醒；提交与现有值相同的 `due_at` 不重置；显式修改提醒策略/提前量/间隔会重新排期并重置；仅修改 `text` / `done` 不重置；
+  - `due` ack 后不再出现；`interval` ack 后需等到新的 `reminder_at` 才再次出现。修改 `due_at` 为新值会重新计算 `reminder_at` 并重置确认标记，到期后可再次提醒；提交与现有值相同的 `due_at` 不重置；只有显式修改后的**有效提醒策略/提前量/间隔**与原值不同才重新排期并重置；仅修改 `text` / `done` 不重置；
   - `done = true` 的待办不提醒（即使已到期且未确认）；若之后恢复 `done = false`，且该提醒从未发送/确认过并已到期，会重新出现在待提醒列表中；
   - 应用退出期间不发送提醒（由 Electron 主进程轮询后端）；下次启动或下一次轮询时若仍未确认且已到期，仍会出现在待发送列表中，可补发一次。
 - `DELETE` 成功后 data 固定为 `{ "id": <id>, "deleted": true }`。
@@ -213,7 +214,7 @@ Windows PowerShell 若拦截 `npm.ps1`，使用 `npm.cmd install` 与 `npm.cmd t
 ### 5.4 数据表与迁移
 
 - 待办表结构由 Flyway 版本化迁移创建与升级：V1（`V1__init.sql`）建立 `todos(id, text, done, due_date, created_at, updated_at)`。
-- V2（`V2__timed_todos.sql`）通过 `ALTER TABLE todos ADD COLUMN` 逐条新增 `due_at TEXT`、`reminder_at TEXT`、`reminder_sent_at TEXT`，并新增待提醒查询索引 `idx_todos_reminders_pending (done, reminder_sent_at, reminder_at)`；V1 保持不变，旧库可平滑升级。V3（`V3__todo_reminder_modes.sql`）追加 `reminder_mode`（非空默认 `none`）、`reminder_lead_minutes`、`reminder_interval_minutes`，将旧 timed 行回填为 `due/15`，并新增 `idx_todos_reminders_v3_pending`；旧 V1/V2 文件不修改。
+- V2（`V2__timed_todos.sql`）通过 `ALTER TABLE todos ADD COLUMN` 逐条新增 `due_at TEXT`、`reminder_at TEXT`、`reminder_sent_at TEXT`，并新增待提醒查询索引 `idx_todos_reminders_pending (done, reminder_sent_at, reminder_at)`；V1 保持不变，旧库可平滑升级。V3（`V3__todo_reminder_modes.sql`）追加 `reminder_mode`（非空默认 `none`）、`reminder_lead_minutes`、`reminder_interval_minutes`，将旧 timed 行回填为 `due`，并由 `due_at - reminder_at` 的实际分钟差推导提前量（钳制 0–1440）而非硬编码 15；已确认的旧行保留 `reminder_sent_at`，旧无时间行保持 `none`。新增 `idx_todos_reminders_v3_pending`；旧 V1/V2 文件不修改。
 - `reminder_sent_at` 为后端内部字段（最近一次提醒确认/发送时间），不返回 JSON 响应；旧数据行的 `due_at`、`reminder_at`、`reminder_sent_at` 均为 `null`，不会产生提醒。
 - `GET /api/todos/reminders/due` 对应查询：`done = 0 AND reminder_at IS NOT NULL AND reminder_at <= now AND ((reminder_mode='due' AND reminder_sent_at IS NULL) OR reminder_mode='interval')`。`reminder_sent_at` 仅作内部确认/发送时间，不输出 JSON。桌面端还会对 `interval` 在 Asia/Shanghai 22:00–08:00 静默，不 ack；这是 UI 层降噪规则，不改变数据库里的下一次提醒时间。
 

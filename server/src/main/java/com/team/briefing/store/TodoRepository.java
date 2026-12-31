@@ -103,7 +103,10 @@ public class TodoRepository {
     }
 
     /**
-     * Full update. When {@code resetReminder} is true the internal sent marker is reset.
+     * Full update. When {@code resetReminder} is true the reminder schedule is replaced and
+     * the internal sent marker is reset. Otherwise only content/deadline metadata is written:
+     * a concurrent interval acknowledgement may have advanced {@code reminder_at}, so text or
+     * completion-only patches must not overwrite it from a stale snapshot.
      */
     public int update(long id, String text, boolean done, String dueDate, String dueAt,
             String reminderAt, String reminderMode, Integer reminderLeadMinutes,
@@ -117,10 +120,10 @@ public class TodoRepository {
                     reminderLeadMinutes, reminderIntervalMinutes, updatedAt, id);
         }
         return jdbc.update(
-                "UPDATE todos SET text = ?, done = ?, due_date = ?, due_at = ?, reminder_at = ?, "
+                "UPDATE todos SET text = ?, done = ?, due_date = ?, due_at = ?, "
                         + "reminder_mode = ?, reminder_lead_minutes = ?, reminder_interval_minutes = ?, "
                         + "updated_at = ? WHERE id = ?",
-                text, done ? 1 : 0, dueDate, dueAt, reminderAt, reminderMode,
+                text, done ? 1 : 0, dueDate, dueAt, reminderMode,
                 reminderLeadMinutes, reminderIntervalMinutes, updatedAt, id);
     }
 
@@ -129,8 +132,10 @@ public class TodoRepository {
      */
     public int markReminderSent(long id, String now) {
         return jdbc.update(
-                "UPDATE todos SET reminder_sent_at = COALESCE(reminder_sent_at, ?) WHERE id = ?",
-                now, id);
+                "UPDATE todos SET reminder_sent_at = COALESCE(reminder_sent_at, ?) "
+                        + "WHERE id = ? AND reminder_mode = 'due' AND reminder_at IS NOT NULL "
+                        + "AND reminder_at <= ?",
+                now, id, now);
     }
 
     /**

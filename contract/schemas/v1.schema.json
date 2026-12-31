@@ -1017,7 +1017,7 @@
           ],
           "minimum": 0,
           "maximum": 1440,
-          "description": "due 模式的提前分钟数；其它模式为 null。"
+          "description": "due 模式的提前分钟数；其它模式为 null。PATCH 时可传 null 清除自定义提前量：due 模式回落到服务端默认值（15 分钟或 BRIEFING_TODO_REMINDER_LEAD_MINUTES）；显式 null 不视为与目标模式冲突。"
         },
         "reminder_interval_minutes": {
           "type": [
@@ -1026,7 +1026,7 @@
           ],
           "minimum": 15,
           "maximum": 1440,
-          "description": "interval 模式的提醒间隔分钟数；其它模式为 null。"
+          "description": "interval 模式的提醒间隔分钟数；其它模式为 null。PATCH 时可传 null 清除自定义间隔：interval 模式回落到默认 240 分钟；显式 null 不视为与目标模式冲突。"
         },
         "created_at": {
           "$ref": "#/$defs/timestamp"
@@ -1128,7 +1128,7 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 1440,
-          "description": "仅 PATCH：把下一次提醒推迟到当前时间之后若干分钟，不改截止时间。"
+          "description": "仅 PATCH：把下一次提醒重新安排为当前时间之后若干分钟（不保证晚于原计划），不改截止时间；仅已启用提醒的任务可用的。"
         }
       },
       "not": {
@@ -1141,7 +1141,7 @@
           "due_at": true
         }
       },
-      "description": "只更新请求中出现的字段；至少提供一个字段。due_at: null 清除截止时间并同时清空 due_date / reminder_at / 内部已发送标记；due_date 与 due_at 不得同时出现（即使值为 null）。"
+      "description": "只更新请求中出现的字段；至少提供一个字段。due_at: null 清除截止时间并同时清空 due_date / reminder_at / 内部已发送标记；due_date 与 due_at 不得同时出现（即使值为 null）。reminder_lead_minutes / reminder_interval_minutes 可传 null 清除旧模式字段；只有实际生效的提醒策略改变时才重排期并重置确认状态，携带相同策略值不会重新触发已确认提醒。"
     },
     "todoListResponse": {
       "type": "object",

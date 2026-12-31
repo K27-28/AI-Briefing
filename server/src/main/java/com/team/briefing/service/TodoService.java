@@ -15,6 +15,7 @@ import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Pattern;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -206,68 +207,91 @@ public class TodoService {
             dueDate = newDueDate;
         }
 
-        String mode = existing.reminderMode();
-        if (mode == null || !REMINDER_MODES.contains(mode)) mode = "none";
-        if (hasMode) {
-            mode = requireReminderMode(object.get("reminder_mode"));
-        } else if (hasDueAt) {
-            if (dueAt == null) mode = "none";
-            else if (dueChanged) mode = "due";
-        } else if (hasInterval && dueAt == null) {
-            mode = "interval";
-        } else if (hasLead && dueAt != null) {
-            mode = "due";
-        }
-
-        Integer lead = hasLead
+        String requestedMode = hasMode ? requireReminderMode(object.get("reminder_mode")) : null;
+        Integer requestedLead = hasLead
                 ? parseNullableRange(object.get("reminder_lead_minutes"), "reminder_lead_minutes",
                         BriefingProperties.Todo.MIN_REMINDER_LEAD_MINUTES,
                         BriefingProperties.Todo.MAX_REMINDER_LEAD_MINUTES)
-                : existing.reminderLeadMinutes();
-        Integer interval = hasInterval
+                : null;
+        Integer requestedInterval = hasInterval
                 ? parseNullableRange(object.get("reminder_interval_minutes"),
                         "reminder_interval_minutes", MIN_INTERVAL_MINUTES, MAX_INTERVAL_MINUTES)
-                : existing.reminderIntervalMinutes();
+                : null;
+        // Explicit null clears an override; it does not conflict with the newly selected mode.
+        boolean leadRequested = hasLead && requestedLead != null;
+        boolean intervalRequested = hasInterval && requestedInterval != null;
 
+        String existingMode = existing.reminderMode();
+        if (existingMode == null || !REMINDER_MODES.contains(existingMode)) existingMode = "none";
+        String mode = requestedMode != null ? requestedMode : existingMode;
+        if (requestedMode == null) {
+            if (hasDueAt) {
+                if (dueAt == null) {
+                    mode = intervalRequested ? "interval" : "none";
+                } else if (dueChanged) {
+                    mode = "due";
+                }
+            } else if (intervalRequested && dueAt == null) {
+                mode = "interval";
+            } else if (leadRequested && dueAt != null) {
+                mode = "due";
+            }
+        }
+
+        Integer existingLead = existing.reminderLeadMinutes();
+        Integer existingInterval = existing.reminderIntervalMinutes();
+        Integer lead = null;
+        Integer interval = null;
         if ("due".equals(mode)) {
             if (dueAt == null) {
                 throw ApiException.invalid("reminder_mode=due 需要未来的 due_at");
             }
-            if (hasInterval) {
+            if (intervalRequested) {
                 throw ApiException.invalid("截止前提醒不能同时设置 reminder_interval_minutes");
             }
+            if (leadRequested) lead = requestedLead;
+            else if (!hasLead && "due".equals(existingMode)) lead = existingLead;
             if (lead == null) lead = defaultLeadMinutes();
             interval = null;
         } else if ("interval".equals(mode)) {
             if (dueAt != null) {
                 throw ApiException.invalid("有明确截止时间时不能使用 reminder_mode=interval");
             }
-            if (hasLead) {
+            if (leadRequested) {
                 throw ApiException.invalid("间隔提醒不能同时设置 reminder_lead_minutes");
             }
+            if (intervalRequested) interval = requestedInterval;
+            else if (!hasInterval && "interval".equals(existingMode)) interval = existingInterval;
             if (interval == null) interval = DEFAULT_INTERVAL_MINUTES;
             lead = null;
         } else {
-            if (hasLead || hasInterval) {
+            if (leadRequested || intervalRequested) {
                 throw ApiException.invalid("不提醒时不能设置提前量或间隔");
             }
             lead = null;
             interval = null;
         }
 
-        boolean scheduleChanged = dueChanged || hasMode || hasLead || hasInterval;
+        boolean scheduleChanged = dueChanged || !Objects.equals(existingMode, mode)
+                || ("none".equals(mode) && existing.reminderAt() != null);
+        if (!scheduleChanged && "due".equals(mode)) {
+            int oldLead = existingLead == null ? defaultLeadMinutes() : existingLead;
+            scheduleChanged = oldLead != lead;
+        } else if (!scheduleChanged && "interval".equals(mode)) {
+            int oldInterval = existingInterval == null ? DEFAULT_INTERVAL_MINUTES : existingInterval;
+            scheduleChanged = oldInterval != interval;
+        }
+
         String reminderAt = existing.reminderAt();
-        if ("due".equals(mode)) {
-            if (scheduleChanged) {
+        if (scheduleChanged) {
+            if ("due".equals(mode)) {
                 Instant dueInstant = parseStoredInstant(dueAt);
                 reminderAt = time.format(dueInstant.minus(Duration.ofMinutes(lead)));
-            }
-        } else if ("interval".equals(mode)) {
-            if (scheduleChanged) {
+            } else if ("interval".equals(mode)) {
                 reminderAt = time.format(nowInstant.plus(Duration.ofMinutes(interval)));
+            } else {
+                reminderAt = null;
             }
-        } else {
-            reminderAt = null;
         }
 
         boolean resetReminder = scheduleChanged;

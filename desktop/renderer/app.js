@@ -2845,7 +2845,9 @@
     const inferred = F.inferTodoTime(text, Date.now());
     state.todoInference = inferred;
     if (inferred.kind === 'exact') {
-      els.todoInferText.textContent = `截止 ${inferred.label} · 提前 ${inferred.reminderLeadMinutes} 分钟提醒`;
+      const leadText =
+        inferred.reminderLeadMinutes === 0 ? '到点提醒' : `提前 ${inferred.reminderLeadMinutes} 分钟提醒`;
+      els.todoInferText.textContent = `截止 ${inferred.label} · ${leadText}`;
       show(els.todoInferChip, true);
     } else if (inferred.kind === 'date') {
       els.todoInferText.textContent = `${inferred.label}到期（模糊） · 每 4 小时提醒`;
@@ -3062,6 +3064,7 @@
 
     const text = els.todoInput.value.trim();
     const dueValue = els.todoDueInput.value;
+    let manualDueMs = null;
     clearTodoError();
     if (!text) {
       showFormError('请输入待办内容', els.todoInput);
@@ -3075,8 +3078,8 @@
         els.todoDueInput.focus();
         return;
       }
-      const dueMs = F.localDueInputToEpochMs(dueValue);
-      if (dueMs === null || dueMs <= Date.now()) {
+      manualDueMs = F.localDueInputToEpochMs(dueValue);
+      if (manualDueMs === null || manualDueMs <= Date.now()) {
         setTodoDuePanel(true, { clear: false });
         showFormError('截止时间必须晚于当前时间（北京时间）', els.todoDueInput);
         els.todoDueInput.focus();
@@ -3089,7 +3092,8 @@
     if (dueValue) {
       payload.due_at = F.localDueInputToApi(dueValue);
       payload.reminder_mode = 'due';
-      payload.reminder_lead_minutes = F.DEFAULT_DUE_LEAD_MINUTES;
+      // 短时截止（不足 15 分钟）时缩小提前量，避免刚保存就立刻提醒。
+      payload.reminder_lead_minutes = F.leadMinutesForDue(manualDueMs, Date.now());
     } else {
       const inferred = state.todoInferenceDismissed ? null : F.inferTodoTime(text, Date.now());
       if (inferred && inferred.kind === 'exact') {
@@ -3170,12 +3174,12 @@
     state.pendingTodoIds.delete(todo.id);
     if (!res.ok) {
       renderTodos();
-      handleMutationFailure(res.error, '延后提醒失败');
+      handleMutationFailure(res.error, '安排稍后提醒失败');
       return;
     }
     replaceTodo(res.data);
     renderTodos();
-    showToast(`已把提醒延后 ${minutes} 分钟`, 'info');
+    showToast(`已安排 ${minutes} 分钟后提醒`, 'info');
   }
 
   function cancelTodoEdit() {
@@ -3192,6 +3196,7 @@
     const text = input.value.trim();
     const dueValue = dueInput ? dueInput.value : '';
     const originalDueValue = F.apiDueAtToLocalInput(todo.due_at);
+    let newDueLead = null;
     clearTodoError();
     if (!text) {
       showTodoError('待办内容不能为空，请输入内容或取消编辑。');
@@ -3216,11 +3221,20 @@
         if (dueInput) dueInput.focus();
         return;
       }
+      newDueLead = F.leadMinutesForDue(dueMs, Date.now());
     }
 
     const patch = {};
     if (textChanged) patch.text = text;
-    if (dueChanged) patch.due_at = dueValue ? F.localDueInputToApi(dueValue) : null;
+    if (dueChanged) {
+      patch.due_at = dueValue ? F.localDueInputToApi(dueValue) : null;
+      if (dueValue) {
+        patch.reminder_mode = 'due';
+        patch.reminder_lead_minutes = newDueLead;
+      } else {
+        patch.reminder_mode = 'none';
+      }
+    }
     if (Object.keys(patch).length === 0) {
       cancelTodoEdit();
       return;
@@ -3408,17 +3422,20 @@
     }
 
     const actions = createEl('div', 'todo-actions');
+    const reminderMode =
+      todo.reminder_mode || (todo.due_at && todo.reminder_at ? 'due' : 'none');
+    const reminderMs = Date.parse(todo.reminder_at);
     if (
       !todo.done &&
-      todo.reminder_mode &&
-      todo.reminder_mode !== 'none' &&
-      Number.isFinite(Date.parse(todo.reminder_at))
+      reminderMode !== 'none' &&
+      Number.isFinite(reminderMs) &&
+      (reminderMode === 'interval' || reminderMs <= Date.now())
     ) {
       const snoozeBtn = createEl('button', 'icon-button');
       snoozeBtn.type = 'button';
       snoozeBtn.title = '10 分钟后提醒我';
       snoozeBtn.dataset.testid = 'todo-snooze';
-      snoozeBtn.setAttribute('aria-label', `把“${todo.text}”的提醒延后 10 分钟`);
+      snoozeBtn.setAttribute('aria-label', `把“${todo.text}”的提醒安排到 10 分钟后`);
       snoozeBtn.disabled = pending;
       snoozeBtn.append(createIcon('bell'));
       snoozeBtn.addEventListener('click', () => snoozeTodoReminder(todo, 10));
@@ -3465,17 +3482,19 @@
     show(els.todoLoading, loadingFirst);
     show(els.todoEmpty, !loadingFirst && state.todosLoaded && total === 0 && !state.todosError);
 
+    const nowMs = Date.now();
     const nextReminder = state.todos
       .filter(
         (todo) =>
           todo &&
           !todo.done &&
           todo.reminder_mode !== 'none' &&
-          Number.isFinite(Date.parse(todo.reminder_at)),
+          Number.isFinite(Date.parse(todo.reminder_at)) &&
+          Date.parse(todo.reminder_at) > nowMs,
       )
       .sort((a, b) => Date.parse(a.reminder_at) - Date.parse(b.reminder_at))[0];
     if (nextReminder) {
-      els.todoScheduleFooterText.textContent = `${F.describeTodoSchedule(nextReminder, Date.now()).nextText} · ${nextReminder.text}`;
+      els.todoScheduleFooterText.textContent = `${F.describeTodoSchedule(nextReminder, nowMs).nextText} · ${nextReminder.text}`;
       show(els.todoScheduleFooter, true);
     } else {
       els.todoScheduleFooterText.textContent = '';

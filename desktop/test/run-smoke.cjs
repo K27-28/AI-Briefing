@@ -347,7 +347,12 @@ function verifyMockBackend(mock, options) {
   const timedClear = requests.find((r) => {
     if (r.method !== 'PATCH' || !/^\/api\/todos\/\d+$/.test(r.url)) return false;
     const body = parseBody(r);
-    return Boolean(body && body.due_at === null && Object.keys(body).length === 1);
+    if (!body || body.due_at !== null) return false;
+    const keys = Object.keys(body);
+    return (
+      keys.every((key) => key === 'due_at' || key === 'reminder_mode') &&
+      (body.reminder_mode === undefined || body.reminder_mode === 'none')
+    );
   });
   if (!timedClear) failures.push('未观察到清空截止时间（due_at:null）的 PATCH /api/todos/:id');
   if (requests.some((r) => r.url.startsWith('/api/todos/reminders/'))) {

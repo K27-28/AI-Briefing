@@ -694,6 +694,45 @@ test("待办请求：due_at 为可空 +08:00 时间戳，且不得与 due_date �
   assertInvalid({ due_at: 20261230 }, "todoPatchRequest", "due_at 不是字符串");
 });
 
+test("待办提醒策略：mode/提前量/间隔/稍后提醒字段的范围、可空性与 PATCH 清除语义", () => {
+  assertValid(
+    { text: "预约体检", reminder_mode: "interval", reminder_interval_minutes: 240 },
+    "todoCreateRequest",
+    "创建无期限间隔提醒",
+  );
+  assertValid(
+    { text: "交报告", due_at: "2026-12-30T10:30:00+08:00", reminder_mode: "due", reminder_lead_minutes: 30 },
+    "todoCreateRequest",
+    "创建自定义提前量的截止提醒",
+  );
+  assertValid({ reminder_snooze_minutes: 10 }, "todoPatchRequest", "PATCH 稍后提醒");
+  assertValid({ reminder_mode: "interval", reminder_interval_minutes: 60 }, "todoPatchRequest", "PATCH 间隔策略");
+  assertValid(
+    { reminder_mode: "interval", reminder_lead_minutes: null, reminder_interval_minutes: 60 },
+    "todoPatchRequest",
+    "切换模式时以显式 null 清除旧提前量",
+  );
+  assertValid(
+    { reminder_mode: "due", reminder_lead_minutes: 30, reminder_interval_minutes: null },
+    "todoPatchRequest",
+    "切换模式时以显式 null 清除旧间隔",
+  );
+  assertValid(
+    { reminder_mode: "none", reminder_lead_minutes: null, reminder_interval_minutes: null },
+    "todoPatchRequest",
+    "关闭提醒时清除两种旧覆盖值",
+  );
+  assertValid({ reminder_lead_minutes: null }, "todoPatchRequest", "只提交 null 也满足 minProperties");
+
+  assertInvalid({ text: "x", reminder_mode: "sometimes" }, "todoCreateRequest", "未知提醒方式");
+  assertInvalid({ text: "x", reminder_interval_minutes: 10 }, "todoCreateRequest", "间隔过短");
+  assertInvalid({ text: "x", reminder_lead_minutes: -1 }, "todoCreateRequest", "提前量为负");
+  assertInvalid({ reminder_lead_minutes: 1441 }, "todoPatchRequest", "提前量过大");
+  assertInvalid({ reminder_snooze_minutes: 0 }, "todoPatchRequest", "稍后提醒为 0");
+  assertInvalid({ reminder_snooze_minutes: 1441 }, "todoPatchRequest", "稍后提醒过大");
+  assertInvalid({ reminder_interval_minutes: null, extra: true }, "todoPatchRequest", "未知字段仍被拒绝");
+});
+
 test("reminderAck 响应约束：acknowledged 必须为 true 且拒绝未知字段", async () => {
   const ack = await readFixture("reminder.ack.json");
   const falseAck = structuredClone(ack);

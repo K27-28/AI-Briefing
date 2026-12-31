@@ -161,6 +161,84 @@ test('inferTodoTime: 本地中文规则推断明确时间、模糊日期与无�
   assert.equal(F.inferTodoTime('一点前提交', now).kind, 'none', '低小时数缺少上午/下午歧义时不应猜');
 });
 
+test('inferTodoTime: “第 10 点/十点建议/9 点注意事项”等普通文字不会被当作时刻', () => {
+  const now = Date.parse('2026-12-31T13:36:00+08:00');
+  for (const text of [
+    '第10点注意事项整理',
+    '共10点要求',
+    '十点建议',
+    '8点建议',
+    '9点注意事项',
+    '12点总结',
+    '明天10点建议整理',
+    '明天快一点提交',
+    '每周五下午三点开会',
+  ]) {
+    const inferred = F.inferTodoTime(text, now);
+    assert.notEqual(inferred.kind, 'exact', `${text} 被误判为 ${JSON.stringify(inferred)}`);
+    assert.equal(inferred.dueAt ?? null, null);
+  }
+  // 有日期或明确时段语境仍可识别。
+  assert.equal(F.inferTodoTime('明天10点提交', now).dueAt, '2027-01-01T10:00:00.000+08:00');
+  assert.equal(F.inferTodoTime('明天下午三点开会', now).dueAt, '2027-01-01T15:00:00.000+08:00');
+  assert.equal(F.inferTodoTime('15:30开会', now).dueAt, '2026-12-31T15:30:00.000+08:00');
+});
+
+test('inferTodoTime: 中文分数小时/小数小时/半分钟的相对持续时间计算正确且不早于现在', () => {
+  const now = Date.parse('2026-12-31T13:36:20.500+08:00');
+  const cases = [
+    ['半小时后', '2026-12-31T14:06:20.500+08:00'],
+    ['半个小时后', '2026-12-31T14:06:20.500+08:00'],
+    ['一个半小时后', '2026-12-31T15:06:20.500+08:00'],
+    ['两个半小时后', '2026-12-31T16:06:20.500+08:00'],
+    ['1.5小时后', '2026-12-31T15:06:20.500+08:00'],
+    ['0.5小时后', '2026-12-31T14:06:20.500+08:00'],
+    ['一个小时后', '2026-12-31T14:36:20.500+08:00'],
+    ['一小时三十分钟后', '2026-12-31T15:06:20.500+08:00'],
+  ];
+  for (const [text, expected] of cases) {
+    const inferred = F.inferTodoTime(text, now);
+    assert.equal(inferred.kind, 'exact', text);
+    assert.equal(inferred.dueAt, expected, text);
+    assert.ok(Date.parse(inferred.dueAt) > now, `${text} 不应生成过去的 due_at`);
+  }
+  const halfMinute = F.inferTodoTime('半分钟后', now);
+  assert.equal(halfMinute.dueAt, '2026-12-31T13:36:50.500+08:00');
+  assert.equal(halfMinute.reminderLeadMinutes, 0);
+  assert.equal(halfMinute.reminderAtLabel, halfMinute.label);
+  assert.ok(Date.parse(halfMinute.dueAt) > now);
+  // 跨分钟边界不能因为格式化丢秒而变成过去时间。
+  const nearBoundary = Date.parse('2026-12-31T13:36:59.999+08:00');
+  const boundaryDue = F.inferTodoTime('半分钟后', nearBoundary);
+  assert.equal(boundaryDue.dueAt, '2026-12-31T13:37:29.999+08:00');
+  assert.ok(Date.parse(boundaryDue.dueAt) > nearBoundary);
+});
+
+test('inferTodoTime: 下周星期五/下个星期五排到下一周，本周和每周规则不混淆', () => {
+  const now = Date.parse('2026-12-31T13:36:00+08:00'); // 周四
+  for (const text of ['下周星期五', '下个星期五', '下周五', '下个星期五']) {
+    const inferred = F.inferTodoTime(text, now);
+    assert.equal(inferred.kind, 'date', text);
+    assert.equal(inferred.dueDate, '2027-01-08', text);
+  }
+  assert.equal(F.inferTodoTime('下下个星期五', now).dueDate, '2027-01-15');
+  assert.equal(F.inferTodoTime('本周五', now).dueDate, '2027-01-01');
+  assert.equal(F.inferTodoTime('周五', now).dueDate, '2027-01-01');
+  assert.equal(F.inferTodoTime('每周星期五下午三点开会', now).kind, 'none');
+});
+
+test('leadMinutesForDue: 短时截止缩小提前量，提醒不会早于当前时间', () => {
+  const now = Date.parse('2026-12-31T13:36:00+08:00');
+  assert.equal(F.leadMinutesForDue(now + 45 * 60000, now), 15);
+  assert.equal(F.leadMinutesForDue(now + 5 * 60000, now), 5);
+  assert.equal(F.leadMinutesForDue(now + 30 * 1000, now), 0);
+  const shortDue = F.inferTodoTime('下午一点四十分前提交', now);
+  assert.equal(shortDue.kind, 'exact');
+  assert.equal(shortDue.reminderLeadMinutes, 4);
+  assert.equal(shortDue.reminderAtLabel, '今天 13:36');
+  assert.ok(Date.parse(shortDue.dueAt) - shortDue.reminderLeadMinutes * 60000 >= now);
+});
+
 test('describeTodoSchedule: 分别说明截止、提醒与无期限间隔，避免假截止', () => {
   const now = Date.parse('2026-12-31T13:36:00+08:00');
   const due = F.describeTodoSchedule(

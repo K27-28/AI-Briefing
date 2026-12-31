@@ -734,15 +734,21 @@ test('voice-input: 真实 PowerShell 测试脚本端到端识别与临时目录�
     logger: { warn: () => {} },
   });
   let readyCount = 0;
+  let finishAccepted = false;
+  const startedAt = Date.now();
   const res = await manager.listen({
     onReady: () => {
       readyCount += 1;
+      // 真正通过 finish() 写哨兵结束录音，而不是等 fixture 的 3.5 秒兜底超时。
+      finishAccepted = manager.finish();
     },
   });
   assert.equal(res.ok, true, `应识别成功：${JSON.stringify(res)}`);
   assert.equal(res.data.text, '语音录入测试待办');
   assert.equal(res.data.confidence, 0.9);
   assert.equal(readyCount, 1, '测试脚本输出的就绪标记应触发 onReady 一次');
+  assert.equal(finishAccepted, true, '就绪后调用 finish 应成功写入结束哨兵');
+  assert.ok(Date.now() - startedAt < 3000, 'finish 哨兵应立即结束测试脚本，而不是等 3.5 秒超时');
   const leftovers = fs.readdirSync(os.tmpdir()).filter((name) => name.startsWith(TEMP_PREFIX) && !before.has(name));
   assert.deepEqual(leftovers, [], '识别结束后不应遗留 briefing-voice-* 临时目录');
 });

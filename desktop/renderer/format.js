@@ -239,6 +239,8 @@
       day: d.getUTCDate(),
       hour: d.getUTCHours(),
       minute: d.getUTCMinutes(),
+      second: d.getUTCSeconds(),
+      millisecond: d.getUTCMilliseconds(),
       weekday: d.getUTCDay(),
     };
   }
@@ -249,7 +251,8 @@
 
   function formatShanghaiApiTime(ms) {
     const p = shanghaiWall(ms);
-    return `${pad4(p.year)}-${pad2(p.month)}-${pad2(p.day)}T${pad2(p.hour)}:${pad2(p.minute)}:00.000+08:00`;
+    const millisecond = String(p.millisecond).padStart(3, '0');
+    return `${pad4(p.year)}-${pad2(p.month)}-${pad2(p.day)}T${pad2(p.hour)}:${pad2(p.minute)}:${pad2(p.second)}.${millisecond}+08:00`;
   }
 
   function dayNumber(year, month, day) {
@@ -336,12 +339,14 @@
       }
       return { year, month, day, explicitDayOnly: true };
     }
-    const week = /(下下|下|本|这)?(?:周|星期|礼拜)([一二三四五六日天])/.exec(norm);
+    const week = /(下下个?|下个?|本个?|这个?)?\s*(?:周|星期|礼拜)\s*(?:周|星期|礼拜)?\s*([一二三四五六日天])/.exec(norm);
     if (week) {
+      // “每周五”描述的是重复规则，不是某一次可确认的截止日期。
+      if (week.index > 0 && norm[week.index - 1] === '每') return null;
       const map = { 一: 0, 二: 1, 三: 2, 四: 3, 五: 4, 六: 5, 日: 6, 天: 6 };
       const currentMon = (now.weekday + 6) % 7;
       const target = map[week[2]];
-      const prefix = week[1] || '';
+      const prefix = (week[1] || '').replace('个', '');
       let offset;
       if (prefix === '下下') offset = 14 - currentMon + target;
       else if (prefix === '下') offset = 7 - currentMon + target;
@@ -359,30 +364,93 @@
   function parseInferredClock(norm, hasDate) {
     const colon = /(?:^|[^\d])([01]?\d|2[0-3])\s*:\s*([0-5]\d)(?!\d)/.exec(norm);
     if (colon) return { hour: Number(colon[1]), minute: Number(colon[2]), explicit: true };
-    const point = /(凌晨|清晨|早上|早晨|上午|中午|下午|傍晚|晚上|夜里|今晚|明晚)?\s*([零〇一二两三四五六七八九十\d]{1,3})\s*(?:点|时)\s*(半|一刻|三刻|[零〇一二两三四五六七八九十\d]{1,3}\s*分?)?/.exec(norm);
-    if (!point) return null;
-    let hour = parseChineseNumber(point[2]);
-    if (hour === null || hour < 0 || hour > 24) return null;
-    const period = point[1] || '';
-    if (!period && hour <= 6) return null; // 低小时数缺少上午/下午，属于模糊时间
-    if (period) {
-      if (/凌晨|清晨|早上|早晨|上午/.test(period)) hour = hour === 12 ? 0 : hour;
-      else if (/中午/.test(period)) hour = hour < 11 ? hour + 12 : hour;
-      else if (/下午|傍晚/.test(period)) hour = hour < 12 ? hour + 12 : hour;
-      else if (/晚上|夜里|今晚|明晚/.test(period)) hour = hour < 12 ? hour + 12 : hour === 12 ? 0 : hour;
+    // “第 10 点 / 十点建议 / 9 点注意事项”等是序号或观点数量，不是时刻。
+    const nonClockNouns = /^(?:建议|要点|注意事项|要求|总结|事项|心得|原则|理由|内容|说明|看法|意见|理解|认识|体会|特点|区别|优势|好处|问题|原因|方法|技巧|清单|小贴士|tips)/i;
+    const pointPattern = /(凌晨|清晨|早上|早晨|上午|中午|下午|傍晚|晚上|夜里|今晚|明晚)?\s*([零〇一二两三四五六七八九十\d]{1,3})\s*(?:点|时)\s*(半|一刻|三刻|[零〇一二两三四五六七八九十\d]{1,3}\s*分?)?/g;
+    let point;
+    while ((point = pointPattern.exec(norm)) !== null) {
+      const period = point[1] || '';
+      let hour = parseChineseNumber(point[2]);
+      if (hour === null || hour < 0 || hour > 24) continue;
+      // 裸 N 点缺少日期/时段语境时保守返回模糊；即使有日期，低小时数仍可能是“早一点/快一点”。
+      if (!period && !hasDate) continue;
+      if (!period && hour <= 6) continue;
+      const before = norm.slice(Math.max(0, point.index - 3), point.index).replace(/\s+/g, '');
+      if (/第$/.test(before)) continue;
+      const after = norm.slice(point.index + point[0].length).replace(/^[\s，,。.、:：;；!！?？]+/, '');
+      if (nonClockNouns.test(after)) continue;
+      if (period) {
+        if (/凌晨|清晨|早上|早晨|上午/.test(period)) hour = hour === 12 ? 0 : hour;
+        else if (/中午/.test(period)) hour = hour < 11 ? hour + 12 : hour;
+        else if (/下午|傍晚/.test(period)) hour = hour < 12 ? hour + 12 : hour;
+        else if (/晚上|夜里|今晚|明晚/.test(period)) hour = hour < 12 ? hour + 12 : hour === 12 ? 0 : hour;
+      }
+      if (hour === 24) hour = 0;
+      if (hour > 23) continue;
+      const minuteToken = point[3] ? point[3].replace(/分/g, '').trim() : '';
+      let minute = 0;
+      if (minuteToken === '半') minute = 30;
+      else if (minuteToken === '一刻') minute = 15;
+      else if (minuteToken === '三刻') minute = 45;
+      else if (minuteToken) {
+        minute = parseChineseNumber(minuteToken);
+        if (minute === null || minute < 0 || minute > 59) continue;
+      }
+      return { hour, minute, explicit: Boolean(period) || hasDate };
     }
-    if (hour === 24) hour = 0;
-    if (hour > 23) return null;
-    const minuteToken = point[3] ? point[3].replace(/分/g, '').trim() : '';
-    let minute = 0;
-    if (minuteToken === '半') minute = 30;
-    else if (minuteToken === '一刻') minute = 15;
-    else if (minuteToken === '三刻') minute = 45;
-    else if (minuteToken) {
-      minute = parseChineseNumber(minuteToken);
-      if (minute === null || minute < 0 || minute > 59) return null;
+    return null;
+  }
+
+  /** “提前 N 分钟”不能把提醒排到过去；距截止不足 15 分钟时缩小提前量。 */
+  function leadMinutesForDue(dueMs, nowMs) {
+    const remainingMs = dueMs - nowMs;
+    if (!Number.isFinite(remainingMs) || remainingMs <= 0) return 0;
+    return Math.max(0, Math.min(DEFAULT_DUE_LEAD_MINUTES, Math.floor(remainingMs / 60000)));
+  }
+
+  function makeInferredExact(candidateMs, nowMs) {
+    if (!Number.isFinite(candidateMs) || candidateMs <= nowMs) return null;
+    const dueAt = formatShanghaiApiTime(candidateMs);
+    const lead = leadMinutesForDue(candidateMs, nowMs);
+    return {
+      kind: 'exact',
+      dueAt,
+      dueDate: dueAt.slice(0, 10),
+      label: inferredTimeLabel(candidateMs, nowMs),
+      reminderAtLabel: inferredTimeLabel(candidateMs - lead * 60000, nowMs),
+      reminderMode: 'due',
+      reminderLeadMinutes: lead,
+    };
+  }
+
+  function parseDurationAmount(token) {
+    if (/^\d+(?:\.\d+)?$/.test(token)) return Number(token);
+    return parseChineseNumber(token);
+  }
+
+  /** 解析“半小时后 / 一个半小时后 / 两个半小时后 / 1.5小时后 / 一小时三十分钟后”。 */
+  function parseRelativeDurationMinutes(norm) {
+    const toMinutes = (unit) => (unit === '分钟' ? 1 : 60);
+    const amountToken = String.raw`\d+(?:\.\d+)?|[零〇一二两三四五六七八九十]+`;
+    const general = new RegExp(
+      `(${amountToken})\\s*个?\\s*(半)?\\s*(分钟|小时|钟头)\\s*(半)?(?:\\s*(${amountToken})\\s*(分钟|小时|钟头))?\\s*后`,
+    ).exec(norm);
+    if (general) {
+      const amount = parseDurationAmount(general[1]);
+      if (!Number.isFinite(amount) || amount <= 0) return null;
+      const unit = general[3];
+      let minutes = amount * toMinutes(unit);
+      if (general[2] || general[4]) minutes += 0.5 * toMinutes(unit);
+      if (general[5]) {
+        const extra = parseDurationAmount(general[5]);
+        if (!Number.isFinite(extra) || extra < 0) return null;
+        minutes += extra * toMinutes(general[6]);
+      }
+      return minutes > 0 ? minutes : null;
     }
-    return { hour, minute, explicit: Boolean(period) || hasDate };
+    const half = /(?:^|[^零〇一二两三四五六七八九十\d.])半\s*个?\s*(分钟|小时|钟头)\s*后/.exec(norm);
+    if (!half) return null;
+    return 0.5 * toMinutes(half[1]);
   }
 
   /**
@@ -398,25 +466,15 @@
     };
     if (typeof text !== 'string' || !text.trim()) return { kind: 'none', ...intervalPolicy };
     const norm = normalizeNaturalTimeText(text);
+    // “每周五下午三点”是重复日程，不是一次性的确定截止时间，不据此生成 due_at。
+    if (/(?:每|每个|每逢)\s*(?:周|星期|礼拜)/.test(norm)) {
+      return { kind: 'none', ...intervalPolicy };
+    }
 
-    const relDuration = /(半|\d+|[零〇一二两三四五六七八九十]+)\s*(分钟|小时|钟头)后/.exec(norm);
-    if (relDuration) {
-      let amount =
-        relDuration[1] === '半'
-          ? 0.5
-          : parseChineseNumber(relDuration[1]);
-      if (Number.isFinite(amount) && amount > 0) {
-        const ms = now + Math.round(amount * (relDuration[2] === '分钟' ? 60000 : 3600000));
-        return {
-          kind: 'exact',
-          dueAt: formatShanghaiApiTime(ms),
-          dueDate: formatShanghaiApiTime(ms).slice(0, 10),
-          label: inferredTimeLabel(ms, now),
-          reminderAtLabel: inferredTimeLabel(ms - DEFAULT_DUE_LEAD_MINUTES * 60000, now),
-          reminderMode: 'due',
-          reminderLeadMinutes: DEFAULT_DUE_LEAD_MINUTES,
-        };
-      }
+    const relativeMinutes = parseRelativeDurationMinutes(norm);
+    if (relativeMinutes !== null) {
+      const exact = makeInferredExact(now + Math.round(relativeMinutes * 60000), now);
+      if (exact) return exact;
     }
 
     const nowWall = shanghaiWall(now);
@@ -432,31 +490,15 @@
       let candidate = shanghaiMs(date.year, date.month, date.day, clock.hour, clock.minute);
       // “晚上12点”跨到次日；其它明确日期已过则降级为模糊日期，不排过去的闹钟。
       if (clock.hour === 0 && /晚|夜/.test(norm) && /12点|十二点/.test(norm)) candidate += DAY_MS;
-      if (candidate > now) {
-        return {
-          kind: 'exact',
-          dueAt: formatShanghaiApiTime(candidate),
-          dueDate: formatShanghaiApiTime(candidate).slice(0, 10),
-          label: inferredTimeLabel(candidate, now),
-          reminderAtLabel: inferredTimeLabel(candidate - DEFAULT_DUE_LEAD_MINUTES * 60000, now),
-          reminderMode: 'due',
-          reminderLeadMinutes: DEFAULT_DUE_LEAD_MINUTES,
-        };
-      }
+      const exact = makeInferredExact(candidate, now);
+      if (exact) return exact;
     }
 
     if (!date && clock) {
       let candidate = shanghaiMs(nowWall.year, nowWall.month, nowWall.day, clock.hour, clock.minute);
       if (candidate <= now) candidate += DAY_MS;
-      return {
-        kind: 'exact',
-        dueAt: formatShanghaiApiTime(candidate),
-        dueDate: formatShanghaiApiTime(candidate).slice(0, 10),
-        label: inferredTimeLabel(candidate, now),
-        reminderAtLabel: inferredTimeLabel(candidate - DEFAULT_DUE_LEAD_MINUTES * 60000, now),
-        reminderMode: 'due',
-        reminderLeadMinutes: DEFAULT_DUE_LEAD_MINUTES,
-      };
+      const exact = makeInferredExact(candidate, now);
+      if (exact) return exact;
     }
 
     if (date) {
@@ -1181,6 +1223,7 @@
     formatTodoDue,
     inferTodoTime,
     describeTodoSchedule,
+    leadMinutesForDue,
     DEFAULT_INTERVAL_MINUTES,
     DEFAULT_DUE_LEAD_MINUTES,
     mergeVoiceTranscript,

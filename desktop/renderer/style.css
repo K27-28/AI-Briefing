@@ -3151,6 +3151,8 @@ button {
 .todo-add-shell:focus-within {
   border-color: var(--color-border-strong);
   box-shadow: 0 7px 18px rgba(84, 58, 35, 0.08);
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
 }
 
 .todo-form-main {
@@ -3378,6 +3380,13 @@ button {
   background: transparent;
   border: 0;
   border-radius: 0;
+}
+
+/* 节假日主题依赖该列表的半透明 surface 卡片 + 磨砂；非节日仍保持手帐的无边框清单。 */
+html[data-holiday] .todos-section .todo-list:not(:empty) {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
 }
 
 .todos-section .todo-item {
