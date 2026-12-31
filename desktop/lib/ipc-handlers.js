@@ -143,13 +143,19 @@ function validateCreateTodoInput(input) {
     value.reminder_mode = input.reminder_mode;
   }
   if (hasOwn(input, 'reminder_lead_minutes')) {
-    if (!isValidReminderInteger(input.reminder_lead_minutes, 0, 1440)) {
+    if (
+      input.reminder_lead_minutes !== null &&
+      !isValidReminderInteger(input.reminder_lead_minutes, 0, 1440)
+    ) {
       return { error: fail('INVALID_REQUEST', '提前提醒分钟数应为 0–1440 的整数') };
     }
     value.reminder_lead_minutes = input.reminder_lead_minutes;
   }
   if (hasOwn(input, 'reminder_interval_minutes')) {
-    if (!isValidReminderInteger(input.reminder_interval_minutes, 15, 1440)) {
+    if (
+      input.reminder_interval_minutes !== null &&
+      !isValidReminderInteger(input.reminder_interval_minutes, 15, 1440)
+    ) {
       return { error: fail('INVALID_REQUEST', '提醒间隔应为 15–1440 分钟的整数') };
     }
     value.reminder_interval_minutes = input.reminder_interval_minutes;

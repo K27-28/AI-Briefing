@@ -310,6 +310,13 @@ test('ipc: 待办创建校验（非空、字段白名单、日期合法）', asy
     { text: 'ok', due_at: 20261230 },
     { text: 'ok', due_date: null, due_at: null },
     { text: 'ok', due_date: '2026-12-30', due_at: '2026-12-30T18:00:00+08:00' },
+    { text: 'ok', reminder_mode: null },
+    { text: 'ok', reminder_lead_minutes: -1 },
+    { text: 'ok', reminder_lead_minutes: 1441 },
+    { text: 'ok', reminder_lead_minutes: 1.5 },
+    { text: 'ok', reminder_lead_minutes: '30' },
+    { text: 'ok', reminder_interval_minutes: 14 },
+    { text: 'ok', reminder_interval_minutes: 1441 },
   ];
   for (const input of invalidInputs) {
     const res = await invoke(CHANNELS.TODOS_CREATE, input);
@@ -317,6 +324,57 @@ test('ipc: 待办创建校验（非空、字段白名单、日期合法）', asy
     assert.equal(res.error.code, 'INVALID_REQUEST');
   }
   assert.equal(calls.api.length, before, '非法输入不得触达后端');
+});
+
+test('ipc: 待办创建允许显式 null 提醒字段并原样透传', async () => {
+  const { calls, invoke } = setup();
+
+  const due = await invoke(CHANNELS.TODOS_CREATE, {
+    text: '显式 null 提前提醒',
+    due_at: '2026-12-30T18:00:00.000+08:00',
+    reminder_mode: 'due',
+    reminder_lead_minutes: null,
+  });
+  assert.equal(due.ok, true);
+  assert.deepEqual(calls.api.at(-1), [
+    'createTodo',
+    {
+      text: '显式 null 提前提醒',
+      due_at: '2026-12-30T18:00:00.000+08:00',
+      reminder_mode: 'due',
+      reminder_lead_minutes: null,
+    },
+  ]);
+
+  const interval = await invoke(CHANNELS.TODOS_CREATE, {
+    text: '显式 null 间隔提醒',
+    reminder_mode: 'interval',
+    reminder_interval_minutes: null,
+  });
+  assert.equal(interval.ok, true);
+  assert.deepEqual(calls.api.at(-1), [
+    'createTodo',
+    {
+      text: '显式 null 间隔提醒',
+      reminder_mode: 'interval',
+      reminder_interval_minutes: null,
+    },
+  ]);
+
+  const bothNull = await invoke(CHANNELS.TODOS_CREATE, {
+    text: '两个 null 等价省略',
+    reminder_lead_minutes: null,
+    reminder_interval_minutes: null,
+  });
+  assert.equal(bothNull.ok, true);
+  assert.deepEqual(calls.api.at(-1), [
+    'createTodo',
+    {
+      text: '两个 null 等价省略',
+      reminder_lead_minutes: null,
+      reminder_interval_minutes: null,
+    },
+  ]);
 });
 
 test('ipc: 待办更新校验（ID、空补丁、字段类型与白名单）', async () => {
