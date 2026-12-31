@@ -165,6 +165,8 @@ class SettingsService {
     this._lastSpawnLlmFingerprint = null;
     // 最近一次 Java 后端就绪时实际生效的离线模式（null 表示尚未观测到就绪，视图回退到解析值）。
     this._appliedOffline = null;
+    // 托管后端曾就绪后停止/重启失败：生效状态失效，后续任何保存都需强制重启本地服务。
+    this._backendStopped = false;
   }
 
   _fingerprintChildLlmEnv(childEnv) {
@@ -222,8 +224,11 @@ class SettingsService {
       if (this._isExternal()) {
         this._appliedOffline = null;
         this._lastSpawnLlmFingerprint = null;
+        this._lastAppliedLlmFingerprint = null;
+        this._backendStopped = false;
         return;
       }
+      this._backendStopped = false;
       if (typeof actualOffline === 'boolean') {
         this._appliedOffline = actualOffline;
       } else {
@@ -232,6 +237,22 @@ class SettingsService {
       this._promoteSpawnLlmFingerprint();
     } catch {
       /* 读取失败时保留上一次已知生效值 */
+    }
+  }
+
+  /**
+   * 主进程在托管后端状态变为 stopped/failed 时调用：标记后端未运行并让已生效指纹失效，
+   * 之后即使保存相同配置/切回原模式也会强制重启本地服务。正常重启的 starting 不调用此方法，
+   * ready 时由 markBackendReady 清除；外部后端不纳入该状态跟踪。
+   */
+  markBackendStopped() {
+    try {
+      if (this._isExternal()) return;
+      this._backendStopped = true;
+      this._lastAppliedLlmFingerprint = null;
+      this._lastSpawnLlmFingerprint = null;
+    } catch {
+      /* ignore */
     }
   }
 
@@ -337,14 +358,16 @@ class SettingsService {
     const offlineState = this._offlineState(this._env(), stored);
     // 外部后端由用户自行管理运行模式，不纳入实际生效/待重启跟踪（否则外部模式切换会永不清除 pending）。
     const externalBackend = this._isExternal();
+    const backendStopped = !externalBackend && this._backendStopped === true;
     const actualOffline =
       !externalBackend && this._appliedOffline !== null
         ? this._appliedOffline
         : offlineState.offline;
     const pendingRestart =
       !externalBackend &&
-      this._appliedOffline !== null &&
-      actualOffline !== offlineState.offline;
+      (backendStopped ||
+        (this._appliedOffline !== null && actualOffline !== offlineState.offline));
+    const effectiveKnown = !externalBackend && !backendStopped;
     return {
       preferences: {
         onboarded: Boolean(prefs.onboarded),
@@ -395,6 +418,9 @@ class SettingsService {
           pendingRestart: Boolean(pendingRestart),
           source: offlineState.source,
           envOverride: Boolean(offlineState.envOverride),
+          backendStopped: Boolean(backendStopped),
+          effectiveKnown: Boolean(effectiveKnown),
+          externalBackend: Boolean(externalBackend),
         },
         externalBackend: Boolean(externalBackend),
         settingsExists: Boolean(stored.exists),
@@ -461,15 +487,17 @@ class SettingsService {
    * - 仅 AI 配置变化：离线模式仅保存（deferred-offline）；外部后端提示；在线+托管强制重启；
    * - 重启前再次检查生成任务（竞态复核），生成中不中断在途任务，返回明确 failed 提示。
    */
-  async _applyAiChange(aiChanged, modeChanged, offlineEffective, offlineState) {
-    if (!aiChanged && !modeChanged) return { state: 'unchanged' };
-    if (modeChanged && this._isExternal()) {
+  async _applyAiChange(aiChanged, modeChanged, offlineEffective, offlineState, restartRequired) {
+    const external = this._isExternal();
+    const needsRestart = !external && (restartRequired === true || this._backendStopped === true);
+    if (!aiChanged && !modeChanged && !needsRestart) return { state: 'unchanged' };
+    if (modeChanged && external) {
       return {
         state: 'external-not-applied',
         message: '已保存；当前为外部后端模式，需自行使用对应环境变量重启外部服务后生效',
       };
     }
-    if (!modeChanged && offlineEffective) {
+    if (!needsRestart && !modeChanged && offlineEffective) {
       const envOverride = Boolean(offlineState && offlineState.envOverride);
       return {
         state: 'deferred-offline',
@@ -478,7 +506,7 @@ class SettingsService {
           : '当前离线模式：AI 摘要仅在线采集时调用；设置已保存，在设置页开启在线模式并保存后生效',
       };
     }
-    if (this._isExternal()) {
+    if (external) {
       return {
         state: 'external-not-applied',
         message: '已保存；当前为外部后端模式，需自行使用对应环境变量重启外部服务后生效',
@@ -501,11 +529,16 @@ class SettingsService {
       }
     }
     if (status && status.state === 'ready') {
-      // 重启成功：记录实际生效模式与 LLM 环境指纹，后续重复保存不再触发重启；失败/竞态则保持旧值以便重试。
+      // 重启成功：记录实际生效模式与 LLM 环境指纹，清除后端停止状态，后续重复保存不再触发重启。
       this._appliedOffline = Boolean(offlineEffective);
+      this._backendStopped = false;
       this._promoteSpawnLlmFingerprint();
       return { state: 'restarted', message: '设置已保存并生效' };
     }
+    // 重启失败/异常：旧后端可能已被停掉，失效生效指纹并标记后端未运行，后续任何保存都需要强制重启。
+    this._backendStopped = true;
+    this._lastAppliedLlmFingerprint = null;
+    this._lastSpawnLlmFingerprint = null;
     const reason = status && typeof status.message === 'string' && status.message ? status.message : '未知原因';
     return {
       state: 'failed',
@@ -539,12 +572,16 @@ class SettingsService {
         storedOffline: desiredStoredOffline,
       });
       // 与“实际运行中的模式”比较：保存成功但重启失败/生成中竞态时，再次保存相同模式应重试重启。
+      // 托管后端已停止（重启失败/崩溃）时生效状态未知，任何保存都需要强制重启；
       // 外部后端不跟踪实际生效（由外部服务自行重启），按已保存的解析值比较即可。
-      const oldAppliedOffline =
-        !this._isExternal() && this._appliedOffline !== null
+      const externalBackend = this._isExternal();
+      const backendStoppedBefore = !externalBackend && this._backendStopped === true;
+      const oldAppliedOffline = backendStoppedBefore
+        ? null
+        : !externalBackend && this._appliedOffline !== null
           ? this._appliedOffline
           : oldOfflineState.offline;
-      const modeWouldChange = oldAppliedOffline !== hypotheticalOfflineState.offline;
+      const modeWouldChange = backendStoppedBefore || oldAppliedOffline !== hypotheticalOfflineState.offline;
       const oldKeyInfo = this._safeKeyInfo();
       const oldSavedKey = this._getSavedKeyIfAny(oldKeyInfo);
       const oldEffective = resolveEffectiveAiConfig({
@@ -553,9 +590,12 @@ class SettingsService {
         storedKey: oldSavedKey,
         keyState: oldKeyInfo.keyState,
       });
-      // 基线以实际传给后端子进程的环境指纹为准（若尚未启动过则用当前已保存配置推导）。
-      const oldChildFingerprint =
-        this._lastAppliedLlmFingerprint || this._fingerprintChildLlmEnv(buildChildLlmEnv(oldEffective));
+      // 基线以实际传给后端子进程的环境指纹为准（若尚未启动过则用当前已保存配置推导）；
+      // 后端已停止时不再回退已保存配置，避免相同 AI 配置被误判为未变化。
+      const oldChildFingerprint = backendStoppedBefore
+        ? null
+        : this._lastAppliedLlmFingerprint ||
+          this._fingerprintChildLlmEnv(buildChildLlmEnv(oldEffective));
 
       const newLlm = {
         enabled: ai.enabled,
@@ -579,7 +619,7 @@ class SettingsService {
         keyState: hypotheticalKeyState,
       });
       const hypotheticalFingerprint = this._fingerprintChildLlmEnv(buildChildLlmEnv(hypotheticalEffective));
-      const aiWouldChange = oldChildFingerprint !== hypotheticalFingerprint;
+      const aiWouldChange = backendStoppedBefore || oldChildFingerprint !== hypotheticalFingerprint;
       const preferencesChanged =
         !arraysEqual(preferences.topics, oldPrefs.topics) ||
         preferences.clickPersonalization !== oldPrefs.clickPersonalization;
@@ -587,8 +627,10 @@ class SettingsService {
       // 保存会重启本地服务（运行模式变化，或在线生效下 AI 配置变化）前，先检查是否正在生成简报（避免中断在途任务）。
       // 离线模式下仅保存 AI 配置不会重启，不应被在途任务阻止。
       const wouldRestart =
-        !this._isExternal() &&
-        (modeWouldChange || (aiWouldChange && !hypotheticalOfflineState.offline));
+        !externalBackend &&
+        (backendStoppedBefore ||
+          modeWouldChange ||
+          (aiWouldChange && !hypotheticalOfflineState.offline));
       let aiBlocked = false;
       if (wouldRestart) {
         aiBlocked = await this._isGenerating();
@@ -649,8 +691,8 @@ class SettingsService {
         env: this._env(),
         storedOffline: freshState.stored.exists ? freshState.stored.offline : undefined,
       });
-      const aiChanged = aiSaved && oldChildFingerprint !== freshFingerprint;
-      const modeChanged = aiSaved && oldAppliedOffline !== freshOfflineState.offline;
+      const aiChanged = aiSaved && (backendStoppedBefore || oldChildFingerprint !== freshFingerprint);
+      const modeChanged = aiSaved && (backendStoppedBefore || oldAppliedOffline !== freshOfflineState.offline);
 
       let apply;
       if (aiBlocked) {
@@ -661,6 +703,7 @@ class SettingsService {
           modeChanged,
           freshOfflineState.offline,
           freshOfflineState,
+          backendStoppedBefore,
         );
       }
 

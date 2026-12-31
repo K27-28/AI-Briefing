@@ -82,13 +82,19 @@ function makeHarness(options = {}) {
     envAtRetry: null,
     offlineAtRetry: null,
   };
+  const retrySequence = Array.isArray(options.retrySequence) ? options.retrySequence.slice() : null;
   const backend =
     options.backend !== undefined
       ? options.backend
       : {
           retry: async () => {
             calls.retry += 1;
-            return options.retryResult || { state: 'ready', message: '本地服务已就绪' };
+            let result = options.retryResult || { state: 'ready', message: '本地服务已就绪' };
+            if (retrySequence && retrySequence.length > 0) {
+              result = retrySequence.shift();
+            }
+            if (result instanceof Error) throw result;
+            return result;
           },
         };
   let latestStatus = options.generating ? 'running' : 'succeeded';
@@ -125,7 +131,7 @@ function makeHarness(options = {}) {
     logger: { warn: (msg) => calls.logs.push(String(msg)) },
   });
   // 模拟初始 Java 后端已就绪，记录实际生效的初始运行模式。
-  service.markBackendReady();
+  if (options.autoReady !== false) service.markBackendReady();
   // 让在线托管测试可观测重启时注入的环境（实际由 BackendManager 在 spawn 前调用 provider）。
   if (options.backend === undefined && backend && typeof backend.retry === 'function') {
     const originalRetry = backend.retry;
@@ -219,6 +225,9 @@ test('settings-service: 默认视图脱敏且反映默认值/点击个性化开�
       pendingRestart: false,
       source: 'default',
       envOverride: false,
+      backendStopped: false,
+      effectiveKnown: true,
+      externalBackend: false,
     });
     assert.equal(view.ai.externalBackend, false);
     assert.equal(view.ai.settingsExists, false);
@@ -1058,6 +1067,9 @@ test('settings-service: 运行模式保存后按需强制重启本地服务，�
       pendingRestart: false,
       source: 'settings',
       envOverride: false,
+      backendStopped: false,
+      effectiveKnown: true,
+      externalBackend: false,
     });
     const onDisk = JSON.parse(fs.readFileSync(path.join(h.dir, 'settings.json'), 'utf8'));
     assert.equal(onDisk.offline, false);
@@ -1086,6 +1098,9 @@ test('settings-service: 运行模式保存后按需强制重启本地服务，�
       pendingRestart: false,
       source: 'settings',
       envOverride: false,
+      backendStopped: false,
+      effectiveKnown: true,
+      externalBackend: false,
     });
   } finally {
     h.cleanup();
@@ -1105,6 +1120,9 @@ test('settings-service: 环境变量 BRIEFING_OFFLINE 优先于设置页运行�
       pendingRestart: false,
       source: 'env',
       envOverride: true,
+      backendStopped: false,
+      effectiveKnown: true,
+      externalBackend: false,
     });
 
     const res = await h.service.save(validSaveInput({ mode: { offline: true } }));
@@ -1122,6 +1140,9 @@ test('settings-service: 环境变量 BRIEFING_OFFLINE 优先于设置页运行�
       pendingRestart: false,
       source: 'env',
       envOverride: true,
+      backendStopped: false,
+      effectiveKnown: true,
+      externalBackend: false,
     });
 
     // 仅非 false 的非空值表示离线
@@ -1202,6 +1223,9 @@ test('settings-service: 运行模式切换在生成中/竞态/外部后端与非
         pendingRestart: true,
         source: 'settings',
         envOverride: false,
+        backendStopped: false,
+        effectiveKnown: true,
+        externalBackend: false,
       });
       const onDisk = JSON.parse(fs.readFileSync(path.join(h.dir, 'settings.json'), 'utf8'));
       assert.equal(onDisk.offline, false);
@@ -1222,6 +1246,9 @@ test('settings-service: 运行模式切换在生成中/竞态/外部后端与非
         pendingRestart: false,
         source: 'settings',
         envOverride: false,
+        backendStopped: false,
+        effectiveKnown: true,
+        externalBackend: false,
       });
     } finally {
       h.cleanup();
@@ -1345,6 +1372,9 @@ test('settings-service: 运行模式切换在生成中/竞态/外部后端与非
         pendingRestart: true,
         source: 'settings',
         envOverride: false,
+        backendStopped: false,
+        effectiveKnown: true,
+        externalBackend: false,
       });
 
       // 生成中再次保存在线模式：阻止重启，保留 pending
@@ -1382,6 +1412,193 @@ test('settings-service: 运行模式切换在生成中/竞态/外部后端与非
       }
       assert.equal(h.calls.retry, 0);
       assert.equal(fs.existsSync(path.join(h.dir, 'settings.json')), false);
+    } finally {
+      h.cleanup();
+    }
+  }
+});
+
+test('settings-service: 重启失败停掉旧后端后切回原模式仍强制重启并显示待重启', async () => {
+  const h = makeHarness({
+    retrySequence: [
+      { state: 'failed', message: '启动超时' },
+      { state: 'ready', message: '本地服务已就绪' },
+    ],
+  });
+  try {
+    const onlinePayload = validSaveInput({ mode: { offline: false } });
+    const failed = await h.service.save(onlinePayload);
+    assert.equal(failed.ok, true, JSON.stringify(failed));
+    assert.equal(failed.data.modeChanged, true);
+    assert.equal(failed.data.apply.state, 'failed');
+    assert.equal(h.calls.retry, 1);
+    assert.deepEqual(h.calls.retryArgs[0][0], { force: true });
+    const failedView = failed.data.view.ai.offlineSetting;
+    assert.equal(failedView.stored, false);
+    assert.equal(failedView.target, false);
+    assert.equal(failedView.backendStopped, true, '旧后端停掉/重启失败后应标记后端未运行');
+    assert.equal(failedView.pendingRestart, true);
+    assert.equal(failedView.effectiveKnown, false);
+    assert.equal(failedView.effective, true, '兼容字段保留上次已知模式，但 effectiveKnown=false');
+    assert.equal(failed.data.view.ai.offline, true);
+
+    // 切回原模式离线：旧后端已停掉，必须再次强制重启而不能返回 unchanged
+    const offline = await h.service.save(validSaveInput({ mode: { offline: true } }));
+    assert.equal(offline.ok, true, JSON.stringify(offline));
+    assert.notEqual(offline.data.apply.state, 'unchanged');
+    assert.equal(offline.data.modeChanged, true);
+    assert.equal(offline.data.apply.state, 'restarted');
+    assert.equal(h.calls.retry, 2);
+    assert.deepEqual(h.calls.retryArgs[1][0], { force: true });
+    assert.equal(h.calls.offlineAtRetry, true, '切回离线重启时应注入离线模式');
+    assert.deepEqual(offline.data.view.ai.offlineSetting, {
+      stored: true,
+      effective: true,
+      target: true,
+      pendingRestart: false,
+      source: 'settings',
+      envOverride: false,
+      backendStopped: false,
+      effectiveKnown: true,
+      externalBackend: false,
+    });
+
+    // 成功后清除待重启，再次保存相同模式不再重启
+    const same = await h.service.save(validSaveInput({ mode: { offline: true } }));
+    assert.equal(same.ok, true, JSON.stringify(same));
+    assert.equal(same.data.modeChanged, false);
+    assert.equal(same.data.apply.state, 'unchanged');
+    assert.equal(h.calls.retry, 2);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('settings-service: 后端停止后仅改偏好或相同配置也重试重启，重试异常同样记录停止', async () => {
+  {
+    const h = makeHarness({
+      retrySequence: [
+        { state: 'failed', message: '启动超时' },
+        { state: 'failed', message: '端口 18080 已被占用' },
+        { state: 'ready', message: '本地服务已就绪' },
+      ],
+    });
+    try {
+      const onlinePayload = validSaveInput({ mode: { offline: false } });
+      const failed = await h.service.save(onlinePayload);
+      assert.equal(failed.ok, true, JSON.stringify(failed));
+      assert.equal(failed.data.apply.state, 'failed');
+      assert.equal(h.calls.retry, 1);
+      assert.equal(failed.data.view.ai.offlineSetting.backendStopped, true);
+
+      // 仅改偏好（模式/AI 配置相同）也必须重试重启，不能 unchanged
+      const prefOnly = await h.service.save(
+        validSaveInput({
+          preferences: { topics: ['ai', 'finance'], clickPersonalization: false },
+          mode: { offline: false },
+        }),
+      );
+      assert.equal(prefOnly.ok, true, JSON.stringify(prefOnly));
+      assert.equal(prefOnly.data.preferencesChanged, true);
+      assert.notEqual(prefOnly.data.apply.state, 'unchanged');
+      assert.equal(prefOnly.data.apply.state, 'failed');
+      assert.equal(h.calls.retry, 2);
+      assert.deepEqual(h.calls.retryArgs[1][0], { force: true });
+      assert.equal(prefOnly.data.view.ai.offlineSetting.backendStopped, true);
+      assert.equal(prefOnly.data.view.ai.offlineSetting.pendingRestart, true);
+
+      // 相同配置再次保存也必须重试，成功后清除停止状态
+      const same = await h.service.save(
+        validSaveInput({
+          preferences: { topics: ['ai', 'finance'], clickPersonalization: false },
+          mode: { offline: false },
+        }),
+      );
+      assert.equal(same.ok, true, JSON.stringify(same));
+      assert.equal(same.data.preferencesChanged, false);
+      assert.equal(same.data.apply.state, 'restarted');
+      assert.equal(h.calls.retry, 3);
+      assert.deepEqual(h.calls.retryArgs[2][0], { force: true });
+      assert.equal(same.data.view.ai.offlineSetting.backendStopped, false);
+      assert.equal(same.data.view.ai.offlineSetting.pendingRestart, false);
+      assert.equal(same.data.view.ai.offlineSetting.effectiveKnown, true);
+    } finally {
+      h.cleanup();
+    }
+  }
+  {
+    // retry 抛异常：同样记录后端停止并失效指纹，之后相同配置重试成功
+    const h = makeHarness({
+      retrySequence: [new Error('spawn crashed'), { state: 'ready', message: '本地服务已就绪' }],
+    });
+    try {
+      const onlinePayload = validSaveInput({ mode: { offline: false } });
+      const failed = await h.service.save(onlinePayload);
+      assert.equal(failed.ok, true, JSON.stringify(failed));
+      assert.equal(failed.data.apply.state, 'failed');
+      assert.match(failed.data.apply.message, /本地服务重启失败：未知原因/);
+      assert.equal(failed.data.view.ai.offlineSetting.backendStopped, true);
+      assert.equal(failed.data.view.ai.offlineSetting.pendingRestart, true);
+      assert.equal(failed.data.view.ai.offlineSetting.effectiveKnown, false);
+
+      const retry = await h.service.save(onlinePayload);
+      assert.equal(retry.ok, true, JSON.stringify(retry));
+      assert.notEqual(retry.data.apply.state, 'unchanged');
+      assert.equal(retry.data.apply.state, 'restarted');
+      assert.equal(h.calls.retry, 2);
+      assert.equal(retry.data.view.ai.offlineSetting.backendStopped, false);
+      assert.equal(retry.data.view.ai.offlineSetting.pendingRestart, false);
+    } finally {
+      h.cleanup();
+    }
+  }
+});
+
+test('settings-service: 初始未就绪与后端停止状态可区分，ready 清除；外部后端不纳入停止跟踪', async () => {
+  {
+    const h = makeHarness({ autoReady: false });
+    try {
+      const initial = h.service.getView().data;
+      assert.equal(initial.ai.offlineSetting.backendStopped, false);
+      assert.equal(initial.ai.offlineSetting.pendingRestart, false);
+      assert.equal(initial.ai.offlineSetting.effectiveKnown, true);
+
+      h.service.markBackendStopped();
+      const stopped = h.service.getView().data;
+      assert.equal(stopped.ai.offlineSetting.backendStopped, true);
+      assert.equal(stopped.ai.offlineSetting.pendingRestart, true);
+      assert.equal(stopped.ai.offlineSetting.effectiveKnown, false);
+
+      h.service.markBackendReady(true);
+      const ready = h.service.getView().data;
+      assert.equal(ready.ai.offlineSetting.backendStopped, false);
+      assert.equal(ready.ai.offlineSetting.pendingRestart, false);
+      assert.equal(ready.ai.offlineSetting.effectiveKnown, true);
+    } finally {
+      h.cleanup();
+    }
+  }
+  {
+    const h = makeHarness({ external: true });
+    try {
+      h.service.markBackendStopped();
+      const view = h.service.getView().data;
+      assert.equal(view.ai.externalBackend, true);
+      assert.deepEqual(view.ai.offlineSetting, {
+        stored: true,
+        effective: true,
+        target: true,
+        pendingRestart: false,
+        source: 'default',
+        envOverride: false,
+        backendStopped: false,
+        effectiveKnown: false,
+        externalBackend: true,
+      });
+      const res = await h.service.save(validSaveInput());
+      assert.equal(res.ok, true, JSON.stringify(res));
+      assert.equal(res.data.apply.state, 'unchanged');
+      assert.equal(h.calls.retry, 0);
     } finally {
       h.cleanup();
     }

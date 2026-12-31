@@ -805,7 +805,8 @@ test('formatOfflineNoticeText: 按默认/环境变量/外部后端/待重启状�
       externalBackend: true,
       offlineSetting: { envOverride: false, pendingRestart: false, target: true },
     }),
-    '当前离线模式：AI 摘要仅在线采集时调用；设置会保存在本机，但需自行使用对应环境变量重启外部服务后生效。',
+    '',
+    '外部后端不推断实际运行模式，离线提示应隐藏',
   );
   assert.equal(
     F.formatOfflineNoticeText({
@@ -813,7 +814,25 @@ test('formatOfflineNoticeText: 按默认/环境变量/外部后端/待重启状�
       externalBackend: true,
       offlineSetting: { envOverride: true, pendingRestart: false, target: true },
     }),
-    '当前由环境变量 BRIEFING_OFFLINE 强制离线：AI 摘要仅在线采集时调用；设置会保存在本机，但需自行使用对应环境变量重启外部服务后生效。',
+    '',
+    '外部后端即使环境变量覆盖也不应声称当前离线/生效值',
+  );
+  assert.equal(
+    F.formatOfflineNoticeText({
+      offline: true,
+      externalBackend: false,
+      offlineSetting: { envOverride: true, pendingRestart: false, target: true, backendStopped: true },
+    }),
+    '本地服务未运行：AI 摘要仅在线采集时调用；设置已保存，请重新保存设置重试重启本地服务。',
+    '后端停止时离线提示不得再说当前离线模式',
+  );
+  assert.equal(
+    F.formatOfflineNoticeText({
+      offline: true,
+      externalBackend: false,
+      offlineSetting: { envOverride: false, pendingRestart: false, target: true, backendStopped: true },
+    }),
+    '本地服务未运行：AI 摘要仅在线采集时调用；设置已保存，请重新保存设置重试重启本地服务。',
   );
   assert.equal(
     F.formatOfflineNoticeText({
@@ -832,4 +851,31 @@ test('formatOfflineNoticeText: 按默认/环境变量/外部后端/待重启状�
     }),
     defaultText,
   );
+});
+
+test('formatOfflineNoticeText: 外部后端与后端停止/未知生效状态不误报', () => {
+  const externalCases = [
+    { offline: true, externalBackend: true },
+    { offline: false, externalBackend: true },
+    { offline: true, externalBackend: true, offlineSetting: { envOverride: true, pendingRestart: true, target: false } },
+    { offline: true, externalBackend: true, offlineSetting: { backendStopped: true, pendingRestart: true } },
+  ];
+  for (const ai of externalCases) {
+    assert.equal(F.formatOfflineNoticeText(ai), '', JSON.stringify(ai));
+  }
+  // 仅 offlineSetting 标记 externalBackend 也按外部后端隐藏
+  assert.equal(
+    F.formatOfflineNoticeText({
+      offline: true,
+      offlineSetting: { externalBackend: true, effectiveKnown: false, source: 'settings' },
+    }),
+    '',
+  );
+  const stoppedText = F.formatOfflineNoticeText({
+    offline: true,
+    offlineSetting: { backendStopped: true, pendingRestart: true, target: true },
+  });
+  assert.equal(stoppedText, '本地服务未运行：AI 摘要仅在线采集时调用；设置已保存，请重新保存设置重试重启本地服务。');
+  assert.equal(stoppedText.includes('当前离线模式'), false);
+  assert.equal(stoppedText.includes('当前实际仍为离线模式'), false);
 });

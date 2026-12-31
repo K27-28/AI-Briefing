@@ -275,6 +275,13 @@ test('main.js: 安全与启动配置符合要求（静态检查）', () => {
   expectPattern(/isOfflineEffective\(\)/, 'SettingsService 提供有效离线模式解析');
   expectPattern(/settingsService\.markBackendReady\(/, '后端就绪时记录实际生效运行模式');
   expectPattern(/launchInfo\.offline === true/, '记录的是实际启动子进程时注入的离线模式而非当前设置目标');
+  expectPattern(/settingsService\.markBackendStopped\(/, '后端停止/失败时记录后端不可用状态');
+  expectPattern(/state === 'failed' \|\| state === 'stopped'/, '仅 failed/stopped 标记后端停止，正常重启 starting 不误伤');
+  assert.equal(
+    /state === 'starting'[\s\S]{0,120}markBackendStopped/.test(mainSource),
+    false,
+    'starting 期间不得标记后端停止（正常重启会先 starting 后 ready）',
+  );
   expectPattern(/contextIsolation:\s*true/, 'contextIsolation');
   expectPattern(/nodeIntegration:\s*false/, 'nodeIntegration');
   expectPattern(/sandbox:\s*true/, 'sandbox');
