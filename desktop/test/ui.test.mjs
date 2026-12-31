@@ -391,6 +391,12 @@ test('UI: 设置面板样式仅使用 tokens、无渐变、最小字号 >= 11px�
     assert.ok(settingsCss.includes(selector), `缺少样式 ${selector}`);
   }
 
+  // 模态层覆盖 .app-header 的拖拽区：必须排除拖动区，否则真实鼠标点击右上角关闭按钮会被 Windows 当作拖动窗口
+  const modalRule = /\.modal\s*\{([^}]*)\}/.exec(css)?.[1] || '';
+  assert.match(modalRule, /-webkit-app-region:\s*no-drag/);
+  const closeRule = /\.settings-close\s*\{([^}]*)\}/.exec(settingsCss)?.[1] || '';
+  assert.match(closeRule, /-webkit-app-region:\s*no-drag/);
+
   const panelRule = /\.modal-panel\.settings-panel\s*\{([^}]*)\}/.exec(settingsCss)?.[1] || '';
   assert.match(panelRule, /display:\s*flex/);
   assert.match(panelRule, /flex-direction:\s*column/);

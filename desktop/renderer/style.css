@@ -2183,6 +2183,8 @@ button {
   justify-content: center;
   padding: 18px;
   background: var(--color-scrim);
+  /* 模态层覆盖顶部可拖拽报头区域时必须排除拖动区，否则 Windows 会把右上角关闭按钮的点击当作拖动窗口 */
+  -webkit-app-region: no-drag;
 }
 
 .modal-panel {
@@ -2321,6 +2323,7 @@ button {
 .settings-close {
   flex: none;
   margin: -2px -4px 0 0;
+  -webkit-app-region: no-drag;
 }
 
 .settings-desc {
