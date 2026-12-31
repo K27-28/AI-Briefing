@@ -49,6 +49,7 @@ const briefingApi = {
 
   // 语音键入（仅录音→文字填入待办输入框，不保存音频、不自动创建待办）
   startVoiceInput: () => invoke('voice:start'),
+  finishVoiceInput: () => invoke('voice:finish'),
   cancelVoiceInput: () => invoke('voice:cancel'),
 
   // 后台状态、重试、日志与窗口

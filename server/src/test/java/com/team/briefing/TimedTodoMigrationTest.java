@@ -52,23 +52,24 @@ class TimedTodoMigrationTest {
                         + "'2026-12-29T09:00:00+08:00')");
             }
 
-            // 2) Start the application migrations again: V1 is skipped, V2 is applied.
+            // 2) Start the application migrations again: V1 is skipped, V2 and V3 are applied.
             MigrateResult result = Flyway.configure()
                     .dataSource(url, null, null)
                     .locations("classpath:db/migration")
                     .load()
                     .migrate();
-            assertEquals(1, result.migrationsExecuted);
+            assertEquals(2, result.migrationsExecuted);
 
             // 3) Columns are appended after the V1 layout in V2 order; pending index exists.
             assertEquals(List.of("id", "text", "done", "due_date", "created_at", "updated_at",
-                    "due_at", "reminder_at", "reminder_sent_at"), columns(url, "todos"));
+                    "due_at", "reminder_at", "reminder_sent_at", "reminder_mode",
+                    "reminder_lead_minutes", "reminder_interval_minutes"), columns(url, "todos"));
             assertTrue(indexNames(url, "todos").contains("idx_todos_reminders_pending"));
             assertTrue(indexNames(url, "todos").contains("idx_todos_due_date"));
 
             Integer applied = new JdbcTemplate(new DriverManagerDataSource(url))
                     .queryForObject("SELECT COUNT(*) FROM flyway_schema_history WHERE success = 1", Integer.class);
-            assertEquals(2, applied);
+            assertEquals(3, applied);
 
             // 4) Legacy rows are readable through the repository with null timed fields and
             //    never show up as due reminders.
@@ -81,6 +82,7 @@ class TimedTodoMigrationTest {
             assertEquals("2026-12-29", legacy.dueDate());
             assertNull(legacy.dueAt());
             assertNull(legacy.reminderAt());
+            assertEquals("none", legacy.reminderMode());
             assertEquals("2026-12-29T08:00:00+08:00", legacy.createdAt());
             assertEquals("2026-12-29T08:00:00+08:00", legacy.updatedAt());
             assertTrue(todos.get(1).done());
@@ -97,6 +99,7 @@ class TimedTodoMigrationTest {
             Optional<TodoRepository.TodoRow> row = repository.findRowById(timedId);
             assertTrue(row.isPresent());
             assertEquals("2026-12-30T10:16:00.000+08:00", row.get().reminderSentAt());
+            assertEquals("due", row.get().reminderMode());
         } finally {
             ContractFixtures.deleteRecursively(dir);
         }

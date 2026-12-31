@@ -133,6 +133,67 @@ test('formatTodoDue: 优先 due_at，显示提醒时间，回退旧 due_date', (
   );
 });
 
+test('inferTodoTime: 本地中文规则推断明确时间、模糊日期与无期限，不冒充精确', () => {
+  const now = Date.parse('2026-12-31T13:36:00+08:00');
+  const exact = F.inferTodoTime('明天下午三点前提交周报', now);
+  assert.equal(exact.kind, 'exact');
+  assert.equal(exact.dueAt, '2027-01-01T15:00:00.000+08:00');
+  assert.equal(exact.label, '明天 15:00');
+  assert.equal(exact.reminderAtLabel, '明天 14:45');
+  assert.equal(exact.reminderMode, 'due');
+  assert.equal(exact.reminderLeadMinutes, 15);
+
+  const dateOnly = F.inferTodoTime('明天交周报', now);
+  assert.equal(dateOnly.kind, 'date');
+  assert.equal(dateOnly.dueAt, null);
+  assert.equal(dateOnly.dueDate, '2027-01-01');
+  assert.equal(dateOnly.reminderMode, 'interval');
+  assert.equal(dateOnly.reminderIntervalMinutes, 240);
+
+  const none = F.inferTodoTime('有空整理电脑桌面', now);
+  assert.equal(none.kind, 'none');
+  assert.equal(none.reminderMode, 'interval');
+  assert.equal(none.reminderIntervalMinutes, 240);
+
+  assert.equal(F.inferTodoTime('两小时后提交', now).dueAt, '2026-12-31T15:36:00.000+08:00');
+  assert.equal(F.inferTodoTime('上午九点开会', now).label, '明天 09:00');
+  assert.equal(F.inferTodoTime('下午提交材料', now).kind, 'none');
+  assert.equal(F.inferTodoTime('一点前提交', now).kind, 'none', '低小时数缺少上午/下午歧义时不应猜');
+});
+
+test('describeTodoSchedule: 分别说明截止、提醒与无期限间隔，避免假截止', () => {
+  const now = Date.parse('2026-12-31T13:36:00+08:00');
+  const due = F.describeTodoSchedule(
+    {
+      reminder_mode: 'due',
+      due_at: '2026-12-31T17:00:00.000+08:00',
+      reminder_at: '2026-12-31T16:30:00.000+08:00',
+      reminder_lead_minutes: 30,
+    },
+    now,
+  );
+  assert.equal(due.labels.some((x) => x.text.includes('17:00 截止')), true);
+  assert.equal(due.labels.some((x) => x.text.includes('提前 30 分钟') && x.text.includes('16:30')), true);
+  assert.equal(due.nextText, '下次提醒 今天 16:30');
+
+  const interval = F.describeTodoSchedule(
+    {
+      reminder_mode: 'interval',
+      reminder_interval_minutes: 240,
+      reminder_at: '2026-12-31T15:00:00.000+08:00',
+      due_date: null,
+      due_at: null,
+    },
+    now,
+  );
+  assert.deepEqual(interval.labels, [
+    { tone: 'interval', text: '每 4 小时' },
+    { tone: 'muted', text: '无期限' },
+  ]);
+  assert.equal(interval.nextText, '下次提醒 今天 15:00');
+  assert.equal(interval.labels.some((x) => x.text.includes('截止')), false);
+});
+
 test('weatherView: 正常天气包含高低温、降水与 AQI', () => {
   const view = F.weatherView(loadFixtureData('briefing-latest.ready.json').briefing.weather);
   assert.equal(view.available, true);

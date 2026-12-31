@@ -16,6 +16,9 @@ public record Todo(
         @JsonProperty("due_date") String dueDate,
         @JsonProperty("due_at") String dueAt,
         @JsonProperty("reminder_at") String reminderAt,
+        @JsonProperty("reminder_mode") String reminderMode,
+        @JsonProperty("reminder_lead_minutes") Integer reminderLeadMinutes,
+        @JsonProperty("reminder_interval_minutes") Integer reminderIntervalMinutes,
         @JsonProperty("created_at") String createdAt,
         @JsonProperty("updated_at") String updatedAt) {
 }

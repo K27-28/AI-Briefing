@@ -560,14 +560,41 @@ function formatDueAtShanghai(dueAt) {
 function buildTodoReminder(todo) {
   if (!todo || typeof todo !== 'object') return null;
   const text = typeof todo.text === 'string' ? todo.text.trim() : '';
+  if (!text) return null;
+  if (todo.reminder_mode === 'interval') {
+    const minutes = Number.isInteger(todo.reminder_interval_minutes)
+      ? todo.reminder_interval_minutes
+      : 240;
+    const cadence = minutes % 60 === 0 ? `每 ${minutes / 60} 小时` : `每 ${minutes} 分钟`;
+    return {
+      title: '待办提醒',
+      body: `${text} · ${cadence}温和提醒，完成后就不再打扰`,
+    };
+  }
   const dueAt = typeof todo.due_at === 'string' ? todo.due_at : '';
   const dueMs = Date.parse(dueAt);
   const dueText = formatDueAtShanghai(dueAt);
-  if (!text || !Number.isFinite(dueMs) || !dueText) return null;
+  if (!Number.isFinite(dueMs) || !dueText) return null;
   return {
     title: dueMs <= Date.now() ? '待办已到期' : '待办即将到期',
     body: `${text} · 截止 ${dueText}`,
   };
+}
+
+/** 间歇提醒在 22:00–08:00 静默；到期前的一次性截止提醒不受影响。 */
+function isQuietHoursForSoftReminder(nowMs = Date.now()) {
+  try {
+    const hour = Number(
+      new Intl.DateTimeFormat('en-GB', {
+        timeZone: 'Asia/Shanghai',
+        hour: '2-digit',
+        hourCycle: 'h23',
+      }).format(new Date(nowMs)),
+    );
+    return hour >= 22 || hour < 8;
+  } catch {
+    return false;
+  }
 }
 
 function presentNotification(note) {
@@ -613,6 +640,10 @@ function showReadyNotification(note) {
  * 不包含令牌或路径；点击通知显示主窗口。返回是否已展示。
  */
 function showTodoReminder(todo) {
+  if (todo && todo.reminder_mode === 'interval' && isQuietHoursForSoftReminder()) {
+    // 不确认、不推进下一次提醒：早上 08:00 后仍会补发这次被静默的提醒。
+    return false;
+  }
   const note = buildTodoReminder(todo);
   if (!note) return false;
   return presentNotification(note);

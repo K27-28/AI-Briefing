@@ -193,6 +193,7 @@ test('voice-input: 成功路径启动 PowerShell 识别脚本、传入引擎与�
   assert.equal(args[args.indexOf('-File') + 1], SCRIPT_PATH);
   assert.equal(args[args.indexOf('-EngineDir') + 1], ENGINE_DIR);
   assert.equal(args[args.indexOf('-TempWavPath') + 1], TEMP_WAV);
+  assert.equal(args[args.indexOf('-FinishFlagPath') + 1], path.join(TEMP_DIR, 'finish.flag'));
   assert.equal(options.windowsHide, true);
   assert.equal(typeof options.env, 'object');
   assert.equal(Object.prototype.hasOwnProperty.call(options.env, 'DEEPSEEK_API_KEY'), false);
@@ -367,6 +368,53 @@ test('voice-input: 取消时终止进程树，临时目录首删失败会在 clo
   assert.equal(treeKilled[0], spawned[0].child);
   assert.ok(calls >= 2, '取消后应在 close 时再次尝试清理临时目录');
   assert.ok(removed.every((dir) => dir === TEMP_DIR));
+});
+
+test('voice-input: finish 写入结束哨兵但保留录音，后续正常识别并清理；重复请求幂等', async () => {
+  const written = [];
+  const treeKilled = [];
+  const { manager, spawned, removedTemps } = makeManager({
+    fs: {
+      existsSync: () => true,
+      writeFileSync: (file, data) => written.push({ file, data }),
+    },
+    terminateProcessTree: (child) => treeKilled.push(child),
+  });
+  const pending = manager.listen();
+  const child = spawned[0].child;
+
+  assert.equal(manager.finish(), true);
+  assert.equal(written.length, 1);
+  assert.equal(written[0].file, path.join(TEMP_DIR, 'finish.flag'));
+  assert.equal(manager.finish(), true, '重复 finish 应返回 true 但不重复写哨兵');
+  assert.equal(written.length, 1);
+  assert.equal(child.killed, false, 'finish 不应杀死录音/识别子进程');
+  assert.equal(treeKilled.length, 0);
+
+  child.stdout.write('{"event":"ready"}\n{"ok":true,"text":"明天上午十点提交周报"}');
+  child.stdout.end();
+  child.emit('close', 0);
+  assert.deepEqual(await pending, { ok: true, data: { text: '明天上午十点提交周报' } });
+  assert.equal(manager.isActive(), false);
+  assert.equal(manager.finish(), false, '会话结束后 finish 返回 false');
+  assert.deepEqual(removedTemps, [TEMP_DIR]);
+});
+
+test('voice-input: finish 写哨兵失败时返回 false，不误报已结束，仍可取消', async () => {
+  const { manager, spawned } = makeManager({
+    fs: {
+      existsSync: () => true,
+      writeFileSync: () => {
+        throw new Error('write failed: SECRET_PATH');
+      },
+    },
+  });
+  const pending = manager.listen();
+  assert.equal(manager.finish(), false);
+  assert.equal(spawned[0].child.killed, false);
+  assert.equal(manager.cancel(), true);
+  assert.equal((await pending).error.code, 'VOICE_CANCELLED');
+  assert.equal(spawned[0].child.killed, true);
 });
 
 test('voice-input: 临时目录连续删除失败时按退避序列重试并在成功后停止', async () => {
@@ -730,6 +778,8 @@ test('voice-input: 识别脚本为纯 ASCII、使用本地 sherpa-onnx 与 waveI
   assert.match(script, /WAVE_MAPPER/);
   assert.match(script, /InitialSilenceTimeoutMs = 5000/);
   assert.match(script, /MaxRecordMs = 8000/);
+  assert.match(script, /FinishFlagPath/);
+  assert.match(script, /File\.Exists\(finishFlagPath\)/);
   assert.match(script, /Remove-Item -LiteralPath \$tempWav -Force/);
   assert.match(script, /Remove-Item -LiteralPath \$engineTempWav -Force/);
   assert.match(script, /Test-Path -LiteralPath \$p/);

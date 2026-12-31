@@ -84,13 +84,14 @@ npm start
 - **保存与应用**：非敏感配置写入 `<DATA_DIR>/settings.json`；API Key 经 `safeStorage` 加密写入 `<DATA_DIR>/secrets/llm-key.dat`（不可用/损坏时不回退明文，提示改用环境变量或重输）。在线模式 + 托管后端保存 AI 配置后自动重启本地 Java 服务并注入合并后的 `BRIEFING_LLM_*` 环境变量；生成任务进行中跳过 AI 保存/重启（内容偏好仍可保存）并提示稍后再试；离线模式只保存（`deferred-offline`），外部后端模式提示自行重启外部服务；重启失败时保留已保存设置并明确提示，不诱导重复保存。
 - **环境变量优先级**：`BRIEFING_LLM_*`（Key 回退 `DEEPSEEK_API_KEY`）> 设置页保存值 > 内置默认；早于设置页的旧环境变量配置保持兼容。详细交互、安全边界与测试说明见 [desktop/README.md](desktop/README.md)。
 
-### 限时待办与到期提醒
+### 待办手帐与提醒
 
-待办支持可选的截止日期时间（`due_at`，业务时区固定 `Asia/Shanghai`，接口时间戳必须带 `+08:00` 偏移），后端据此计算提醒时间 `reminder_at = due_at - 提前分钟数`；旧字段 `due_date` 保持兼容。
+待办区采用方案 A“暖笺手帐”：仅调整待办区域，不改动上方简报标题、天气、新闻和数据源的既有排版。截止时间与提醒时间分开显示，业务时区固定 `Asia/Shanghai`。
 
-- **提前量配置**：`BRIEFING_TODO_REMINDER_LEAD_MINUTES`（默认 `15` 分钟，可设 `0–1440`，越界值截断到边界）。
-- **桌面端提醒**：Electron 主进程在后端就绪期间每 20 秒轮询 `GET /api/todos/reminders/due`（可用 `BRIEFING_REMINDER_POLL_MS` 覆盖间隔），对未完成且已到提醒时间的待办弹出系统通知，并在通知展示后调用 `POST /api/todos/{id}/reminder-ack` 避免重复提醒；通知未能展示时不确认，下次轮询重试。
-- **提醒语义**：修改 `due_at` 会重新计算提醒并重置已确认状态；仅修改文本或完成状态不会重置；标记完成或确认后不再提醒。提醒依赖桌面应用常驻运行（窗口可隐藏到托盘），应用退出期间不发送提醒，下次启动后的首次轮询会补发尚未确认的到期提醒。
+- **自然语言时间推断（本地规则，不调用模型、不联网）**：输入“明天下午三点前提交周报”会在输入框下方提示“截止 明天 15:00 · 提前 15 分钟提醒”，并显示“推测 / 修改 / 移除”；保存后进入 `due` 截止前提醒。只有日期（如“明天交报销单”）时只保存模糊 `due_date`，不伪造精确 `due_at`，并默认每 4 小时提醒；没有明确时间时同样默认每 4 小时温和提醒。低小时数缺少上午/下午等歧义表达不会自动当作精确时间。
+- **手动截止与提醒**：点“手动设置截止时间”可使用 `datetime-local` 选择北京时间，手动值优先于自动推断，保存为 `due` 模式并默认提前 15 分钟提醒；`BRIEFING_TODO_REMINDER_LEAD_MINUTES` 仍是后端默认提前量（15 分钟）。每行任务提供 10 分钟“稍后提醒”，完成后不再提醒。
+- **提醒策略**：`reminder_mode` 有 `none` / `due` / `interval`；`reminder_at` 表示下一次提醒时刻。`due` 为一次性提前提醒，`interval` 每次提醒后按间隔推进下一次（例如 240 分钟），`reminder_lead_minutes` / `reminder_interval_minutes` 分别保存提前量与间隔；无期限任务的间歇提醒在 22:00–08:00 静默，不确认也不丢，08:00 后仍符合下一次轮询时补发。
+- **桌面端提醒**：Electron 主进程在后端就绪期间每 20 秒轮询 `GET /api/todos/reminders/due`（可用 `BRIEFING_REMINDER_POLL_MS` 覆盖间隔），通知成功展示后才 ack；`due` ack 后不再重复，`interval` ack 后推进到下一次。提醒依赖应用常驻托盘；完全退出期间不发送，重新打开后符合条件且未确认的提醒会补发。
 - **开发/测试**：设置 `BRIEFING_DISABLE_REMINDERS=1` 可禁用桌面端提醒轮询（冒烟测试默认禁用）。
 - 详细接口契约见 [contract/README.md](contract/README.md) 第 5.3 节，桌面端配置与界面说明见 [desktop/README.md](desktop/README.md)。
 
@@ -100,6 +101,7 @@ npm start
 
 - 使用随应用分发的本地神经网络识别引擎 **sherpa-onnx**（`zipformer-ctc-small-zh-int8` 中文模型）在本机离线完成，替代原先准确率较低的 Windows 旧版 SAPI 听写引擎；由 Electron 主进程调用 System32 绝对路径的 `powershell.exe` 录音（waveIn）并运行随包引擎。不联网、不记录识别文本/音频或本机路径（仅失败时输出不含内容的固定 `[voice]` 诊断日志）、不经过 Java 后端或 LLM。
 - 录音只写入主进程创建的一次性临时 WAV，识别结束/取消/超时/异常后立即删除（取消/超时会用 `taskkill /T /F` 结束整个进程树，清理失败按 2s/4s/8s 退避重试；启动时立即清理所属进程已退出的 PID 前缀遗留，其它同前缀条目超过 24h 清理）；不长期保存音频。脚本完成设备打开与 300ms 噪声校准后才输出就绪标记并提示“正在聆听”，主进程硬超时 20s（最长录 8s，检测到句尾静音提前结束并裁剪首尾静音），输入框满 500 字时明确提示未追加。
+- 录音中再次点击麦克风现在表示“**结束录音并识别当前内容**”：主进程在会话临时目录中写入结束哨兵，PowerShell 录音循环看到哨兵后停止采集，但保留已录下的语音并继续走修剪、WAV 写入和 sherpa-onnx 识别。要放弃本次录音，使用“取消本次语音”按钮、`Esc`、打开设置/偏好弹窗或隐藏/退出应用；这些取消路径才会终止子进程树并丢弃录音。语音准备阶段尚未开始录音时再次点击只提示稍候，不会提交空内容，仍可用取消按钮放弃。
 - 需要可用麦克风；模型缺失/无麦克风/无语音/超时/失败均返回中文提示，不影响手动输入。应用窗口隐藏、退出或打开偏好弹窗时会取消进行中的识别。
 - 开发/冒烟可用 `BRIEFING_DISABLE_VOICE=1` 禁用；`BRIEFING_VOICE_SCRIPT` 与 `BRIEFING_VOICE_ENGINE_DIR` 仅在未打包的开发/冒烟环境可覆盖识别脚本与引擎目录（默认 `desktop/lib/voice/recognize.ps1` 与 `desktop/build/voice`，打包期固定为 `resources/voice`），打包产物（含 packaged smoke）忽略这两个变量。开发期真实语音输入需先执行 `npm.cmd run prepare:voice` 下载并校验固定版本的引擎与模型（约 78.8 MiB，位于已忽略的 `desktop/build/voice`）；单元测试与 mock 冒烟不需要这些资源。
 

@@ -38,8 +38,13 @@
     todosLoaded: false,
     todosLoading: false,
     todosError: null,
+    todoInference: null,
+    todoInferenceDismissed: false,
+    todoManualDueOpen: false,
     creatingTodo: false,
     voiceListening: false,
+    voiceReady: false,
+    voiceFinishing: false,
     voiceStopping: false,
     pendingTodoIds: new Set(),
     editingTodoId: null,
@@ -2679,6 +2684,66 @@
     return false;
   }
 
+  function setTodoDuePanel(open, options = {}) {
+    state.todoManualDueOpen = Boolean(open);
+    show(els.todoDuePanel, state.todoManualDueOpen);
+    els.todoDueToggle.setAttribute('aria-expanded', state.todoManualDueOpen ? 'true' : 'false');
+    els.todoDueToggle.textContent = state.todoManualDueOpen ? '收起手动设置' : '手动设置截止时间';
+    if (!state.todoManualDueOpen && options.clear !== false) {
+      els.todoDueInput.value = '';
+      state.todoInferenceDismissed = false;
+      refreshTodoInference();
+    }
+  }
+
+  function refreshTodoInference() {
+    if (!els.todoInfer) return;
+    const text = els.todoInput.value.trim();
+    if (!text || els.todoDueInput.value || state.todoInferenceDismissed) {
+      state.todoInference = null;
+      show(els.todoInfer, false);
+      return;
+    }
+    const inferred = F.inferTodoTime(text, Date.now());
+    state.todoInference = inferred;
+    if (inferred.kind === 'exact') {
+      els.todoInferText.textContent = `截止 ${inferred.label} · 提前 ${inferred.reminderLeadMinutes} 分钟提醒`;
+      show(els.todoInferChip, true);
+    } else if (inferred.kind === 'date') {
+      els.todoInferText.textContent = `${inferred.label}到期（模糊） · 每 4 小时提醒`;
+      show(els.todoInferChip, true);
+    } else {
+      els.todoInferText.textContent = '未发现明确时间 · 每 4 小时温和提醒';
+      show(els.todoInferChip, false);
+    }
+    show(els.todoInfer, true);
+  }
+
+  function editInferredTodoTime() {
+    const inferred = state.todoInference;
+    if (!inferred || inferred.kind === 'none') {
+      els.todoDueInput.value = '';
+    } else if (inferred.kind === 'exact') {
+      els.todoDueInput.value = F.apiDueAtToLocalInput(inferred.dueAt);
+    } else if (inferred.dueDate) {
+      els.todoDueInput.value = `${inferred.dueDate}T09:00`;
+    }
+    setTodoDuePanel(true);
+    refreshTodoInference();
+    els.todoDueInput.focus();
+  }
+
+  function resetTodoAssist() {
+    state.todoInference = null;
+    state.todoInferenceDismissed = false;
+    state.todoManualDueOpen = false;
+    els.todoDueInput.value = '';
+    show(els.todoDuePanel, false);
+    els.todoDueToggle.setAttribute('aria-expanded', 'false');
+    els.todoDueToggle.textContent = '手动设置截止时间';
+    show(els.todoInfer, false);
+  }
+
   function updateAddButton() {
     els.todoAdd.disabled = state.creatingTodo;
     els.todoAddLabel.textContent = state.creatingTodo ? '添加中…' : '添加';
@@ -2688,14 +2753,39 @@
   function renderVoiceButton() {
     if (!els.todoVoice) return;
     const listening = Boolean(state.voiceListening);
+    const preparing = listening && !state.voiceReady && !state.voiceFinishing;
     els.todoVoice.classList.toggle('listening', listening);
     els.todoVoice.setAttribute('aria-pressed', listening ? 'true' : 'false');
-    const label = listening ? '停止语音输入' : '语音输入待办';
+    let label = '语音输入待办';
+    let title = '语音输入（本地离线识别）';
+    if (listening) {
+      if (state.voiceStopping) {
+        label = '正在取消语音输入';
+        title = '正在取消本次语音输入（不保存录音）';
+      } else if (state.voiceFinishing) {
+        label = '正在识别已录内容';
+        title = '正在识别刚才说的话';
+      } else if (preparing) {
+        label = '正在准备麦克风';
+        title = '正在准备麦克风，请稍候';
+      } else {
+        label = '结束录音并识别';
+        title = '结束录音并识别已说的内容（Esc 取消）';
+      }
+    }
     els.todoVoice.setAttribute('aria-label', label);
-    els.todoVoice.title = listening ? '停止语音输入' : '语音输入（本地离线识别）';
+    els.todoVoice.title = title;
     els.todoVoice.disabled = state.creatingTodo;
-    if (state.voiceStopping) els.todoVoice.setAttribute('aria-disabled', 'true');
-    else els.todoVoice.removeAttribute('aria-disabled');
+    if (state.voiceStopping || state.voiceFinishing || preparing) {
+      els.todoVoice.setAttribute('aria-disabled', 'true');
+    } else {
+      els.todoVoice.removeAttribute('aria-disabled');
+    }
+    if (els.todoVoiceCancel) {
+      show(els.todoVoiceCancel, listening);
+      els.todoVoiceCancel.disabled = state.voiceStopping;
+      els.todoVoiceCancel.textContent = state.voiceStopping ? '正在取消…' : '取消本次语音';
+    }
   }
 
   function setVoiceStatus(message, ttlMs) {
@@ -2742,7 +2832,7 @@
     if (!state.voiceListening || state.voiceStopping) return;
     state.voiceStopping = true;
     renderVoiceButton();
-    setVoiceStatus('正在停止语音输入…');
+    setVoiceStatus('正在取消本次语音输入（不保存录音）…');
     safeCall(() => api.cancelVoiceInput()).then((res) => {
       if (!res.ok) {
         state.voiceStopping = false;
@@ -2752,10 +2842,29 @@
     });
   }
 
+  function finishVoiceIfListening() {
+    if (!state.voiceListening || state.voiceStopping || state.voiceFinishing) return;
+    if (!state.voiceReady) {
+      setVoiceStatus('麦克风还在准备，请稍候；要放弃请点“取消本次语音”');
+      return;
+    }
+    state.voiceFinishing = true;
+    renderVoiceButton();
+    setVoiceStatus('正在结束录音并识别刚才说的话…');
+    safeCall(() => api.finishVoiceInput()).then((res) => {
+      if (!state.voiceListening || state.voiceStopping) return;
+      if (res.ok && res.data && res.data.finished) return;
+      if (!state.voiceFinishing) return;
+      state.voiceFinishing = false;
+      renderVoiceButton();
+      setVoiceStatus('没有可结束的录音，请重试或点“取消本次语音”');
+    });
+  }
+
   async function handleVoiceClick() {
-    if (state.voiceStopping) return;
+    if (state.voiceStopping || state.voiceFinishing) return;
     if (state.voiceListening) {
-      cancelVoiceIfListening();
+      finishVoiceIfListening();
       return;
     }
     if (state.creatingTodo) return;
@@ -2767,12 +2876,16 @@
     clearFormError();
     clearTodoError();
     state.voiceListening = true;
+    state.voiceReady = false;
+    state.voiceFinishing = false;
     state.voiceStopping = false;
     renderVoiceButton();
-    setVoiceStatus('正在准备麦克风…（再点一次麦克风停止）');
+    setVoiceStatus('正在准备麦克风…（Esc 取消）');
 
     const res = await safeCall(() => api.startVoiceInput());
     state.voiceListening = false;
+    state.voiceReady = false;
+    state.voiceFinishing = false;
     state.voiceStopping = false;
     renderVoiceButton();
 
@@ -2794,6 +2907,8 @@
       return;
     }
     const applied = applyVoiceTranscript(text);
+    state.todoInferenceDismissed = false;
+    refreshTodoInference();
     const confidence = res.data && res.data.confidence;
     setVoiceStatus(F.voiceResultNotice({ ...applied, confidence }), 4000);
     if (applied.full) {
@@ -2817,12 +2932,14 @@
     }
     if (dueValue) {
       if (!F.isValidLocalDueInput(dueValue)) {
+        setTodoDuePanel(true, { clear: false });
         showFormError('截止时间格式无效，请重新选择（北京时间）', els.todoDueInput);
         els.todoDueInput.focus();
         return;
       }
       const dueMs = F.localDueInputToEpochMs(dueValue);
       if (dueMs === null || dueMs <= Date.now()) {
+        setTodoDuePanel(true, { clear: false });
         showFormError('截止时间必须晚于当前时间（北京时间）', els.todoDueInput);
         els.todoDueInput.focus();
         return;
@@ -2831,7 +2948,22 @@
     clearFormError();
 
     const payload = { text };
-    if (dueValue) payload.due_at = F.localDueInputToApi(dueValue);
+    if (dueValue) {
+      payload.due_at = F.localDueInputToApi(dueValue);
+      payload.reminder_mode = 'due';
+      payload.reminder_lead_minutes = F.DEFAULT_DUE_LEAD_MINUTES;
+    } else {
+      const inferred = state.todoInferenceDismissed ? null : F.inferTodoTime(text, Date.now());
+      if (inferred && inferred.kind === 'exact') {
+        payload.due_at = inferred.dueAt;
+        payload.reminder_mode = 'due';
+        payload.reminder_lead_minutes = inferred.reminderLeadMinutes;
+      } else {
+        if (inferred && inferred.kind === 'date' && inferred.dueDate) payload.due_date = inferred.dueDate;
+        payload.reminder_mode = 'interval';
+        payload.reminder_interval_minutes = F.DEFAULT_INTERVAL_MINUTES;
+      }
+    }
 
     state.creatingTodo = true;
     updateAddButton();
@@ -2853,7 +2985,7 @@
       await loadTodosOnly();
     }
     els.todoInput.value = '';
-    els.todoDueInput.value = '';
+    resetTodoAssist();
     renderTodos();
     if (!els.todoInput.disabled) els.todoInput.focus();
   }
@@ -2889,6 +3021,23 @@
     state.editingDueDraft = F.apiDueAtToLocalInput(todo.due_at);
     state.focusEditId = id;
     renderTodos();
+  }
+
+  async function snoozeTodoReminder(todo, minutes = 10) {
+    if (!todo || state.pendingTodoIds.has(todo.id)) return;
+    clearTodoError();
+    state.pendingTodoIds.add(todo.id);
+    renderTodos();
+    const res = await safeCall(() => api.updateTodo(todo.id, { reminder_snooze_minutes: minutes }));
+    state.pendingTodoIds.delete(todo.id);
+    if (!res.ok) {
+      renderTodos();
+      handleMutationFailure(res.error, '延后提醒失败');
+      return;
+    }
+    replaceTodo(res.data);
+    renderTodos();
+    showToast(`已把提醒延后 ${minutes} 分钟`, 'info');
   }
 
   function cancelTodoEdit() {
@@ -3104,15 +3253,39 @@
     const text = createEl('span', 'todo-text', todo.text);
     text.dataset.testid = 'todo-text';
     body.append(text);
-    const dueText = F.formatTodoDue(todo);
-    if (dueText) {
-      const due = createEl('span', 'todo-due');
+    const schedule = F.describeTodoSchedule(todo, Date.now());
+    if (schedule.labels.length > 0 || (!todo.done && schedule.nextText && todo.reminder_mode === 'interval')) {
+      const due = createEl('div', 'todo-due');
       due.dataset.testid = 'todo-due';
-      due.append(createIcon('clock'), document.createTextNode(dueText));
+      for (const label of schedule.labels) {
+        const pill = createEl('span', `todo-schedule-pill ${label.tone}`, label.text);
+        due.append(pill);
+      }
+      if (!todo.done && todo.reminder_mode === 'interval' && schedule.nextText) {
+        const next = createEl('span', 'todo-next-reminder');
+        next.append(createIcon('clock'), document.createTextNode(schedule.nextText));
+        due.append(next);
+      }
       body.append(due);
     }
 
     const actions = createEl('div', 'todo-actions');
+    if (
+      !todo.done &&
+      todo.reminder_mode &&
+      todo.reminder_mode !== 'none' &&
+      Number.isFinite(Date.parse(todo.reminder_at))
+    ) {
+      const snoozeBtn = createEl('button', 'icon-button');
+      snoozeBtn.type = 'button';
+      snoozeBtn.title = '10 分钟后提醒我';
+      snoozeBtn.dataset.testid = 'todo-snooze';
+      snoozeBtn.setAttribute('aria-label', `把“${todo.text}”的提醒延后 10 分钟`);
+      snoozeBtn.disabled = pending;
+      snoozeBtn.append(createIcon('bell'));
+      snoozeBtn.addEventListener('click', () => snoozeTodoReminder(todo, 10));
+      actions.append(snoozeBtn);
+    }
     const editBtn = createEl('button', 'icon-button');
     editBtn.type = 'button';
     editBtn.title = '编辑';
@@ -3140,7 +3313,7 @@
     renderEveningReminder();
     const total = state.todos.length;
     const unfinished = F.countUnfinished(state.todos);
-    els.todosCount.textContent = total === 0 ? '' : `${unfinished} 项未完成 · 共 ${total} 项`;
+    els.todosCount.textContent = total === 0 ? '' : `${unfinished} 件待完成`;
     updateAddButton();
 
     const loadingFirst = state.todosLoading && !state.todosLoaded;
@@ -3153,6 +3326,23 @@
     els.todoList.replaceChildren(fragment);
     show(els.todoLoading, loadingFirst);
     show(els.todoEmpty, !loadingFirst && state.todosLoaded && total === 0 && !state.todosError);
+
+    const nextReminder = state.todos
+      .filter(
+        (todo) =>
+          todo &&
+          !todo.done &&
+          todo.reminder_mode !== 'none' &&
+          Number.isFinite(Date.parse(todo.reminder_at)),
+      )
+      .sort((a, b) => Date.parse(a.reminder_at) - Date.parse(b.reminder_at))[0];
+    if (nextReminder) {
+      els.todoScheduleFooterText.textContent = `${F.describeTodoSchedule(nextReminder, Date.now()).nextText} · ${nextReminder.text}`;
+      show(els.todoScheduleFooter, true);
+    } else {
+      els.todoScheduleFooterText.textContent = '';
+      show(els.todoScheduleFooter, false);
+    }
 
     if (state.todosError) {
       showTodoError(`待办加载失败：${state.todosError.message || '未知错误'}`, { retry: true });
@@ -3226,7 +3416,16 @@
     els.todoForm = byId('todo-form');
     els.todoInput = byId('todo-input');
     els.todoDueInput = byId('todo-due-input');
+    els.todoDuePanel = byId('todo-due-panel');
+    els.todoDueToggle = byId('todo-due-toggle');
+    els.todoDueHint = byId('todo-due-hint');
+    els.todoInfer = byId('todo-infer');
+    els.todoInferText = byId('todo-infer-text');
+    els.todoInferChip = byId('todo-infer-chip');
+    els.todoInferEdit = byId('todo-infer-edit');
+    els.todoInferDismiss = byId('todo-infer-dismiss');
     els.todoVoice = byId('todo-voice');
+    els.todoVoiceCancel = byId('todo-voice-cancel');
     els.voiceStatus = byId('voice-status');
     els.todoAdd = byId('todo-add');
     els.todoAddLabel = byId('todo-add-label');
@@ -3237,6 +3436,8 @@
     els.todoLoading = byId('todo-loading');
     els.todoList = byId('todo-list');
     els.todoEmpty = byId('todo-empty');
+    els.todoScheduleFooter = byId('todo-schedule-footer');
+    els.todoScheduleFooterText = byId('todo-schedule-footer-text');
 
     els.footerDot = byId('footer-dot');
     els.footerStatusText = byId('footer-status-text');
@@ -3384,15 +3585,33 @@
     });
     els.todoForm.addEventListener('submit', handleAddTodo);
     els.todoVoice.addEventListener('click', handleVoiceClick);
+    els.todoVoiceCancel.addEventListener('click', cancelVoiceIfListening);
     els.todoInput.addEventListener('input', () => {
+      state.todoInferenceDismissed = false;
       if (els.todoInput.value.trim().length > 0 && els.todoInput.classList.contains('invalid')) {
         clearFormError();
       }
+      refreshTodoInference();
     });
     els.todoDueInput.addEventListener('input', () => {
+      state.todoInferenceDismissed = false;
       if (els.todoDueInput.classList.contains('invalid')) {
         clearFormError();
       }
+      refreshTodoInference();
+    });
+    els.todoDueToggle.addEventListener('click', () => {
+      if (state.todoManualDueOpen) {
+        setTodoDuePanel(false);
+      } else {
+        setTodoDuePanel(true);
+        els.todoDueInput.focus();
+      }
+    });
+    els.todoInferEdit.addEventListener('click', editInferredTodoTime);
+    els.todoInferDismiss.addEventListener('click', () => {
+      state.todoInferenceDismissed = true;
+      show(els.todoInfer, false);
     });
     els.hideButton.addEventListener('click', () => {
       safeCall(() => api.hideWindow());
@@ -3577,8 +3796,10 @@
     if (typeof api.onVoiceState === 'function') {
       api.onVoiceState((payload) => {
         if (!payload || payload.state !== 'listening') return;
-        if (!state.voiceListening || state.voiceStopping) return;
-        setVoiceStatus('正在聆听，请说话…（再点一次麦克风停止）');
+        if (!state.voiceListening || state.voiceStopping || state.voiceFinishing) return;
+        state.voiceReady = true;
+        renderVoiceButton();
+        setVoiceStatus('正在聆听，请说话；说完后点一次麦克风结束并识别（Esc 取消）');
       });
     }
 

@@ -36,6 +36,7 @@ function setup(overrides = {}) {
     savePreferences: 0,
     recordClick: 0,
     voiceListen: 0,
+    voiceFinish: 0,
     voiceCancel: 0,
     voiceState: [],
     settings: [],
@@ -130,6 +131,10 @@ function setup(overrides = {}) {
               calls.voiceCancel += 1;
               return overrides.voiceCancelResult !== undefined ? overrides.voiceCancelResult : true;
             },
+            finish: () => {
+              calls.voiceFinish += 1;
+              return overrides.voiceFinishResult !== undefined ? overrides.voiceFinishResult : true;
+            },
           },
     notifyVoiceState: (state) => {
       calls.voiceState.push(state);
@@ -181,13 +186,15 @@ function setup(overrides = {}) {
 test('ipc: 注册全部业务通道，且不含事件推送通道', () => {
   const { ipcMain } = setup();
   const registered = [...ipcMain.handlers.keys()].sort();
-  assert.equal(registered.length, 23);
+  assert.equal(registered.length, 24);
   assert.deepEqual(registered, [...INVOKE_CHANNELS].sort());
   assert.ok(registered.includes(CHANNELS.OPEN_LOGS));
   assert.equal(CHANNELS.OPEN_LOGS, 'app:openLogs');
   assert.ok(registered.includes(CHANNELS.VOICE_START));
+  assert.ok(registered.includes(CHANNELS.VOICE_FINISH));
   assert.ok(registered.includes(CHANNELS.VOICE_CANCEL));
   assert.equal(CHANNELS.VOICE_START, 'voice:start');
+  assert.equal(CHANNELS.VOICE_FINISH, 'voice:finish');
   assert.equal(CHANNELS.VOICE_CANCEL, 'voice:cancel');
   assert.equal(registered.includes(CHANNELS.BACKEND_STATUS_EVENT), false);
   assert.equal(registered.includes(CHANNELS.WINDOW_SHOWN_EVENT), false);
@@ -569,11 +576,15 @@ test('ipc: 语音键入通道返回统一包络，取消结果布尔归一化，
       data: { text: '整理会议纪要', confidence: 0.8 },
     });
     assert.equal(calls.voiceListen, 1);
+    assert.deepEqual(await invoke(CHANNELS.VOICE_FINISH), { ok: true, data: { finished: true } });
+    assert.equal(calls.voiceFinish, 1);
     assert.deepEqual(await invoke(CHANNELS.VOICE_CANCEL), { ok: true, data: { cancelled: true } });
     assert.equal(calls.voiceCancel, 1);
 
     const notCancelled = setup({ voiceCancelResult: false });
     assert.deepEqual(await notCancelled.invoke(CHANNELS.VOICE_CANCEL), { ok: true, data: { cancelled: false } });
+    const notFinished = setup({ voiceFinishResult: false });
+    assert.deepEqual(await notFinished.invoke(CHANNELS.VOICE_FINISH), { ok: true, data: { finished: false } });
   }
   {
     const { invoke } = setup({
@@ -606,6 +617,7 @@ test('ipc: 语音键入通道返回统一包络，取消结果布尔归一化，
       error: { code: 'VOICE_UNAVAILABLE', message: '语音输入暂不可用，请稍后重试或手动输入' },
     });
     assert.deepEqual(await invoke(CHANNELS.VOICE_CANCEL), { ok: true, data: { cancelled: false } });
+    assert.deepEqual(await invoke(CHANNELS.VOICE_FINISH), { ok: true, data: { finished: false } });
   }
   {
     const { invoke } = setup({
@@ -802,4 +814,15 @@ test('ipc: 校验辅助函数', () => {
   assert.equal(validateTodoPatch({ due_at: null }).value.due_at, null);
   assert.equal(validateTodoPatch({ due_at: null, due_date: null }).error.error.code, 'INVALID_REQUEST');
   assert.equal(Boolean(validateTodoPatch({}).error), true);
+  const reminderCreate = validateCreateTodoInput({
+    text: '预约体检',
+    reminder_mode: 'interval',
+    reminder_interval_minutes: 240,
+  });
+  assert.equal(reminderCreate.value.reminder_mode, 'interval');
+  assert.equal(reminderCreate.value.reminder_interval_minutes, 240);
+  assert.equal(Boolean(validateCreateTodoInput({ text: 'x', reminder_mode: 'sometimes' }).error), true);
+  assert.equal(Boolean(validateCreateTodoInput({ text: 'x', reminder_interval_minutes: 10 }).error), true);
+  assert.equal(validateTodoPatch({ reminder_snooze_minutes: 10 }).value.reminder_snooze_minutes, 10);
+  assert.equal(Boolean(validateTodoPatch({ reminder_snooze_minutes: 0 }).error), true);
 });

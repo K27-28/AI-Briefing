@@ -81,6 +81,16 @@ function normalizeTodo(todo) {
     ...todo,
     due_at: Object.prototype.hasOwnProperty.call(todo, 'due_at') ? todo.due_at : null,
     reminder_at: Object.prototype.hasOwnProperty.call(todo, 'reminder_at') ? todo.reminder_at : null,
+    reminder_mode:
+      todo.reminder_mode ||
+      (todo.due_at && todo.reminder_at ? 'due' : 'none'),
+    reminder_lead_minutes:
+      todo.reminder_lead_minutes !== undefined
+        ? todo.reminder_lead_minutes
+        : todo.due_at && todo.reminder_at
+          ? 15
+          : null,
+    reminder_interval_minutes: todo.reminder_interval_minutes ?? null,
   };
 }
 
@@ -354,7 +364,19 @@ class MockBackend {
         return;
       }
       const keys = Object.keys(input);
-      if (keys.some((key) => key !== 'text' && key !== 'due_date' && key !== 'due_at')) {
+      if (
+        keys.some(
+          (key) =>
+            ![
+              'text',
+              'due_date',
+              'due_at',
+              'reminder_mode',
+              'reminder_lead_minutes',
+              'reminder_interval_minutes',
+            ].includes(key),
+        )
+      ) {
         this._sendJson(res, 400, errorEnvelope('INVALID_REQUEST', '请求包含不支持的字段'));
         return;
       }
@@ -377,7 +399,6 @@ class MockBackend {
         dueDate = input.due_date;
       }
       let dueAt = null;
-      let reminderAt = null;
       if (hasDueAt) {
         if (input.due_at !== null && !isValidDueAt(input.due_at)) {
           this._sendJson(res, 400, errorEnvelope('INVALID_REQUEST', '截止时间格式无效'));
@@ -386,11 +407,16 @@ class MockBackend {
         if (input.due_at !== null) {
           const dueMs = dueAtToMs(input.due_at);
           dueAt = formatPlus8Ms(dueMs);
-          reminderAt = formatPlus8Ms(dueMs - REMINDER_LEAD_MS);
           // 与后端一致：due_at 非空时 due_date 自动取 Asia/Shanghai 业务日期。
           dueDate = dueAt.slice(0, 10);
         }
       }
+      const mode = input.reminder_mode || (dueAt ? 'due' : input.reminder_interval_minutes ? 'interval' : 'none');
+      const lead = mode === 'due' ? input.reminder_lead_minutes ?? 15 : null;
+      const interval = mode === 'interval' ? input.reminder_interval_minutes ?? 240 : null;
+      let reminderAt = null;
+      if (mode === 'due') reminderAt = formatPlus8Ms(dueAtToMs(dueAt) - lead * 60 * 1000);
+      if (mode === 'interval') reminderAt = formatPlus8Ms(Date.now() + interval * 60 * 1000);
       const todo = {
         id: this.nextTodoId++,
         text: input.text.trim(),
@@ -398,6 +424,9 @@ class MockBackend {
         due_date: dueDate,
         due_at: dueAt,
         reminder_at: reminderAt,
+        reminder_mode: mode,
+        reminder_lead_minutes: lead,
+        reminder_interval_minutes: interval,
         created_at: plus8(0),
         updated_at: plus8(0),
       };
@@ -447,7 +476,21 @@ class MockBackend {
         this._sendJson(res, 400, errorEnvelope('INVALID_REQUEST', '至少需要修改一项内容'));
         return;
       }
-      if (keys.some((key) => key !== 'text' && key !== 'done' && key !== 'due_date' && key !== 'due_at')) {
+      if (
+        keys.some(
+          (key) =>
+            ![
+              'text',
+              'done',
+              'due_date',
+              'due_at',
+              'reminder_mode',
+              'reminder_lead_minutes',
+              'reminder_interval_minutes',
+              'reminder_snooze_minutes',
+            ].includes(key),
+        )
+      ) {
         this._sendJson(res, 400, errorEnvelope('INVALID_REQUEST', '请求包含不支持的字段'));
         return;
       }
@@ -486,18 +529,45 @@ class MockBackend {
           next.due_at = null;
           next.reminder_at = null;
           next.due_date = null;
+          next.reminder_mode = 'none';
+          next.reminder_lead_minutes = null;
+          next.reminder_interval_minutes = null;
           this.reminderAckIds.delete(id);
         } else {
           const dueMs = dueAtToMs(patch.due_at);
           const existingDueMs = dueAtToMs(next.due_at);
           if (existingDueMs === null || existingDueMs !== dueMs) {
             next.due_at = formatPlus8Ms(dueMs);
-            next.reminder_at = formatPlus8Ms(dueMs - REMINDER_LEAD_MS);
             next.due_date = next.due_at.slice(0, 10);
+            next.reminder_mode = 'due';
+            next.reminder_lead_minutes = patch.reminder_lead_minutes ?? 15;
+            next.reminder_interval_minutes = null;
+            next.reminder_at = formatPlus8Ms(dueMs - next.reminder_lead_minutes * 60 * 1000);
             // 修改 due_at 会重置提醒确认状态，之后可再次提醒；相同值不重置。
             this.reminderAckIds.delete(id);
           }
         }
+      }
+      if (keys.includes('reminder_mode')) {
+        next.reminder_mode = patch.reminder_mode;
+        if (next.reminder_mode === 'none') {
+          next.reminder_at = null;
+          next.reminder_lead_minutes = null;
+          next.reminder_interval_minutes = null;
+        } else if (next.reminder_mode === 'interval') {
+          next.reminder_lead_minutes = null;
+          next.reminder_interval_minutes = patch.reminder_interval_minutes ?? next.reminder_interval_minutes ?? 240;
+          next.reminder_at = formatPlus8Ms(Date.now() + next.reminder_interval_minutes * 60 * 1000);
+        } else if (next.reminder_mode === 'due' && next.due_at) {
+          next.reminder_lead_minutes = patch.reminder_lead_minutes ?? next.reminder_lead_minutes ?? 15;
+          next.reminder_interval_minutes = null;
+          next.reminder_at = formatPlus8Ms(dueAtToMs(next.due_at) - next.reminder_lead_minutes * 60 * 1000);
+        }
+        this.reminderAckIds.delete(id);
+      }
+      if (keys.includes('reminder_snooze_minutes')) {
+        next.reminder_at = formatPlus8Ms(Date.now() + patch.reminder_snooze_minutes * 60 * 1000);
+        this.reminderAckIds.delete(id);
       }
       next.updated_at = plus8(60);
       this.todos[index] = next;

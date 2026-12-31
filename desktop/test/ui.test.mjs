@@ -322,6 +322,11 @@ test('UI: API Key 输入为密码框、无回显无持久化，显隐与超时�
   assert.match(appJs, /api\.onOpenSettings\(/);
   assert.match(appJs, /api\.onCloseSettings\(/);
   assert.match(appJs, /cancelVoiceIfListening\(\)/);
+  assert.match(appJs, /function finishVoiceIfListening\(\)/);
+  assert.match(appJs, /api\.finishVoiceInput\(\)/);
+  assert.match(html, /id="todo-voice-cancel"/);
+  assert.match(appJs, /els\.todoVoiceCancel\.addEventListener\('click', cancelVoiceIfListening\)/);
+  assert.match(appJs, /正在结束录音并识别刚才说的话/);
   assert.match(appJs, /handleMainCloseSettings/);
   assert.match(appJs, /els\.app\.inert = true/);
   assert.match(appJs, /function handleFocusTrap/);

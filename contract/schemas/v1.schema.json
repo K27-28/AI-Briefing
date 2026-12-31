@@ -999,7 +999,34 @@
         },
         "reminder_at": {
           "$ref": "#/$defs/nullableTimestamp",
-          "description": "提醒时间 = due_at - briefing.todo.reminder-lead-minutes（默认 15 分钟）；无 due_at 时为 null。"
+          "description": "下一次提醒时间。due 模式 = due_at - reminder_lead_minutes；interval 模式为下一次间隔提醒时刻；none 为 null。"
+        },
+        "reminder_mode": {
+          "type": "string",
+          "enum": [
+            "none",
+            "due",
+            "interval"
+          ],
+          "description": "提醒策略：none 不提醒；due 截止前一次性提醒；interval 无精确截止时按间隔重复提醒。"
+        },
+        "reminder_lead_minutes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1440,
+          "description": "due 模式的提前分钟数；其它模式为 null。"
+        },
+        "reminder_interval_minutes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 15,
+          "maximum": 1440,
+          "description": "interval 模式的提醒间隔分钟数；其它模式为 null。"
         },
         "created_at": {
           "$ref": "#/$defs/timestamp"
@@ -1024,6 +1051,24 @@
         },
         "due_at": {
           "$ref": "#/$defs/nullableTimestamp"
+        },
+        "reminder_mode": {
+          "type": "string",
+          "enum": [
+            "none",
+            "due",
+            "interval"
+          ]
+        },
+        "reminder_lead_minutes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1440
+        },
+        "reminder_interval_minutes": {
+          "type": "integer",
+          "minimum": 15,
+          "maximum": 1440
         }
       },
       "not": {
@@ -1054,6 +1099,36 @@
         },
         "due_at": {
           "$ref": "#/$defs/nullableTimestamp"
+        },
+        "reminder_mode": {
+          "type": "string",
+          "enum": [
+            "none",
+            "due",
+            "interval"
+          ]
+        },
+        "reminder_lead_minutes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1440
+        },
+        "reminder_interval_minutes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 15,
+          "maximum": 1440
+        },
+        "reminder_snooze_minutes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1440,
+          "description": "仅 PATCH：把下一次提醒推迟到当前时间之后若干分钟，不改截止时间。"
         }
       },
       "not": {

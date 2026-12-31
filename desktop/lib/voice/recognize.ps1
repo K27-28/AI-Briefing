@@ -16,6 +16,7 @@ param(
   [string]$EngineDir = '',
   [string]$InputWav = '',
   [string]$TempWavPath = '',
+  [string]$FinishFlagPath = '',
   [int]$InitialSilenceTimeoutMs = 5000,
   [int]$EndSilenceTimeoutMs = 700,
   [int]$MaxRecordMs = 8000
@@ -146,7 +147,7 @@ public static class BriefingVoiceRecorder
         public int RecordedMs;
     }
 
-    public static CaptureResult Record(int initialSilenceMs, int endSilenceMs, int maxRecordMs, Action onReady)
+    public static CaptureResult Record(int initialSilenceMs, int endSilenceMs, int maxRecordMs, Action onReady, string finishFlagPath)
     {
         if (waveInGetNumDevs() <= 0) throw new InvalidOperationException("NO_AUDIO_DEVICE");
         var format = new WAVEFORMATEX();
@@ -198,6 +199,10 @@ public static class BriefingVoiceRecorder
             while (sw.ElapsedMilliseconds < maxRecordMs)
             {
                 Thread.Sleep(20);
+                // The UI's "finish" action creates this sentinel file. Stop capturing
+                // without discarding the speech already collected, then continue to
+                // the normal WAV/trimming/inference path below.
+                if (!string.IsNullOrEmpty(finishFlagPath) && System.IO.File.Exists(finishFlagPath)) break;
                 var cur = (WAVEHDR)Marshal.PtrToStructure(header, typeof(WAVEHDR));
                 int captured = (int)Math.Min(cur.dwBytesRecorded, (uint)maxBytes);
                 if (captured - processedBytes < stepBytes) continue;
@@ -377,7 +382,7 @@ try {
     Add-Type -TypeDefinition $recorderSource -Language CSharp
     try {
       $readyAction = [System.Action]{ Write-Ready }
-      $cap = [BriefingVoiceRecorder]::Record($InitialSilenceTimeoutMs, $EndSilenceTimeoutMs, $MaxRecordMs, $readyAction)
+      $cap = [BriefingVoiceRecorder]::Record($InitialSilenceTimeoutMs, $EndSilenceTimeoutMs, $MaxRecordMs, $readyAction, $FinishFlagPath)
     } catch {
       $msg = $_.Exception.Message
       if ($msg -and $msg.StartsWith('NO_AUDIO_DEVICE')) {
