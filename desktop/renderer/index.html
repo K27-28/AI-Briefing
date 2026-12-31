@@ -352,52 +352,83 @@
 
           <!-- 待办 -->
           <section id="todos-region" class="section todos-section" aria-labelledby="todos-heading">
-            <div class="section-head">
-              <h3 id="todos-heading" class="section-title">待办</h3>
+            <div class="section-head todo-handbook-head">
+              <div class="todo-heading-group">
+                <p class="todo-kicker">TODO · YOUR DAY IN NOTES</p>
+                <h3 id="todos-heading" class="section-title todo-title">待办手帐</h3>
+              </div>
               <span id="todos-count" class="section-count"></span>
             </div>
 
             <form id="todo-form" class="todo-form" novalidate autocomplete="off">
-              <div class="todo-form-main">
-                <input
-                  id="todo-input"
-                  class="todo-input"
-                  type="text"
-                  placeholder="添加待办，按 Enter 保存"
-                  aria-label="待办内容"
-                  maxlength="500"
-                  data-testid="todo-input"
-                />
-                <button
-                  id="todo-voice"
-                  class="icon-button todo-voice"
-                  type="button"
-                  aria-label="语音输入待办"
-                  aria-pressed="false"
-                  title="语音输入（本地离线识别）"
-                  data-testid="todo-voice"
-                >
-                  <svg class="icon" aria-hidden="true"><use href="#i-mic"></use></svg>
-                </button>
-                <button id="todo-add" class="button primary compact todo-add" type="submit" data-testid="todo-add">
-                  <svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg>
-                  <span id="todo-add-label">添加</span>
-                </button>
+              <div class="todo-add-shell">
+                <div class="todo-form-main">
+                  <input
+                    id="todo-input"
+                    class="todo-input"
+                    type="text"
+                    placeholder="写下待办，例如：明天下午三点交周报"
+                    aria-label="待办内容"
+                    maxlength="500"
+                    data-testid="todo-input"
+                  />
+                  <button
+                    id="todo-voice"
+                    class="icon-button todo-voice"
+                    type="button"
+                    aria-label="语音输入待办"
+                    aria-pressed="false"
+                    title="语音输入（本地离线识别）"
+                    data-testid="todo-voice"
+                  >
+                    <svg class="icon" aria-hidden="true"><use href="#i-mic"></use></svg>
+                  </button>
+                  <button id="todo-add" class="button primary compact todo-add" type="submit" data-testid="todo-add">
+                    <svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg>
+                    <span id="todo-add-label">添加</span>
+                  </button>
+                </div>
+                <div id="todo-infer" class="todo-infer" aria-live="polite" hidden>
+                  <span class="todo-infer-icon" aria-hidden="true">
+                    <svg class="icon"><use href="#i-clock"></use></svg>
+                  </span>
+                  <span id="todo-infer-text" class="todo-infer-text"></span>
+                  <span id="todo-infer-chip" class="todo-schedule-pill inferred" hidden>推测</span>
+                  <button id="todo-infer-edit" class="todo-inline-action" type="button">修改</button>
+                  <button id="todo-infer-dismiss" class="todo-inline-action" type="button">移除</button>
+                </div>
+                <div id="todo-due-panel" class="todo-due-panel" hidden>
+                  <div class="todo-due-row">
+                    <label class="todo-due-label" for="todo-due-input">截止时间（北京时间，可选）</label>
+                    <input
+                      id="todo-due-input"
+                      class="todo-due-input"
+                      type="datetime-local"
+                      step="60"
+                      aria-describedby="todo-due-hint"
+                      data-testid="todo-due-input"
+                    />
+                  </div>
+                  <p id="todo-due-hint" class="todo-due-hint">临近截止时发送系统提醒（手动设置默认提前 15 分钟）</p>
+                </div>
               </div>
-              <div class="todo-due-row">
-                <label class="todo-due-label" for="todo-due-input">截止时间（北京时间，可选）</label>
-                <input
-                  id="todo-due-input"
-                  class="todo-due-input"
-                  type="datetime-local"
-                  step="60"
-                  aria-describedby="todo-due-hint"
-                  data-testid="todo-due-input"
-                />
-              </div>
-              <p id="todo-due-hint" class="todo-due-hint">临近截止时发送系统提醒</p>
             </form>
-            <p id="voice-status" class="voice-status" role="status" aria-live="polite" hidden></p>
+            <div class="todo-form-assist">
+              <button
+                id="todo-due-toggle"
+                class="link-button todo-due-toggle"
+                type="button"
+                aria-expanded="false"
+                aria-controls="todo-due-panel"
+              >
+                手动设置截止时间
+              </button>
+              <span class="todo-default-hint">未识别到时间时，默认每 4 小时温和提醒</span>
+            </div>
+            <div class="voice-feedback">
+              <p id="voice-status" class="voice-status" role="status" aria-live="polite" hidden></p>
+              <button id="todo-voice-cancel" class="link-button voice-cancel" type="button" hidden>取消本次语音</button>
+            </div>
             <p id="todo-form-error" class="form-error" role="alert" hidden></p>
 
             <div id="todo-error" class="inline-error compact" hidden role="alert">
@@ -413,6 +444,11 @@
 
             <ul id="todo-list" class="todo-list" data-testid="todo-list"></ul>
             <p id="todo-empty" class="todo-empty" hidden>还没有待办，先添加一条吧。</p>
+            <div id="todo-schedule-footer" class="todo-schedule-footer" hidden>
+              <svg class="icon" aria-hidden="true"><use href="#i-bell"></use></svg>
+              <span id="todo-schedule-footer-text"></span>
+              <span class="todo-schedule-footer-note">间歇提醒 22:00–08:00 静默</span>
+            </div>
           </section>
         </div>
       </main>

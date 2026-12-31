@@ -1,13 +1,13 @@
 package com.team.briefing.service;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.team.briefing.config.BriefingProperties;
 import com.team.briefing.domain.ReminderAck;
 import com.team.briefing.domain.Todo;
 import com.team.briefing.domain.TodoDeleted;
 import com.team.briefing.store.TodoRepository;
 import com.team.briefing.web.ApiException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -15,35 +15,39 @@ import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Pattern;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 /**
- * Todo CRUD + timed reminders with strict request validation:
- * <ul>
- *   <li>unknown fields rejected, text trimmed and non-blank, PATCH updates only the fields
- *       that are present;</li>
- *   <li>{@code due_date} is the legacy {@code YYYY-MM-DD} date; {@code due_at} is the timed
- *       deadline (strict ISO-8601 with a {@code +08:00} offset, must be in the future when
- *       created or changed); both fields may never appear in the same request;</li>
- *   <li>setting {@code due_at} derives {@code due_date} from the Asia/Shanghai date and
- *       computes {@code reminder_at = due_at - reminder-lead-minutes}; clearing
- *       {@code due_at} clears due_date/reminder_at and resets the internal sent marker;</li>
- *   <li>changing {@code due_at} to a new value resets {@code reminder_sent_at}; an
- *       unchanged {@code due_at} (or PATCH without it) never resets the marker and may
- *       keep a past deadline.</li>
- * </ul>
+ * Todo CRUD plus flexible reminder policies.
+ *
+ * <p>{@code reminder_mode} is one of {@code none}, {@code due} or {@code interval}.
+ * {@code due} keeps the original contract ({@code reminder_at = due_at - lead minutes}),
+ * while {@code interval} lets a todo with no exact deadline remind repeatedly. {@code
+ * reminder_at} is always the next reminder instant. The existing deadline-only fields keep
+ * their prior semantics and legacy rows are migrated to a due-relative reminder.</p>
  */
 @Service
 public class TodoService {
 
-    private static final Set<String> CREATE_FIELDS = Set.of("text", "due_date", "due_at");
-    private static final Set<String> PATCH_FIELDS = Set.of("text", "done", "due_date", "due_at");
+    private static final Set<String> CREATE_FIELDS = Set.of(
+            "text", "due_date", "due_at", "reminder_mode", "reminder_lead_minutes",
+            "reminder_interval_minutes");
+    private static final Set<String> PATCH_FIELDS = Set.of(
+            "text", "done", "due_date", "due_at", "reminder_mode", "reminder_lead_minutes",
+            "reminder_interval_minutes", "reminder_snooze_minutes");
+    private static final Set<String> REMINDER_MODES = Set.of("none", "due", "interval");
     private static final Pattern DATE_PATTERN = Pattern.compile("^\\d{4}-\\d{2}-\\d{2}$");
     private static final String DUE_AT_FORMAT_MESSAGE =
             "due_at 必须为带 +08:00 偏移的 ISO-8601 时间戳";
+    private static final int DEFAULT_INTERVAL_MINUTES = 240;
+    private static final int MIN_INTERVAL_MINUTES = 15;
+    private static final int MAX_INTERVAL_MINUTES = 1440;
+    private static final int MIN_SNOOZE_MINUTES = 1;
+    private static final int MAX_SNOOZE_MINUTES = 1440;
 
     private final TodoRepository repository;
     private final TimeService time;
@@ -56,7 +60,6 @@ public class TodoService {
         this.properties = properties;
     }
 
-    /** Convenience constructor for direct use with default reminder lead minutes (15). */
     public TodoService(TodoRepository repository, TimeService time) {
         this(repository, time, new BriefingProperties());
     }
@@ -77,23 +80,70 @@ public class TodoService {
         Instant nowInstant = time.now();
         String dueDate = null;
         String dueAt = null;
-        String reminderAt = null;
+        Instant dueInstant = null;
         if (object.has("due_at")) {
-            Instant dueInstant = parseNullableDueAt(object.get("due_at"));
+            dueInstant = parseNullableDueAt(object.get("due_at"));
             if (dueInstant != null) {
                 if (!dueInstant.isAfter(nowInstant)) {
                     throw ApiException.invalid("due_at 必须晚于当前时间");
                 }
                 dueAt = time.format(dueInstant);
                 dueDate = time.businessDate(dueInstant);
-                reminderAt = reminderAtFor(dueInstant);
             }
         } else if (object.has("due_date")) {
             dueDate = parseNullableDate(object.get("due_date"), "due_date");
         }
 
+        String explicitMode = object.has("reminder_mode")
+                ? requireReminderMode(object.get("reminder_mode")) : null;
+        Integer lead = object.has("reminder_lead_minutes")
+                ? parseNullableRange(object.get("reminder_lead_minutes"), "reminder_lead_minutes",
+                        BriefingProperties.Todo.MIN_REMINDER_LEAD_MINUTES,
+                        BriefingProperties.Todo.MAX_REMINDER_LEAD_MINUTES)
+                : null;
+        Integer interval = object.has("reminder_interval_minutes")
+                ? parseNullableRange(object.get("reminder_interval_minutes"),
+                        "reminder_interval_minutes", MIN_INTERVAL_MINUTES, MAX_INTERVAL_MINUTES)
+                : null;
+
+        String mode = explicitMode;
+        if (mode == null) {
+            if (dueAt != null) {
+                mode = "due";
+            } else if (interval != null) {
+                mode = "interval";
+            } else {
+                mode = "none";
+            }
+        }
+        String reminderAt;
+        if ("due".equals(mode)) {
+            if (dueInstant == null) {
+                throw ApiException.invalid("reminder_mode=due 需要未来的 due_at");
+            }
+            if (interval != null) {
+                throw ApiException.invalid("截止前提醒不能同时设置 reminder_interval_minutes");
+            }
+            if (lead == null) lead = defaultLeadMinutes();
+            reminderAt = time.format(dueInstant.minus(Duration.ofMinutes(lead)));
+        } else if ("interval".equals(mode)) {
+            if (dueAt != null) {
+                throw ApiException.invalid("有明确截止时间时不能使用 reminder_mode=interval");
+            }
+            if (lead != null) {
+                throw ApiException.invalid("间隔提醒不能同时设置 reminder_lead_minutes");
+            }
+            if (interval == null) interval = DEFAULT_INTERVAL_MINUTES;
+            reminderAt = time.format(nowInstant.plus(Duration.ofMinutes(interval)));
+        } else {
+            if (lead != null || interval != null) {
+                throw ApiException.invalid("不提醒时不能设置提前量或间隔");
+            }
+            reminderAt = null;
+        }
+
         String now = time.format(nowInstant);
-        long id = repository.insert(text, dueDate, dueAt, reminderAt, now);
+        long id = repository.insert(text, dueDate, dueAt, reminderAt, mode, lead, interval, now);
         return repository.findById(id)
                 .orElseThrow(() -> new IllegalStateException("Created todo not found"));
     }
@@ -110,14 +160,13 @@ public class TodoService {
         boolean hasDone = object.has("done");
         boolean hasDueDate = object.has("due_date");
         boolean hasDueAt = object.has("due_at");
+        boolean hasMode = object.has("reminder_mode");
+        boolean hasLead = object.has("reminder_lead_minutes");
+        boolean hasInterval = object.has("reminder_interval_minutes");
+        boolean hasSnooze = object.has("reminder_snooze_minutes");
 
-        String newText = null;
+        String newText = hasText ? requireNonBlankText(object.get("text"), "text") : null;
         Boolean newDone = null;
-        String newDueDate = null;
-        Instant newDueAt = null;
-        if (hasText) {
-            newText = requireNonBlankText(object.get("text"), "text");
-        }
         if (hasDone) {
             JsonNode doneNode = object.get("done");
             if (doneNode == null || !doneNode.isBoolean()) {
@@ -125,51 +174,140 @@ public class TodoService {
             }
             newDone = doneNode.booleanValue();
         }
-        if (hasDueDate) {
-            newDueDate = parseNullableDate(object.get("due_date"), "due_date");
-        }
-        if (hasDueAt) {
-            newDueAt = parseNullableDueAt(object.get("due_at"));
-        }
+        String newDueDate = hasDueDate ? parseNullableDate(object.get("due_date"), "due_date") : null;
+        Instant newDueAt = hasDueAt ? parseNullableDueAt(object.get("due_at")) : null;
 
-        Todo existing = repository.findById(id).orElseThrow(ApiException::notFound);
+        TodoRepository.TodoRow existing = repository.findRowById(id).orElseThrow(ApiException::notFound);
         Instant nowInstant = time.now();
         String text = hasText ? newText : existing.text();
         boolean done = hasDone ? newDone : existing.done();
         String dueDate = existing.dueDate();
         String dueAt = existing.dueAt();
-        String reminderAt = existing.reminderAt();
-        boolean resetReminder = false;
+        boolean dueChanged = false;
 
         if (hasDueAt) {
             if (newDueAt == null) {
-                // Explicit due_at: null clears the timed fields and their derived date.
                 dueAt = null;
-                reminderAt = null;
                 dueDate = null;
-                resetReminder = true;
+                dueChanged = existing.dueAt() != null || existing.dueDate() != null;
             } else {
                 Instant existingDueAt = parseStoredInstant(existing.dueAt());
                 if (existingDueAt != null && existingDueAt.equals(newDueAt)) {
-                    // Unchanged due_at: keep existing reminder_at/marker; a past due is allowed.
-                    resetReminder = false;
+                    dueChanged = false;
                 } else {
                     if (!newDueAt.isAfter(nowInstant)) {
                         throw ApiException.invalid("due_at 必须晚于当前时间");
                     }
                     dueAt = time.format(newDueAt);
-                    reminderAt = reminderAtFor(newDueAt);
                     dueDate = time.businessDate(newDueAt);
-                    resetReminder = true;
+                    dueChanged = true;
                 }
             }
         } else if (hasDueDate) {
-            // Legacy due_date-only PATCH keeps its old field-level semantics.
             dueDate = newDueDate;
         }
 
+        String requestedMode = hasMode ? requireReminderMode(object.get("reminder_mode")) : null;
+        Integer requestedLead = hasLead
+                ? parseNullableRange(object.get("reminder_lead_minutes"), "reminder_lead_minutes",
+                        BriefingProperties.Todo.MIN_REMINDER_LEAD_MINUTES,
+                        BriefingProperties.Todo.MAX_REMINDER_LEAD_MINUTES)
+                : null;
+        Integer requestedInterval = hasInterval
+                ? parseNullableRange(object.get("reminder_interval_minutes"),
+                        "reminder_interval_minutes", MIN_INTERVAL_MINUTES, MAX_INTERVAL_MINUTES)
+                : null;
+        // Explicit null clears an override; it does not conflict with the newly selected mode.
+        boolean leadRequested = hasLead && requestedLead != null;
+        boolean intervalRequested = hasInterval && requestedInterval != null;
+
+        String existingMode = existing.reminderMode();
+        if (existingMode == null || !REMINDER_MODES.contains(existingMode)) existingMode = "none";
+        String mode = requestedMode != null ? requestedMode : existingMode;
+        if (requestedMode == null) {
+            if (hasDueAt) {
+                if (dueAt == null) {
+                    mode = intervalRequested ? "interval" : "none";
+                } else if (dueChanged) {
+                    mode = "due";
+                }
+            } else if (intervalRequested && dueAt == null) {
+                mode = "interval";
+            } else if (leadRequested && dueAt != null) {
+                mode = "due";
+            }
+        }
+
+        Integer existingLead = existing.reminderLeadMinutes();
+        Integer existingInterval = existing.reminderIntervalMinutes();
+        Integer lead = null;
+        Integer interval = null;
+        if ("due".equals(mode)) {
+            if (dueAt == null) {
+                throw ApiException.invalid("reminder_mode=due 需要未来的 due_at");
+            }
+            if (intervalRequested) {
+                throw ApiException.invalid("截止前提醒不能同时设置 reminder_interval_minutes");
+            }
+            if (leadRequested) lead = requestedLead;
+            else if (!hasLead && "due".equals(existingMode)) lead = existingLead;
+            if (lead == null) lead = defaultLeadMinutes();
+            interval = null;
+        } else if ("interval".equals(mode)) {
+            if (dueAt != null) {
+                throw ApiException.invalid("有明确截止时间时不能使用 reminder_mode=interval");
+            }
+            if (leadRequested) {
+                throw ApiException.invalid("间隔提醒不能同时设置 reminder_lead_minutes");
+            }
+            if (intervalRequested) interval = requestedInterval;
+            else if (!hasInterval && "interval".equals(existingMode)) interval = existingInterval;
+            if (interval == null) interval = DEFAULT_INTERVAL_MINUTES;
+            lead = null;
+        } else {
+            if (leadRequested || intervalRequested) {
+                throw ApiException.invalid("不提醒时不能设置提前量或间隔");
+            }
+            lead = null;
+            interval = null;
+        }
+
+        boolean scheduleChanged = dueChanged || !Objects.equals(existingMode, mode)
+                || ("none".equals(mode) && existing.reminderAt() != null);
+        if (!scheduleChanged && "due".equals(mode)) {
+            int oldLead = existingLead == null ? defaultLeadMinutes() : existingLead;
+            scheduleChanged = oldLead != lead;
+        } else if (!scheduleChanged && "interval".equals(mode)) {
+            int oldInterval = existingInterval == null ? DEFAULT_INTERVAL_MINUTES : existingInterval;
+            scheduleChanged = oldInterval != interval;
+        }
+
+        String reminderAt = existing.reminderAt();
+        if (scheduleChanged) {
+            if ("due".equals(mode)) {
+                Instant dueInstant = parseStoredInstant(dueAt);
+                reminderAt = time.format(dueInstant.minus(Duration.ofMinutes(lead)));
+            } else if ("interval".equals(mode)) {
+                reminderAt = time.format(nowInstant.plus(Duration.ofMinutes(interval)));
+            } else {
+                reminderAt = null;
+            }
+        }
+
+        boolean resetReminder = scheduleChanged;
+        if (hasSnooze) {
+            int snooze = requireRange(object.get("reminder_snooze_minutes"),
+                    "reminder_snooze_minutes", MIN_SNOOZE_MINUTES, MAX_SNOOZE_MINUTES);
+            if ("none".equals(mode)) {
+                throw ApiException.invalid("当前待办未开启提醒，不能延后提醒");
+            }
+            reminderAt = time.format(nowInstant.plus(Duration.ofMinutes(snooze)));
+            resetReminder = true;
+        }
+
         String updatedAt = time.format(nowInstant);
-        repository.update(id, text, done, dueDate, dueAt, reminderAt, resetReminder, updatedAt);
+        repository.update(id, text, done, dueDate, dueAt, reminderAt, mode, lead, interval,
+                resetReminder, updatedAt);
         return repository.findById(id)
                 .orElseThrow(() -> new IllegalStateException("Updated todo not found"));
     }
@@ -181,25 +319,34 @@ public class TodoService {
         return new TodoDeleted(id, true);
     }
 
-    /** Pending reminders: not done, reminder_at <= now, not yet acknowledged/sent. */
+    /** Pending reminders: not done, next reminder time <= now, respecting mode semantics. */
     public List<Todo> listDueReminders() {
         return repository.findDueReminders(time.format(time.now()));
     }
 
-    /** Idempotently acknowledges a reminder; 404 when the todo does not exist. */
+    /**
+     * Acknowledge a shown reminder. A due reminder is one-shot; an interval reminder advances
+     * its next delivery time. Repeated acknowledgements without a new due time are harmless.
+     */
     public ReminderAck ackReminder(long id) {
-        if (repository.findById(id).isEmpty()) {
-            throw ApiException.notFound();
+        TodoRepository.TodoRow row = repository.findRowById(id).orElseThrow(ApiException::notFound);
+        Instant nowInstant = time.now();
+        String now = time.format(nowInstant);
+        if ("interval".equals(row.reminderMode())) {
+            int interval = row.reminderIntervalMinutes() == null
+                    ? DEFAULT_INTERVAL_MINUTES : row.reminderIntervalMinutes();
+            String next = time.format(nowInstant.plus(Duration.ofMinutes(interval)));
+            repository.advanceIntervalReminder(id, now, next);
+        } else {
+            repository.markReminderSent(id, now);
         }
-        repository.markReminderSent(id, time.format(time.now()));
         return new ReminderAck(id, true);
     }
 
-    private String reminderAtFor(Instant dueInstant) {
+    private int defaultLeadMinutes() {
         int lead = properties.getTodo().getReminderLeadMinutes();
-        lead = Math.max(BriefingProperties.Todo.MIN_REMINDER_LEAD_MINUTES,
+        return Math.max(BriefingProperties.Todo.MIN_REMINDER_LEAD_MINUTES,
                 Math.min(BriefingProperties.Todo.MAX_REMINDER_LEAD_MINUTES, lead));
-        return time.format(dueInstant.minus(Duration.ofMinutes(lead)));
     }
 
     private static void rejectConflictingDueFields(ObjectNode object) {
@@ -209,9 +356,7 @@ public class TodoService {
     }
 
     private Instant parseNullableDueAt(JsonNode node) {
-        if (node == null || node.isNull()) {
-            return null;
-        }
+        if (node == null || node.isNull()) return null;
         if (!node.isTextual()) {
             throw ApiException.invalid(DUE_AT_FORMAT_MESSAGE + "或 null");
         }
@@ -223,14 +368,35 @@ public class TodoService {
     }
 
     private Instant parseStoredInstant(String stored) {
-        if (stored == null || stored.isBlank()) {
-            return null;
-        }
+        if (stored == null || stored.isBlank()) return null;
         try {
             return time.parseTimestamp(stored).truncatedTo(ChronoUnit.MILLIS);
         } catch (IllegalArgumentException e) {
             return null;
         }
+    }
+
+    private static String requireReminderMode(JsonNode node) {
+        if (node == null || !node.isTextual() || !REMINDER_MODES.contains(node.textValue())) {
+            throw ApiException.invalid("reminder_mode 必须为 none、due 或 interval");
+        }
+        return node.textValue();
+    }
+
+    private static Integer parseNullableRange(JsonNode node, String field, int min, int max) {
+        if (node == null || node.isNull()) return null;
+        return requireRange(node, field, min, max);
+    }
+
+    private static int requireRange(JsonNode node, String field, int min, int max) {
+        if (node == null || !node.isIntegralNumber() || !node.canConvertToInt()) {
+            throw ApiException.invalid(field + " 必须为整数");
+        }
+        int value = node.intValue();
+        if (value < min || value > max) {
+            throw ApiException.invalid(field + " 超出范围 " + min + "–" + max);
+        }
+        return value;
     }
 
     private static ObjectNode requireObject(JsonNode body) {
@@ -262,9 +428,7 @@ public class TodoService {
     }
 
     private static String parseNullableDate(JsonNode node, String field) {
-        if (node == null || node.isNull()) {
-            return null;
-        }
+        if (node == null || node.isNull()) return null;
         if (!node.isTextual()) {
             throw ApiException.invalid(field + " 必须为 YYYY-MM-DD 日期或 null");
         }

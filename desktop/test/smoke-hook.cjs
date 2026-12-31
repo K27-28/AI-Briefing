@@ -20,6 +20,17 @@ const path = require('node:path');
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+function shanghaiDateAfterDays(days) {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date(Date.now() + days * 24 * 60 * 60 * 1000));
+  const get = (type) => parts.find((part) => part.type === type).value;
+  return `${get('year')}-${get('month')}-${get('day')}`;
+}
+
 function envFlag(name) {
   const value = process.env[name];
   return value === '1' || value === 'true';
@@ -179,6 +190,7 @@ const READ_UI_SCRIPT = `(() => {
         text: textNode ? (textNode.textContent || '') : '',
         due: dueNode ? (dueNode.textContent || '').trim() : '',
         editDueValue: editDueInput ? editDueInput.value : '',
+        snooze: Boolean(li.querySelector('[data-testid="todo-snooze"]')),
         checked: Boolean(checkbox && checkbox.checked),
         checkboxDisabled: Boolean(checkbox && checkbox.disabled),
       };
@@ -193,6 +205,13 @@ const READ_UI_SCRIPT = `(() => {
     todoVoicePresent: Boolean(q('todo-voice')),
     todoVoicePressed: q('todo-voice') ? (q('todo-voice').getAttribute('aria-pressed') || '') : '',
     todoVoiceDisabled: q('todo-voice') ? q('todo-voice').disabled : null,
+    todoVoiceLabel: q('todo-voice') ? (q('todo-voice').getAttribute('aria-label') || '') : '',
+    todoVoiceCancelHidden: q('todo-voice-cancel') ? q('todo-voice-cancel').hidden : true,
+    todoVoiceCancelDisabled: q('todo-voice-cancel') ? q('todo-voice-cancel').disabled : null,
+    todoInferHidden: q('todo-infer') ? q('todo-infer').hidden : true,
+    todoInferText: text('todo-infer-text'),
+    todoInferChipHidden: q('todo-infer-chip') ? q('todo-infer-chip').hidden : true,
+    todoDuePanelHidden: q('todo-due-panel') ? q('todo-due-panel').hidden : true,
     voiceStatusHidden: q('voice-status') ? q('voice-status').hidden : true,
     voiceStatusText: text('voice-status'),
     preferencesModalHidden: q('preferences-modal') ? q('preferences-modal').hidden : true,
@@ -555,6 +574,7 @@ function attach(context) {
       'clearClickHistory',
       'createTodo',
       'deleteTodo',
+      'finishVoiceInput',
       'getBackendStatus',
       'getJob',
       'getLatestBriefing',
@@ -566,6 +586,7 @@ function attach(context) {
       'onBackendStatus',
       'onCloseSettings',
       'onOpenSettings',
+      'onTodoReminderAcknowledged',
       'onVoiceState',
       'onWindowShown',
       'openExternal',
@@ -648,7 +669,7 @@ function attach(context) {
         input.dispatchEvent(new Event('input', { bubbles: true }));
         document.getElementById('todo-voice').click();
       })()`);
-      await waitFor(
+      const readySnap = await waitFor(
         '语音键入进入聆听态',
         async () => {
           const snap = await readUi();
@@ -659,6 +680,12 @@ function attach(context) {
         { timeoutMs: 5000, intervalMs: 50 },
       );
       record('语音键入：点击麦克风后进入聆听态');
+      assert(readySnap.todoVoiceLabel === '结束录音并识别', '聆听后第二次点击应表示结束并识别');
+      assert(readySnap.todoVoiceCancelHidden === false, '聆听时应显示明确的取消按钮');
+      assert(readySnap.todoVoiceCancelDisabled === false, '聆听时取消按钮应可用');
+      // 第二次点击麦克风 = 结束录音并识别，不再取消已有录音。
+      await exec("document.getElementById('todo-voice').click()");
+      record('语音键入：第二次点击改为结束录音并识别');
       const voiceSnap = await waitFor(
         '语音识别结果填入待办输入框',
         async () => {
@@ -680,6 +707,33 @@ function attach(context) {
         input.value = '';
         input.dispatchEvent(new Event('input', { bubbles: true }));
       })()`);
+
+      // 明确的取消按钮：丢弃本次录音，不写入输入框；结束后按钮隐藏。
+      await exec("document.getElementById('todo-voice').click()");
+      const cancelReadySnap = await waitFor(
+        '语音键入进入聆听态（取消按钮测试）',
+        async () => {
+          const snap = await readUi();
+          return snap.todoVoicePressed === 'true' && snap.voiceStatusText.includes('正在聆听') ? snap : null;
+        },
+        { timeoutMs: 5000, intervalMs: 50 },
+      );
+      assert(cancelReadySnap.todoVoiceCancelHidden === false, '录音中应显示取消按钮');
+      await exec("document.getElementById('todo-voice-cancel').click()");
+      const cancelledSnap = await waitFor(
+        '点击取消按钮后丢弃本次语音',
+        async () => {
+          const snap = await readUi();
+          return snap.todoVoicePressed === 'false' &&
+            snap.voiceStatusText.includes('已取消') &&
+            snap.todoVoiceCancelHidden === true
+            ? snap
+            : null;
+        },
+        { timeoutMs: 5000, intervalMs: 50 },
+      );
+      assert(cancelledSnap.todoInputValue === '', '点击取消按钮不应写入输入框');
+      record('语音键入：取消按钮丢弃录音，不写入输入框');
 
       // 2.6 聆听中打开设置面板：必须先取消语音，避免结果写入被 inert 的输入框
       await exec("document.getElementById('todo-voice').click()");
@@ -761,6 +815,16 @@ function attach(context) {
         input.dispatchEvent(new Event('input', { bubbles: true }));
         document.getElementById('todo-voice').click();
       })()`);
+      const fullReadySnap = await waitFor(
+        '输入框已满时语音进入聆听态',
+        async () => {
+          const snap = await readUi();
+          return snap.todoVoicePressed === 'true' && snap.voiceStatusText.includes('正在聆听') ? snap : null;
+        },
+        { timeoutMs: 5000, intervalMs: 50 },
+      );
+      assert(fullReadySnap.todoVoiceLabel === '结束录音并识别', '输入框已满时第二次点击也应结束并识别');
+      await exec("document.getElementById('todo-voice').click()");
       const fullSnap = await waitFor(
         '语音键入在输入框已满时提示上限',
         async () => {
@@ -1415,8 +1479,8 @@ function attach(context) {
         const snap = await readUi();
         const item = snap.todoItems.find((t) => t.text === timedText);
         return item &&
-          item.due.includes('截止 01-01 09:00') &&
-          item.due.includes('提醒 08:45') &&
+          item.due.includes('09:00 截止') &&
+          item.due.includes('08:45 提醒') &&
           snap.todoInputValue === '' &&
           snap.todoDueInputValue === '' &&
           snap.todoAddDisabled === false
@@ -1516,6 +1580,129 @@ function attach(context) {
       `清理后后端待办应为空：${JSON.stringify(afterTimedTodos)}`,
     );
     record('删除限时待办并同步后端（最终待办为空）');
+
+    // 7.1 方案 A：本地推断时间预览 → 创建、间隔提醒、稍后提醒
+    const naturalText = '明天下午三点前提交周报';
+    await exec(`(() => {
+      const input = document.getElementById('todo-input');
+      input.value = ${JSON.stringify(naturalText)};
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    const inferred = await waitFor(
+      '自然语言输入出现待办时间推断预览',
+      async () => {
+        const snap = await readUi();
+        return (
+          snap.todoInferHidden === false &&
+          snap.todoInferText.includes('明天 15:00') &&
+          snap.todoInferText.includes('提前 15 分钟') &&
+          snap.todoInferChipHidden === false &&
+          snap.todoDuePanelHidden === true
+        )
+          ? snap
+          : null;
+      },
+      { timeoutMs: 5000, intervalMs: 80 },
+    );
+    assert(inferred.todoInferText.includes('截止'), '预览应明确显示推断的截止时间');
+    await capture('14-natural-inference-preview');
+    record('自然语言待办：输入时显示“明天 15:00”推断与提前 15 分钟提醒');
+    await exec("document.getElementById('todo-add').click()");
+    const naturalAdded = await waitFor(
+      '自然语言待办按推断的截止时间保存',
+      async () => {
+        const snap = await readUi();
+        const item = snap.todoItems.find((t) => t.text === naturalText);
+        return item && item.due.includes('15:00 截止') && item.due.includes('提前 15 分钟') ? snap : null;
+      },
+      { timeoutMs: 10000, intervalMs: 100 },
+    );
+    assert(naturalAdded.todoInferHidden === true, '提交后应清空推断预览');
+    assert(
+      naturalAdded.todoItems.find((t) => t.text === naturalText).snooze === false,
+      '尚未到提醒时间的 due 待办不应提前显示“10 分钟后提醒我”',
+    );
+    const naturalList = await exec('window.briefing.listTodos()');
+    const naturalTodo = naturalList.data.find((t) => t.text === naturalText);
+    assert(naturalTodo && naturalTodo.reminder_mode === 'due', '应保存为截止前提醒');
+    assert(naturalTodo.reminder_lead_minutes === 15, '自然语言推断应默认提前 15 分钟');
+    assert(String(naturalTodo.due_at).endsWith('15:00:00.000+08:00'), '应保存推断出的 due_at');
+    record('自然语言待办：高置信度时间保存为截止前提醒');
+    await exec(`(() => {
+      const item = Array.from(document.querySelectorAll('[data-testid="todo-item"]'))
+        .find((li) => ((li.querySelector('[data-testid="todo-text"]') || {}).textContent || '') === ${JSON.stringify(naturalText)});
+      if (item) item.querySelector('[data-testid="todo-delete"]').click();
+    })()`);
+    await waitFor('删除推断时间待办', async () => ((await readUi()).todoItems.length === 0 ? true : null), {
+      timeoutMs: 5000,
+      intervalMs: 80,
+    });
+
+    const vagueText = '明天交报销单';
+    const expectedVagueDueDate = shanghaiDateAfterDays(1);
+    await exec(`(() => {
+      const input = document.getElementById('todo-input');
+      input.value = ${JSON.stringify(vagueText)};
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    const vagueInferred = await waitFor(
+      '只有日期时显示模糊到期与间隔提醒',
+      async () => {
+        const snap = await readUi();
+        return snap.todoInferText.includes('模糊') && snap.todoInferText.includes('每 4 小时') ? snap : null;
+      },
+      { timeoutMs: 5000, intervalMs: 80 },
+    );
+    assert(vagueInferred.todoDuePanelHidden === true, '自动推断无需展开手动截止面板');
+    await exec("document.getElementById('todo-add').click()");
+    const vagueAdded = await waitFor(
+      '模糊日期待办以间隔提醒保存',
+      async () => {
+        const snap = await readUi();
+        const item = snap.todoItems.find((t) => t.text === vagueText);
+        return item && item.due.includes('每 4 小时') && item.due.includes('模糊') ? snap : null;
+      },
+      { timeoutMs: 10000, intervalMs: 100 },
+    );
+    assert(vagueAdded.todoItems.length === 1, '应只添加当前这条待办');
+    assert(vagueAdded.todoItems[0].snooze === true, 'interval 待办应可重新安排为 10 分钟后提醒');
+    const vagueList = await exec('window.briefing.listTodos()');
+    const vagueTodo = vagueList.data.find((t) => t.text === vagueText);
+    assert(vagueTodo && vagueTodo.due_at === null, '模糊日期不应伪造精确 due_at');
+    assert(vagueTodo.reminder_mode === 'interval', '模糊日期应使用间隔提醒');
+    assert(vagueTodo.reminder_interval_minutes === 240, '默认每 4 小时提醒');
+    assert(
+      vagueTodo.due_date === expectedVagueDueDate,
+      `模糊日期应保留为明天的上海日期 ${expectedVagueDueDate}，实际：${vagueTodo.due_date}`,
+    );
+    await capture('15-fuzzy-interval-reminder');
+    record('模糊日期待办：只记录日期，不伪造精确截止；每 4 小时提醒');
+
+    const beforeSnooze = Date.parse(vagueTodo.reminder_at);
+    await exec("document.querySelector('[data-testid=\"todo-snooze\"]').click()");
+    await waitFor(
+      '点击稍后提醒后更新下次提醒时间',
+      async () => {
+        const res = await exec('window.briefing.listTodos()');
+        const todo = res && res.ok && Array.isArray(res.data)
+          ? res.data.find((t) => t.text === vagueText)
+          : null;
+        return todo && Date.parse(todo.reminder_at) !== beforeSnooze && Date.parse(todo.reminder_at) > Date.now()
+          ? todo
+          : null;
+      },
+      { timeoutMs: 5000, intervalMs: 100 },
+    );
+    await exec(`(() => {
+      const item = Array.from(document.querySelectorAll('[data-testid="todo-item"]'))
+        .find((li) => ((li.querySelector('[data-testid="todo-text"]') || {}).textContent || '') === ${JSON.stringify(vagueText)});
+      if (item) item.querySelector('[data-testid="todo-delete"]').click();
+    })()`);
+    await waitFor('清理自然语言待办', async () => ((await readUi()).todoItems.length === 0 ? true : null), {
+      timeoutMs: 5000,
+      intervalMs: 80,
+    });
+    record('稍后提醒：10 分钟后再提醒，仍保留模糊日期与间隔策略');
   }
 
   // -------------------------------------------------------------------------

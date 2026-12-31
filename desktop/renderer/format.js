@@ -223,6 +223,406 @@
     return '';
   }
 
+  // -------------------------------------------------------------------------
+  // 待办时间推断与提醒策略展示（纯函数，北京时间固定 UTC+8，不联网）
+  // -------------------------------------------------------------------------
+  const SHANGHAI_OFFSET_MS = 8 * 60 * 60 * 1000;
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  const DEFAULT_INTERVAL_MINUTES = 240;
+  const DEFAULT_DUE_LEAD_MINUTES = 15;
+
+  function shanghaiWall(ms) {
+    const d = new Date(ms + SHANGHAI_OFFSET_MS);
+    return {
+      year: d.getUTCFullYear(),
+      month: d.getUTCMonth() + 1,
+      day: d.getUTCDate(),
+      hour: d.getUTCHours(),
+      minute: d.getUTCMinutes(),
+      second: d.getUTCSeconds(),
+      millisecond: d.getUTCMilliseconds(),
+      weekday: d.getUTCDay(),
+    };
+  }
+
+  function shanghaiMs(year, month, day, hour = 0, minute = 0) {
+    return Date.UTC(year, month - 1, day, hour, minute, 0, 0) - SHANGHAI_OFFSET_MS;
+  }
+
+  function formatShanghaiApiTime(ms) {
+    const p = shanghaiWall(ms);
+    const millisecond = String(p.millisecond).padStart(3, '0');
+    return `${pad4(p.year)}-${pad2(p.month)}-${pad2(p.day)}T${pad2(p.hour)}:${pad2(p.minute)}:${pad2(p.second)}.${millisecond}+08:00`;
+  }
+
+  function dayNumber(year, month, day) {
+    return Math.round(Date.UTC(year, month - 1, day) / DAY_MS);
+  }
+
+  function inferredDayPrefix(ms, nowMs) {
+    const target = shanghaiWall(ms);
+    const now = shanghaiWall(nowMs);
+    const diff = dayNumber(target.year, target.month, target.day) - dayNumber(now.year, now.month, now.day);
+    if (diff === 0) return '今天';
+    if (diff === 1) return '明天';
+    if (diff === 2) return '后天';
+    if (diff === 3) return '大后天';
+    return `${target.month}月${target.day}日`;
+  }
+
+  function inferredTimeLabel(ms, nowMs) {
+    const p = shanghaiWall(ms);
+    return `${inferredDayPrefix(ms, nowMs)} ${pad2(p.hour)}:${pad2(p.minute)}`;
+  }
+
+  function parseChineseNumber(token) {
+    if (typeof token !== 'string' || !token) return null;
+    if (/^\d+$/.test(token)) return Number(token);
+    const digits = { 零: 0, 〇: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+    if (token === '十') return 10;
+    if (token.includes('十')) {
+      const [left, right] = token.split('十');
+      const tens = left ? digits[left] : 1;
+      const ones = right ? digits[right] : 0;
+      if (tens === undefined || ones === undefined) return null;
+      return tens * 10 + ones;
+    }
+    let value = 0;
+    for (const ch of token) {
+      if (digits[ch] === undefined) return null;
+      value = value * 10 + digits[ch];
+    }
+    return value;
+  }
+
+  function normalizeNaturalTimeText(text) {
+    return text
+      .replace(/[０-９]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+      .replace(/：/g, ':')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function parseInferredDate(norm, nowMs) {
+    const now = shanghaiWall(nowMs);
+    const todayDay = dayNumber(now.year, now.month, now.day);
+    const make = (daysFromToday) => {
+      const base = new Date(todayDay * DAY_MS);
+      base.setUTCDate(base.getUTCDate() + daysFromToday);
+      return { year: base.getUTCFullYear(), month: base.getUTCMonth() + 1, day: base.getUTCDate(), explicitDayOnly: true };
+    };
+    const rel = /大后天|后天|明天|明日|明晚|明早|今天|今日|今晚/.exec(norm);
+    if (rel) {
+      const deltas = { 大后天: 3, 后天: 2, 明天: 1, 明日: 1, 明晚: 1, 明早: 1, 今天: 0, 今日: 0, 今晚: 0 };
+      return make(deltas[rel[0]]);
+    }
+    const abs = /(\d{4})\s*[年/-]\s*(\d{1,2})\s*[月/-]\s*(\d{1,2})\s*[日号]?/.exec(norm);
+    if (abs) {
+      const year = Number(abs[1]);
+      const month = Number(abs[2]);
+      const day = Number(abs[3]);
+      const check = new Date(Date.UTC(year, month - 1, day));
+      if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day) return null;
+      return { year, month, day, explicitDayOnly: true };
+    }
+    const monthDay = /(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]/.exec(norm);
+    if (monthDay) {
+      const month = Number(monthDay[1]);
+      const day = Number(monthDay[2]);
+      let year = now.year;
+      const check = new Date(Date.UTC(year, month - 1, day));
+      if (check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day) return null;
+      let dayValue = dayNumber(year, month, day);
+      if (dayValue < todayDay) {
+        year += 1;
+        dayValue = dayNumber(year, month, day);
+      }
+      return { year, month, day, explicitDayOnly: true };
+    }
+    const week = /(下下个?|下个?|本个?|这个?)?\s*(?:周|星期|礼拜)\s*(?:周|星期|礼拜)?\s*([一二三四五六日天])/.exec(norm);
+    if (week) {
+      // “每周五”描述的是重复规则，不是某一次可确认的截止日期。
+      if (week.index > 0 && norm[week.index - 1] === '每') return null;
+      const map = { 一: 0, 二: 1, 三: 2, 四: 3, 五: 4, 六: 5, 日: 6, 天: 6 };
+      const currentMon = (now.weekday + 6) % 7;
+      const target = map[week[2]];
+      const prefix = (week[1] || '').replace('个', '');
+      let offset;
+      if (prefix === '下下') offset = 14 - currentMon + target;
+      else if (prefix === '下') offset = 7 - currentMon + target;
+      else if (prefix === '本' || prefix === '这') {
+        offset = target - currentMon;
+        if (offset < 0) return null;
+      } else {
+        offset = (target - currentMon + 7) % 7;
+      }
+      return make(offset);
+    }
+    return null;
+  }
+
+  /** 把“上午/下午/晚上/今晚/明晚”等时段前缀换算为 24 小时制，并返回跨日偏移。 */
+  function applyClockPeriod(hour, period) {
+    let dayOffset = 0;
+    if (period) {
+      if (/凌晨|清晨|早上|早晨|上午/.test(period)) hour = hour === 12 ? 0 : hour;
+      else if (/中午/.test(period)) hour = hour < 11 ? hour + 12 : hour;
+      else if (/下午|傍晚/.test(period)) hour = hour < 12 ? hour + 12 : hour;
+      else if (/晚上|夜里|今晚|明晚/.test(period)) {
+        if (hour === 0) {
+          dayOffset = 1;
+        } else if (hour === 12) {
+          hour = 0;
+          dayOffset = 1;
+        } else if (hour >= 1 && hour <= 5) {
+          // “晚上一点 / 夜里两点”指次日凌晨，不是下午 13/14 点。
+          dayOffset = 1;
+        } else if (hour < 12) {
+          hour += 12;
+        }
+      }
+    }
+    if (hour === 24) {
+      hour = 0;
+      dayOffset = 1;
+    }
+    return { hour, dayOffset };
+  }
+
+  function parseInferredClock(norm, hasDate) {
+    // 冒号时间与“N 点”共用时段换算，避免“晚上8:30 / 明晚12:30 / 下午3:30”丢失时段或跨日语义。
+    const colon = /(凌晨|清晨|早上|早晨|上午|中午|下午|傍晚|晚上|夜里|今晚|明晚)?\s*(?<!\d)([01]?\d|2[0-3])\s*:\s*([0-5]\d)(?!\d)/.exec(norm);
+    if (colon) {
+      const period = colon[1] || '';
+      const normalized = applyClockPeriod(Number(colon[2]), period);
+      if (normalized.hour > 23) return null;
+      return {
+        hour: normalized.hour,
+        minute: Number(colon[3]),
+        dayOffset: normalized.dayOffset,
+        explicit: Boolean(period) || hasDate,
+      };
+    }
+    // “第 10 点 / 十点建议 / 9 点注意事项”等是序号或观点数量，不是时刻。
+    const nonClockNouns = /^(?:建议|要点|注意事项|要求|总结|事项|心得|原则|理由|内容|说明|看法|意见|理解|认识|体会|特点|区别|优势|好处|问题|原因|方法|技巧|清单|小贴士|tips)/i;
+    const pointPattern = /(凌晨|清晨|早上|早晨|上午|中午|下午|傍晚|晚上|夜里|今晚|明晚)?\s*([零〇一二两三四五六七八九十\d]{1,3})\s*(?:点|时)\s*(半|一刻|三刻|[零〇一二两三四五六七八九十\d]{1,3}\s*分?)?/g;
+    let point;
+    while ((point = pointPattern.exec(norm)) !== null) {
+      const period = point[1] || '';
+      let hour = parseChineseNumber(point[2]);
+      if (hour === null || hour < 0 || hour > 24) continue;
+      // 裸 N 点缺少日期/时段语境时保守返回模糊；即使有日期，低小时数仍可能是“早一点/快一点”。
+      if (!period && !hasDate) continue;
+      if (!period && hour <= 6) continue;
+      const before = norm.slice(Math.max(0, point.index - 3), point.index).replace(/\s+/g, '');
+      if (/第$/.test(before)) continue;
+      const after = norm.slice(point.index + point[0].length).replace(/^[\s，,。.、:：;；!！?？]+/, '');
+      if (nonClockNouns.test(after)) continue;
+      const normalized = applyClockPeriod(hour, period);
+      hour = normalized.hour;
+      if (hour > 23) continue;
+      const minuteToken = point[3] ? point[3].replace(/分/g, '').trim() : '';
+      let minute = 0;
+      if (minuteToken === '半') minute = 30;
+      else if (minuteToken === '一刻') minute = 15;
+      else if (minuteToken === '三刻') minute = 45;
+      else if (minuteToken) {
+        minute = parseChineseNumber(minuteToken);
+        if (minute === null || minute < 0 || minute > 59) continue;
+      }
+      return { hour, minute, dayOffset: normalized.dayOffset, explicit: Boolean(period) || hasDate };
+    }
+    return null;
+  }
+
+  /** “提前 N 分钟”不能把提醒排到过去；距截止不足 15 分钟时缩小提前量。 */
+  function leadMinutesForDue(dueMs, nowMs) {
+    const remainingMs = dueMs - nowMs;
+    if (!Number.isFinite(remainingMs) || remainingMs <= 0) return 0;
+    return Math.max(0, Math.min(DEFAULT_DUE_LEAD_MINUTES, Math.floor(remainingMs / 60000)));
+  }
+
+  function makeInferredExact(candidateMs, nowMs, leadOverride) {
+    if (!Number.isFinite(candidateMs) || candidateMs <= nowMs) return null;
+    const dueAt = formatShanghaiApiTime(candidateMs);
+    const remainingMinutes = Math.max(0, Math.floor((candidateMs - nowMs) / 60000));
+    const lead = Number.isInteger(leadOverride)
+      ? Math.max(0, Math.min(leadOverride, remainingMinutes))
+      : leadMinutesForDue(candidateMs, nowMs);
+    return {
+      kind: 'exact',
+      dueAt,
+      dueDate: dueAt.slice(0, 10),
+      label: inferredTimeLabel(candidateMs, nowMs),
+      reminderAtLabel: inferredTimeLabel(candidateMs - lead * 60000, nowMs),
+      reminderMode: 'due',
+      reminderLeadMinutes: lead,
+    };
+  }
+
+  function parseDurationAmount(token) {
+    if (/^\d+(?:\.\d+)?$/.test(token)) return Number(token);
+    return parseChineseNumber(token);
+  }
+
+  /** 解析“半小时后 / 一个半小时后 / 两个半小时后 / 1.5小时后 / 一小时三十分钟后”。 */
+  function parseRelativeDurationMinutes(norm) {
+    const toMinutes = (unit) => (unit === '分钟' || unit === '分' ? 1 : 60);
+    const amountToken = String.raw`\d+(?:\.\d+)?|[零〇一二两三四五六七八九十]+`;
+    const units = '分钟|分|小时|钟头';
+    const general = new RegExp(
+      `(${amountToken})\\s*个?\\s*(半)?\\s*(${units})\\s*(半)?(?:\\s*(${amountToken})\\s*(${units}))?\\s*之?\\s*后`,
+    ).exec(norm);
+    if (general) {
+      const amount = parseDurationAmount(general[1]);
+      if (!Number.isFinite(amount) || amount <= 0) return null;
+      const unit = general[3];
+      let minutes = amount * toMinutes(unit);
+      if (general[2] || general[4]) minutes += 0.5 * toMinutes(unit);
+      if (general[5]) {
+        const extra = parseDurationAmount(general[5]);
+        if (!Number.isFinite(extra) || extra < 0) return null;
+        minutes += extra * toMinutes(general[6]);
+      }
+      return minutes > 0 ? minutes : null;
+    }
+    const half = /(?:^|[^零〇一二两三四五六七八九十\d.])半\s*个?\s*(分钟|分|小时|钟头)\s*之?\s*后/.exec(norm);
+    if (!half) return null;
+    return 0.5 * toMinutes(half[1]);
+  }
+
+  /**
+   * 本地规则推断一句待办中的时间。只返回保守结果，不调用模型。
+   * kind=exact：有明确日期+时刻或明确的相对时长；kind=date：只有日期；kind=none：无法确定。
+   * 返回值已经包含前端提交所需的 dueAt/dueDate/reminder policy 字段。
+   */
+  function inferTodoTime(text, nowMs) {
+    const now = Number.isFinite(nowMs) ? nowMs : Date.now();
+    const intervalPolicy = {
+      reminderMode: 'interval',
+      reminderIntervalMinutes: DEFAULT_INTERVAL_MINUTES,
+    };
+    if (typeof text !== 'string' || !text.trim()) return { kind: 'none', ...intervalPolicy };
+    const norm = normalizeNaturalTimeText(text);
+    // 过去时间表达不推断成未来截止；例如“上周五下午三点”不能被当成最近的周五。
+    // 负向后顾避免把“马上周五 / 马上周末 / 提前天气 / 目前天气”误当成过去表达。
+    const pastReference =
+      /昨天|昨日|大前天|(?<![提目当])前天|(?<!马)上周|(?<!马)上个?周|(?<!马)上星期|(?<!马)上个?星期|(?<!马)上礼拜|(?<!马)上个?礼拜|去年|前年/;
+    if (pastReference.test(norm)) {
+      return { kind: 'none', ...intervalPolicy };
+    }
+    // “每天上午9点 / 每周五下午三点 / 每隔两小时”等是重复规则，不是一次性的确定截止时间，不据此生成 due_at。
+    const repeatPattern =
+      /(?:每|每逢)\s*(?:天|日|晚|早|晨|夜|周|星期|礼拜|月|年|季度|工作日|周末|小时|分钟|钟头|刻|隔|个\s*(?:天|日|晚|早|周|星期|礼拜|月|年|季度|工作日|周末|小时|分钟|钟头|刻|早上|早晨|上午|中午|下午|晚上|夜里)|(?:\d+|[零〇一二两三四五六七八九十半]+)\s*个?\s*(?:天|日|晚|早|周|星期|礼拜|月|年|季度|工作日|周末|小时|分钟|钟头|刻))/;
+    if (repeatPattern.test(norm)) {
+      return { kind: 'none', ...intervalPolicy };
+    }
+
+    // “提醒我/叫我/通知我”等意图描述的是目标时刻本身，应到点提醒而不是再提前。
+    const reminderIntent = /(?:提醒我|叫我|喊我|通知我|提醒一下|记得提醒)/.test(norm);
+    const leadOverride = reminderIntent ? 0 : undefined;
+
+    // 相对时长（如“10分钟后提醒我 / 半小时后”）描述的是从现在起的目标时刻，
+    // 强行套用提前量会把提醒排到当前甚至过去，因此同样到点提醒。
+    const relativeMinutes = parseRelativeDurationMinutes(norm);
+    if (relativeMinutes !== null) {
+      const exact = makeInferredExact(now + Math.round(relativeMinutes * 60000), now, 0);
+      if (exact) return exact;
+    }
+
+    const nowWall = shanghaiWall(now);
+    const date = parseInferredDate(norm, now);
+    const clock = parseInferredClock(norm, Boolean(date));
+    if (date) {
+      const dateMs = shanghaiMs(date.year, date.month, date.day);
+      const todayStart = shanghaiMs(nowWall.year, nowWall.month, nowWall.day);
+      if (dateMs < todayStart) return { kind: 'none', ...intervalPolicy };
+    }
+
+    if (date && clock) {
+      // “晚上12点 / 夜里一点”由 clock.dayOffset 跨到次日；明确日期已过则降级为模糊日期。
+      let candidate =
+        shanghaiMs(date.year, date.month, date.day, clock.hour, clock.minute) +
+        (clock.dayOffset || 0) * DAY_MS;
+      const exact = makeInferredExact(candidate, now, leadOverride);
+      if (exact) return exact;
+    }
+
+    if (!date && clock) {
+      let candidate =
+        shanghaiMs(nowWall.year, nowWall.month, nowWall.day, clock.hour, clock.minute) +
+        (clock.dayOffset || 0) * DAY_MS;
+      if (candidate <= now) candidate += DAY_MS;
+      const exact = makeInferredExact(candidate, now, leadOverride);
+      if (exact) return exact;
+    }
+
+    if (date) {
+      const dueDate = `${pad4(date.year)}-${pad2(date.month)}-${pad2(date.day)}`;
+      return {
+        kind: 'date',
+        dueAt: null,
+        dueDate,
+        label: inferredDayPrefix(shanghaiMs(date.year, date.month, date.day), now),
+        reminderMode: 'interval',
+        reminderIntervalMinutes: DEFAULT_INTERVAL_MINUTES,
+      };
+    }
+    return { kind: 'none', ...intervalPolicy };
+  }
+
+  /**
+   * 把待办的提醒字段整理成方案 A 用的展示片段。
+   * labels: [{ tone: 'accent'|'inferred'|'interval', text }]
+   */
+  function describeTodoSchedule(todo, nowMs) {
+    const now = Number.isFinite(nowMs) ? nowMs : Date.now();
+    if (!todo || typeof todo !== 'object') return { labels: [], nextText: '', summary: '' };
+    const mode =
+      todo.reminder_mode ||
+      (todo.due_at && todo.reminder_at ? 'due' : 'none');
+    const nowWall = shanghaiWall(now);
+    const labels = [];
+    let nextText = '';
+    const reminderMs = Date.parse(todo.reminder_at);
+    if (Number.isFinite(reminderMs)) nextText = `下次提醒 ${inferredTimeLabel(reminderMs, now)}`;
+    if (mode === 'due' && todo.due_at) {
+      const dueMs = Date.parse(todo.due_at);
+      if (Number.isFinite(dueMs)) {
+        labels.push({ tone: 'accent', text: `${inferredTimeLabel(dueMs, now)} 截止` });
+        if (Number.isFinite(reminderMs)) {
+          const lead = Number.isInteger(todo.reminder_lead_minutes) ? todo.reminder_lead_minutes : DEFAULT_DUE_LEAD_MINUTES;
+          labels.push({
+            tone: 'muted',
+            text: lead === 0 ? '到点提醒' : `提前 ${lead} 分钟 · ${inferredTimeLabel(reminderMs, now)} 提醒`,
+          });
+        }
+      }
+      return { labels, nextText, summary: `${inferredTimeLabel(dueMs, now)} 截止` };
+    }
+    if (mode === 'interval') {
+      const interval = Number.isInteger(todo.reminder_interval_minutes)
+        ? todo.reminder_interval_minutes
+        : DEFAULT_INTERVAL_MINUTES;
+      const intervalText = interval % 60 === 0 ? `每 ${interval / 60} 小时` : `每 ${interval} 分钟`;
+      labels.push({ tone: 'interval', text: intervalText });
+      if (typeof todo.due_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(todo.due_date)) {
+        const [y, m, d] = todo.due_date.split('-').map(Number);
+        const dueParts = { ...shanghaiWall(shanghaiMs(y, m, d)) };
+        labels.push({ tone: 'inferred', text: `${inferredDayPrefix(shanghaiMs(dueParts.year, dueParts.month, dueParts.day), now)}到期（模糊）` });
+        return { labels, nextText, summary: `${intervalText} · 模糊到期` };
+      }
+      labels.push({ tone: 'muted', text: '无期限' });
+      return { labels, nextText, summary: `${intervalText} · 无期限` };
+    }
+    if (todo.due_at) {
+      labels.push({ tone: 'muted', text: `${inferredTimeLabel(Date.parse(todo.due_at), now)} 截止` });
+    } else if (todo.due_date) {
+      labels.push({ tone: 'inferred', text: `${todo.due_date} 到期` });
+    }
+    return { labels, nextText, summary: '' };
+  }
+
   function formatNumber(value) {
     if (typeof value !== 'number' || !Number.isFinite(value)) return '—';
     return Number.isInteger(value) ? String(value) : String(Math.round(value * 10) / 10);
@@ -878,6 +1278,11 @@
     localDueInputToEpochMs,
     apiDueAtToLocalInput,
     formatTodoDue,
+    inferTodoTime,
+    describeTodoSchedule,
+    leadMinutesForDue,
+    DEFAULT_INTERVAL_MINUTES,
+    DEFAULT_DUE_LEAD_MINUTES,
     mergeVoiceTranscript,
     formatNumber,
     aqiLevel,

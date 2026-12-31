@@ -19,6 +19,7 @@ const INVOKE_CHANNELS = Object.values(CHANNELS).filter(
   (channel) =>
     channel !== CHANNELS.BACKEND_STATUS_EVENT &&
     channel !== CHANNELS.WINDOW_SHOWN_EVENT &&
+    channel !== CHANNELS.TODO_REMINDER_ACKED_EVENT &&
     channel !== CHANNELS.VOICE_STATE_EVENT &&
     channel !== CHANNELS.SETTINGS_OPEN_EVENT &&
     channel !== CHANNELS.SETTINGS_CLOSE_EVENT,
@@ -36,6 +37,7 @@ function setup(overrides = {}) {
     savePreferences: 0,
     recordClick: 0,
     voiceListen: 0,
+    voiceFinish: 0,
     voiceCancel: 0,
     voiceState: [],
     settings: [],
@@ -130,6 +132,10 @@ function setup(overrides = {}) {
               calls.voiceCancel += 1;
               return overrides.voiceCancelResult !== undefined ? overrides.voiceCancelResult : true;
             },
+            finish: () => {
+              calls.voiceFinish += 1;
+              return overrides.voiceFinishResult !== undefined ? overrides.voiceFinishResult : true;
+            },
           },
     notifyVoiceState: (state) => {
       calls.voiceState.push(state);
@@ -181,13 +187,15 @@ function setup(overrides = {}) {
 test('ipc: 注册全部业务通道，且不含事件推送通道', () => {
   const { ipcMain } = setup();
   const registered = [...ipcMain.handlers.keys()].sort();
-  assert.equal(registered.length, 23);
+  assert.equal(registered.length, 24);
   assert.deepEqual(registered, [...INVOKE_CHANNELS].sort());
   assert.ok(registered.includes(CHANNELS.OPEN_LOGS));
   assert.equal(CHANNELS.OPEN_LOGS, 'app:openLogs');
   assert.ok(registered.includes(CHANNELS.VOICE_START));
+  assert.ok(registered.includes(CHANNELS.VOICE_FINISH));
   assert.ok(registered.includes(CHANNELS.VOICE_CANCEL));
   assert.equal(CHANNELS.VOICE_START, 'voice:start');
+  assert.equal(CHANNELS.VOICE_FINISH, 'voice:finish');
   assert.equal(CHANNELS.VOICE_CANCEL, 'voice:cancel');
   assert.equal(registered.includes(CHANNELS.BACKEND_STATUS_EVENT), false);
   assert.equal(registered.includes(CHANNELS.WINDOW_SHOWN_EVENT), false);
@@ -302,6 +310,13 @@ test('ipc: 待办创建校验（非空、字段白名单、日期合法）', asy
     { text: 'ok', due_at: 20261230 },
     { text: 'ok', due_date: null, due_at: null },
     { text: 'ok', due_date: '2026-12-30', due_at: '2026-12-30T18:00:00+08:00' },
+    { text: 'ok', reminder_mode: null },
+    { text: 'ok', reminder_lead_minutes: -1 },
+    { text: 'ok', reminder_lead_minutes: 1441 },
+    { text: 'ok', reminder_lead_minutes: 1.5 },
+    { text: 'ok', reminder_lead_minutes: '30' },
+    { text: 'ok', reminder_interval_minutes: 14 },
+    { text: 'ok', reminder_interval_minutes: 1441 },
   ];
   for (const input of invalidInputs) {
     const res = await invoke(CHANNELS.TODOS_CREATE, input);
@@ -309,6 +324,57 @@ test('ipc: 待办创建校验（非空、字段白名单、日期合法）', asy
     assert.equal(res.error.code, 'INVALID_REQUEST');
   }
   assert.equal(calls.api.length, before, '非法输入不得触达后端');
+});
+
+test('ipc: 待办创建允许显式 null 提醒字段并原样透传', async () => {
+  const { calls, invoke } = setup();
+
+  const due = await invoke(CHANNELS.TODOS_CREATE, {
+    text: '显式 null 提前提醒',
+    due_at: '2026-12-30T18:00:00.000+08:00',
+    reminder_mode: 'due',
+    reminder_lead_minutes: null,
+  });
+  assert.equal(due.ok, true);
+  assert.deepEqual(calls.api.at(-1), [
+    'createTodo',
+    {
+      text: '显式 null 提前提醒',
+      due_at: '2026-12-30T18:00:00.000+08:00',
+      reminder_mode: 'due',
+      reminder_lead_minutes: null,
+    },
+  ]);
+
+  const interval = await invoke(CHANNELS.TODOS_CREATE, {
+    text: '显式 null 间隔提醒',
+    reminder_mode: 'interval',
+    reminder_interval_minutes: null,
+  });
+  assert.equal(interval.ok, true);
+  assert.deepEqual(calls.api.at(-1), [
+    'createTodo',
+    {
+      text: '显式 null 间隔提醒',
+      reminder_mode: 'interval',
+      reminder_interval_minutes: null,
+    },
+  ]);
+
+  const bothNull = await invoke(CHANNELS.TODOS_CREATE, {
+    text: '两个 null 等价省略',
+    reminder_lead_minutes: null,
+    reminder_interval_minutes: null,
+  });
+  assert.equal(bothNull.ok, true);
+  assert.deepEqual(calls.api.at(-1), [
+    'createTodo',
+    {
+      text: '两个 null 等价省略',
+      reminder_lead_minutes: null,
+      reminder_interval_minutes: null,
+    },
+  ]);
 });
 
 test('ipc: 待办更新校验（ID、空补丁、字段类型与白名单）', async () => {
@@ -569,11 +635,15 @@ test('ipc: 语音键入通道返回统一包络，取消结果布尔归一化，
       data: { text: '整理会议纪要', confidence: 0.8 },
     });
     assert.equal(calls.voiceListen, 1);
+    assert.deepEqual(await invoke(CHANNELS.VOICE_FINISH), { ok: true, data: { finished: true } });
+    assert.equal(calls.voiceFinish, 1);
     assert.deepEqual(await invoke(CHANNELS.VOICE_CANCEL), { ok: true, data: { cancelled: true } });
     assert.equal(calls.voiceCancel, 1);
 
     const notCancelled = setup({ voiceCancelResult: false });
     assert.deepEqual(await notCancelled.invoke(CHANNELS.VOICE_CANCEL), { ok: true, data: { cancelled: false } });
+    const notFinished = setup({ voiceFinishResult: false });
+    assert.deepEqual(await notFinished.invoke(CHANNELS.VOICE_FINISH), { ok: true, data: { finished: false } });
   }
   {
     const { invoke } = setup({
@@ -606,6 +676,7 @@ test('ipc: 语音键入通道返回统一包络，取消结果布尔归一化，
       error: { code: 'VOICE_UNAVAILABLE', message: '语音输入暂不可用，请稍后重试或手动输入' },
     });
     assert.deepEqual(await invoke(CHANNELS.VOICE_CANCEL), { ok: true, data: { cancelled: false } });
+    assert.deepEqual(await invoke(CHANNELS.VOICE_FINISH), { ok: true, data: { finished: false } });
   }
   {
     const { invoke } = setup({
@@ -802,4 +873,15 @@ test('ipc: 校验辅助函数', () => {
   assert.equal(validateTodoPatch({ due_at: null }).value.due_at, null);
   assert.equal(validateTodoPatch({ due_at: null, due_date: null }).error.error.code, 'INVALID_REQUEST');
   assert.equal(Boolean(validateTodoPatch({}).error), true);
+  const reminderCreate = validateCreateTodoInput({
+    text: '预约体检',
+    reminder_mode: 'interval',
+    reminder_interval_minutes: 240,
+  });
+  assert.equal(reminderCreate.value.reminder_mode, 'interval');
+  assert.equal(reminderCreate.value.reminder_interval_minutes, 240);
+  assert.equal(Boolean(validateCreateTodoInput({ text: 'x', reminder_mode: 'sometimes' }).error), true);
+  assert.equal(Boolean(validateCreateTodoInput({ text: 'x', reminder_interval_minutes: 10 }).error), true);
+  assert.equal(validateTodoPatch({ reminder_snooze_minutes: 10 }).value.reminder_snooze_minutes, 10);
+  assert.equal(Boolean(validateTodoPatch({ reminder_snooze_minutes: 0 }).error), true);
 });

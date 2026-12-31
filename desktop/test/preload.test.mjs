@@ -19,6 +19,7 @@ const EXPECTED_API_KEYS = [
   'clearClickHistory',
   'createTodo',
   'deleteTodo',
+  'finishVoiceInput',
   'getBackendStatus',
   'getJob',
   'getLatestBriefing',
@@ -30,6 +31,7 @@ const EXPECTED_API_KEYS = [
   'onBackendStatus',
   'onCloseSettings',
   'onOpenSettings',
+  'onTodoReminderAcknowledged',
   'onVoiceState',
   'onWindowShown',
   'openExternal',
@@ -130,6 +132,7 @@ test('preload: 每个业务方法映射到固定 IPC 通道与参数', async () 
     ['openExternal', ['https://example.com'], [CHANNELS.OPEN_EXTERNAL, 'https://example.com']],
     ['notifyReady', [{ headline: '标题' }], [CHANNELS.NOTIFY_READY, { headline: '标题' }]],
     ['startVoiceInput', [], [CHANNELS.VOICE_START]],
+    ['finishVoiceInput', [], [CHANNELS.VOICE_FINISH]],
     ['cancelVoiceInput', [], [CHANNELS.VOICE_CANCEL]],
     ['getBackendStatus', [], [CHANNELS.BACKEND_STATUS]],
     ['retryBackend', [], [CHANNELS.RETRY_BACKEND]],
@@ -156,6 +159,7 @@ test('preload: 每个业务方法映射到固定 IPC 通道与参数', async () 
     (channel) =>
       channel !== CHANNELS.BACKEND_STATUS_EVENT &&
       channel !== CHANNELS.WINDOW_SHOWN_EVENT &&
+      channel !== CHANNELS.TODO_REMINDER_ACKED_EVENT &&
       channel !== CHANNELS.VOICE_STATE_EVENT &&
       channel !== CHANNELS.SETTINGS_OPEN_EVENT &&
       channel !== CHANNELS.SETTINGS_CLOSE_EVENT,
@@ -199,6 +203,15 @@ test('preload: 状态订阅只监听固定事件、支持取消且回调异常�
   offShown();
   assert.equal(listeners.get(CHANNELS.WINDOW_SHOWN_EVENT).length, 0);
 
+  // onTodoReminderAcknowledged 只监听提醒确认推送，透传仅含 id 的 payload
+  const reminderAckEvents = [];
+  const offReminderAck = api.onTodoReminderAcknowledged((payload) => reminderAckEvents.push(payload));
+  assert.equal(listeners.get(CHANNELS.TODO_REMINDER_ACKED_EVENT).length, 1);
+  listeners.get(CHANNELS.TODO_REMINDER_ACKED_EVENT)[0]({}, { id: 42 });
+  assert.deepEqual(reminderAckEvents, [{ id: 42 }]);
+  offReminderAck();
+  assert.equal(listeners.get(CHANNELS.TODO_REMINDER_ACKED_EVENT).length, 0);
+
   // onVoiceState 只监听 voice:state，透传固定 payload
   const voiceStates = [];
   const offVoice = api.onVoiceState((payload) => voiceStates.push(payload));
@@ -240,6 +253,7 @@ test('preload: 源码不读取令牌/环境变量、不直接联网、不使用 
   }
   assert.ok(usedSubscribe.includes(CHANNELS.BACKEND_STATUS_EVENT));
   assert.ok(usedSubscribe.includes(CHANNELS.WINDOW_SHOWN_EVENT));
+  assert.ok(usedSubscribe.includes(CHANNELS.TODO_REMINDER_ACKED_EVENT));
   assert.ok(usedSubscribe.includes(CHANNELS.VOICE_STATE_EVENT));
   assert.ok(usedSubscribe.includes(CHANNELS.SETTINGS_OPEN_EVENT));
   assert.ok(usedSubscribe.includes(CHANNELS.SETTINGS_CLOSE_EVENT));
@@ -320,6 +334,10 @@ test('main.js: 安全与启动配置符合要求（静态检查）', () => {
   expectPattern(/title: dueMs <= Date\.now\(\) \? '待办已到期' : '待办即将到期'/, '到期/即将到期通知标题');
   expectPattern(/timeZone: 'Asia\/Shanghai'/, '通知正文按 Asia/Shanghai 格式化截止时间');
   expectPattern(/body: `\$\{text\} · 截止 \$\{dueText\}`/, '通知正文仅包含待办文本与截止时间');
+  expectPattern(/todo\.reminder_mode === 'interval'[\s\S]*?title: '待办提醒'/, '间隔提醒使用独立通知文案');
+  expectPattern(/isQuietHoursForSoftReminder\(\)/, '间隔提醒夜间静默');
+  expectPattern(/hour >= 22 \|\| hour < 8/, '静默时段为北京时间 22:00–08:00');
+  expectPattern(/onAcknowledged: \(todo\) => \{[\s\S]*?TODO_REMINDER_ACKED_EVENT/, '提醒成功 ack 后通知渲染进程刷新待办');
   expectPattern(/notification\.on\('click', \(\) => \{\s*showMainWindow\(\);/, '点击通知显示主窗口');
   expectPattern(/app\.on\('before-quit', \(\) => \{[\s\S]*?stopReminderManager\(\);/, 'before-quit 停止提醒轮询');
   expectPattern(/stopReminderManager\(\);[\s\S]*?app\.exit\(code\);/, 'app.exit 前停止提醒轮询');
@@ -462,6 +480,8 @@ test('渲染进程: 不使用 innerHTML 等危险注入方式，HTML 无内联�
   const appSource = fs.readFileSync(path.join(DESKTOP_DIR, 'renderer', 'app.js'), 'utf8');
   assert.equal(/\.innerHTML\s*=|\.outerHTML\s*=|insertAdjacentHTML\s*\(|document\.write\s*\(/.test(appSource), false);
   assert.equal(/\.srcdoc\s*=/.test(appSource), false);
+  assert.match(appSource, /onTodoReminderAcknowledged\(\(\) => scheduleTodoReminderRefresh\(\)\)/);
+  assert.match(appSource, /function scheduleTodoReminderRefresh\(\)/);
   // 渲染进程不直接发起网络请求
   assert.equal(/\bfetch\s*\(|XMLHttpRequest|WebSocket|EventSource/.test(appSource), false);
 
@@ -489,7 +509,9 @@ test('渲染进程: 不使用 innerHTML 等危险注入方式，HTML 无内联�
   assert.match(html, /临近截止时发送系统提醒/);
   assert.ok(appSource.includes('localDueInputToApi('), 'app.js 应通过 format.js 转换截止时间');
   assert.ok(appSource.includes('apiDueAtToLocalInput('), 'app.js 编辑模式应预填截止时间');
-  assert.ok(appSource.includes('formatTodoDue('), 'app.js 应展示 due_at / due_date');
+  assert.ok(appSource.includes('describeTodoSchedule('), 'app.js 应展示提醒策略、下一次提醒时间与模糊到期日期');
+  assert.ok(appSource.includes('inferTodoTime('), 'app.js 应使用本地规则推断待办时间');
+  assert.ok(appSource.includes('todo-snooze'), 'app.js 应提供稍后提醒入口');
   // 语音键入（只做识别录入，不自动创建待办）
   assert.match(html, /id="todo-voice"/);
   assert.match(html, /data-testid="todo-voice"/);

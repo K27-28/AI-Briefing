@@ -8,15 +8,15 @@ import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Repository;
 
 /**
- * Todo persistence. Response columns are {@code id, text, done, due_date, due_at,
- * reminder_at, created_at, updated_at}; {@code reminder_sent_at} is an internal V2 column
- * that is read for reminder bookkeeping but never mapped into the API {@link Todo}.
+ * Todo persistence. Public columns cover deadline, next reminder time and the reminder
+ * policy. {@code reminder_sent_at} is internal bookkeeping (last one-shot delivery time).
  */
 @Repository
 public class TodoRepository {
 
     private static final String COLUMNS =
-            "id, text, done, due_date, due_at, reminder_at, created_at, updated_at";
+            "id, text, done, due_date, due_at, reminder_at, reminder_mode, reminder_lead_minutes, "
+                    + "reminder_interval_minutes, created_at, updated_at";
     private static final String SELECT_COLUMNS = COLUMNS + ", reminder_sent_at";
 
     private final JdbcTemplate jdbc;
@@ -28,12 +28,19 @@ public class TodoRepository {
             rs.getString("due_date"),
             rs.getString("due_at"),
             rs.getString("reminder_at"),
+            rs.getString("reminder_mode"),
+            nullableInt(rs.getObject("reminder_lead_minutes")),
+            nullableInt(rs.getObject("reminder_interval_minutes")),
             rs.getString("created_at"),
             rs.getString("updated_at"),
             rs.getString("reminder_sent_at"));
 
     public TodoRepository(JdbcTemplate jdbc) {
         this.jdbc = jdbc;
+    }
+
+    private static Integer nullableInt(Object value) {
+        return value == null ? null : ((Number) value).intValue();
     }
 
     public List<Todo> findAll() {
@@ -52,32 +59,43 @@ public class TodoRepository {
     }
 
     /**
-     * Pending reminders: not done, reminder_at set and due (inclusive), and not yet
-     * acknowledged/sent. Overdue unacknowledged reminders are included. Sorted by
-     * reminder_at ascending, then id ascending.
+     * Pending reminders. A due-relative reminder fires once until acknowledged; an interval
+     * reminder remains eligible every time its next reminder timestamp arrives. Completed
+     * todos never fire. Overdue unacknowledged reminders are included.
      */
     public List<Todo> findDueReminders(String now) {
         return jdbc.query(
                 "SELECT " + SELECT_COLUMNS + " FROM todos "
-                        + "WHERE done = 0 AND due_at IS NOT NULL AND reminder_at IS NOT NULL "
-                        + "AND reminder_sent_at IS NULL AND reminder_at <= ? "
+                        + "WHERE done = 0 AND reminder_at IS NOT NULL AND reminder_at <= ? "
+                        + "AND ((reminder_mode = 'due' AND reminder_sent_at IS NULL) "
+                        + "OR reminder_mode = 'interval') "
                         + "ORDER BY reminder_at ASC, id ASC",
                 rowMapper, now).stream().map(TodoRow::toTodo).toList();
     }
 
-    /** Legacy insert without timed fields: due_at and reminder_at stay null (no reminder). */
+    /** Legacy insert used by older tests/tools: timed inputs imply a due-relative reminder. */
     public long insert(String text, String dueDate, String now) {
-        return insert(text, dueDate, null, null, now);
+        return insert(text, dueDate, null, null, "none", null, null, now);
     }
 
     public long insert(String text, String dueDate, String dueAt, String reminderAt, String now) {
-        return JdbcSupport.insertAndReturnId(jdbc,
-                "INSERT INTO todos (text, done, due_date, due_at, reminder_at, created_at, updated_at) "
-                        + "VALUES (?, 0, ?, ?, ?, ?, ?)",
-                text, dueDate, dueAt, reminderAt, now, now);
+        boolean timed = dueAt != null && reminderAt != null;
+        return insert(text, dueDate, dueAt, reminderAt, timed ? "due" : "none",
+                timed ? 15 : null, null, now);
     }
 
-    /** Legacy update without due_at fields: leaves due_at/reminder_at/reminder_sent_at untouched. */
+    public long insert(String text, String dueDate, String dueAt, String reminderAt,
+            String reminderMode, Integer reminderLeadMinutes, Integer reminderIntervalMinutes,
+            String now) {
+        return JdbcSupport.insertAndReturnId(jdbc,
+                "INSERT INTO todos (text, done, due_date, due_at, reminder_at, reminder_mode, "
+                        + "reminder_lead_minutes, reminder_interval_minutes, created_at, updated_at) "
+                        + "VALUES (?, 0, ?, ?, ?, ?, ?, ?, ?, ?)",
+                text, dueDate, dueAt, reminderAt, reminderMode, reminderLeadMinutes,
+                reminderIntervalMinutes, now, now);
+    }
+
+    /** Legacy update without timed fields: leaves reminder fields untouched. */
     public int update(long id, String text, boolean done, String dueDate, String updatedAt) {
         return jdbc.update(
                 "UPDATE todos SET text = ?, done = ?, due_date = ?, updated_at = ? WHERE id = ?",
@@ -85,31 +103,51 @@ public class TodoRepository {
     }
 
     /**
-     * Full update. When {@code resetReminder} is true (new or cleared {@code due_at}) the
-     * internal {@code reminder_sent_at} marker is reset to NULL in the same statement.
+     * Full update. When {@code resetReminder} is true the reminder schedule is replaced and
+     * the internal sent marker is reset. Otherwise only content/deadline metadata is written:
+     * a concurrent interval acknowledgement may have advanced {@code reminder_at}, so text or
+     * completion-only patches must not overwrite it from a stale snapshot.
      */
     public int update(long id, String text, boolean done, String dueDate, String dueAt,
-            String reminderAt, boolean resetReminder, String updatedAt) {
+            String reminderAt, String reminderMode, Integer reminderLeadMinutes,
+            Integer reminderIntervalMinutes, boolean resetReminder, String updatedAt) {
         if (resetReminder) {
             return jdbc.update(
                     "UPDATE todos SET text = ?, done = ?, due_date = ?, due_at = ?, reminder_at = ?, "
+                            + "reminder_mode = ?, reminder_lead_minutes = ?, reminder_interval_minutes = ?, "
                             + "reminder_sent_at = NULL, updated_at = ? WHERE id = ?",
-                    text, done ? 1 : 0, dueDate, dueAt, reminderAt, updatedAt, id);
+                    text, done ? 1 : 0, dueDate, dueAt, reminderAt, reminderMode,
+                    reminderLeadMinutes, reminderIntervalMinutes, updatedAt, id);
         }
         return jdbc.update(
-                "UPDATE todos SET text = ?, done = ?, due_date = ?, due_at = ?, reminder_at = ?, "
+                "UPDATE todos SET text = ?, done = ?, due_date = ?, due_at = ?, "
+                        + "reminder_mode = ?, reminder_lead_minutes = ?, reminder_interval_minutes = ?, "
                         + "updated_at = ? WHERE id = ?",
-                text, done ? 1 : 0, dueDate, dueAt, reminderAt, updatedAt, id);
+                text, done ? 1 : 0, dueDate, dueAt, reminderMode,
+                reminderLeadMinutes, reminderIntervalMinutes, updatedAt, id);
     }
 
     /**
-     * Idempotently marks the reminder as sent/acknowledged: the first timestamp is kept
-     * when called repeatedly. Returns the number of matched rows.
+     * Idempotently marks a one-shot reminder as sent/acknowledged.
      */
     public int markReminderSent(long id, String now) {
         return jdbc.update(
-                "UPDATE todos SET reminder_sent_at = COALESCE(reminder_sent_at, ?) WHERE id = ?",
-                now, id);
+                "UPDATE todos SET reminder_sent_at = COALESCE(reminder_sent_at, ?) "
+                        + "WHERE id = ? AND reminder_mode = 'due' AND reminder_at IS NOT NULL "
+                        + "AND reminder_at <= ?",
+                now, id, now);
+    }
+
+    /**
+     * Advances an interval reminder only when its current reminder time is due. Repeated
+     * acks between two reminders are therefore harmless (idempotent).
+     */
+    public int advanceIntervalReminder(long id, String now, String nextReminderAt) {
+        return jdbc.update(
+                "UPDATE todos SET reminder_at = ?, reminder_sent_at = ? "
+                        + "WHERE id = ? AND reminder_mode = 'interval' "
+                        + "AND reminder_at IS NOT NULL AND reminder_at <= ?",
+                nextReminderAt, now, id, now);
     }
 
     public Optional<String> findReminderSentAt(long id) {
@@ -134,12 +172,16 @@ public class TodoRepository {
             String dueDate,
             String dueAt,
             String reminderAt,
+            String reminderMode,
+            Integer reminderLeadMinutes,
+            Integer reminderIntervalMinutes,
             String createdAt,
             String updatedAt,
             String reminderSentAt) {
 
         public Todo toTodo() {
-            return new Todo(id, text, done, dueDate, dueAt, reminderAt, createdAt, updatedAt);
+            return new Todo(id, text, done, dueDate, dueAt, reminderAt, reminderMode,
+                    reminderLeadMinutes, reminderIntervalMinutes, createdAt, updatedAt);
         }
     }
 }

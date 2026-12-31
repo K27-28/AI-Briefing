@@ -111,10 +111,11 @@ class StartupAndPersistenceTest {
             assertEquals(List.of(), ContractFixtures.latestSemanticErrors(envelope.get("data")));
             assertEquals(ContractFixtures.fixture("briefing-latest.ready.json"), envelope);
 
-            // Schema history table exists and has V1 + V2 (timed todos) applied.
+            // Schema history table exists and has V1 + V2 (timed todos) + V3
+            // (reminder modes) applied.
             Integer applied = context.getBean(org.springframework.jdbc.core.JdbcTemplate.class).queryForObject(
                     "SELECT COUNT(*) FROM flyway_schema_history WHERE success = 1", Integer.class);
-            assertEquals(2, applied);
+            assertEquals(3, applied);
         }
     }
 

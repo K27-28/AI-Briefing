@@ -19,6 +19,7 @@ const CHANNELS = Object.freeze({
   TODOS_UPDATE: 'todos:update',
   TODOS_DELETE: 'todos:delete',
   VOICE_START: 'voice:start',
+  VOICE_FINISH: 'voice:finish',
   VOICE_CANCEL: 'voice:cancel',
   OPEN_EXTERNAL: 'shell:openExternal',
   NOTIFY_READY: 'app:notifyReady',
@@ -37,6 +38,7 @@ const CHANNELS = Object.freeze({
   // 主进程 -> 渲染进程的推送通道
   BACKEND_STATUS_EVENT: 'backend:status',
   WINDOW_SHOWN_EVENT: 'app:shown',
+  TODO_REMINDER_ACKED_EVENT: 'todos:reminderAcknowledged',
   VOICE_STATE_EVENT: 'voice:state',
   SETTINGS_OPEN_EVENT: 'settings:open',
   SETTINGS_CLOSE_EVENT: 'settings:close',
@@ -93,12 +95,25 @@ function hasOwn(obj, key) {
   return Object.prototype.hasOwnProperty.call(obj, key);
 }
 
+const REMINDER_MODES = new Set(['none', 'due', 'interval']);
+
+function isValidReminderInteger(value, min, max) {
+  return Number.isInteger(value) && value >= min && value <= max;
+}
+
 function validateCreateTodoInput(input) {
   if (!isPlainObject(input)) {
     return { error: fail('INVALID_REQUEST', '请求格式无效') };
   }
   for (const key of Object.keys(input)) {
-    if (key !== 'text' && key !== 'due_date' && key !== 'due_at') {
+    if (
+      key !== 'text' &&
+      key !== 'due_date' &&
+      key !== 'due_at' &&
+      key !== 'reminder_mode' &&
+      key !== 'reminder_lead_minutes' &&
+      key !== 'reminder_interval_minutes'
+    ) {
       return { error: fail('INVALID_REQUEST', '请求包含不支持的字段') };
     }
   }
@@ -120,6 +135,30 @@ function validateCreateTodoInput(input) {
       return { error: fail('INVALID_REQUEST', '截止时间格式应为 YYYY-MM-DDTHH:mm:ss+08:00') };
     }
     value.due_at = input.due_at;
+  }
+  if (hasOwn(input, 'reminder_mode')) {
+    if (typeof input.reminder_mode !== 'string' || !REMINDER_MODES.has(input.reminder_mode)) {
+      return { error: fail('INVALID_REQUEST', '提醒方式无效') };
+    }
+    value.reminder_mode = input.reminder_mode;
+  }
+  if (hasOwn(input, 'reminder_lead_minutes')) {
+    if (
+      input.reminder_lead_minutes !== null &&
+      !isValidReminderInteger(input.reminder_lead_minutes, 0, 1440)
+    ) {
+      return { error: fail('INVALID_REQUEST', '提前提醒分钟数应为 0–1440 的整数') };
+    }
+    value.reminder_lead_minutes = input.reminder_lead_minutes;
+  }
+  if (hasOwn(input, 'reminder_interval_minutes')) {
+    if (
+      input.reminder_interval_minutes !== null &&
+      !isValidReminderInteger(input.reminder_interval_minutes, 15, 1440)
+    ) {
+      return { error: fail('INVALID_REQUEST', '提醒间隔应为 15–1440 分钟的整数') };
+    }
+    value.reminder_interval_minutes = input.reminder_interval_minutes;
   }
   return { value };
 }
@@ -157,6 +196,29 @@ function validateTodoPatch(patch) {
         return { error: fail('INVALID_REQUEST', '截止时间格式应为 YYYY-MM-DDTHH:mm:ss+08:00') };
       }
       value.due_at = patch.due_at;
+    } else if (key === 'reminder_mode') {
+      if (typeof patch.reminder_mode !== 'string' || !REMINDER_MODES.has(patch.reminder_mode)) {
+        return { error: fail('INVALID_REQUEST', '提醒方式无效') };
+      }
+      value.reminder_mode = patch.reminder_mode;
+    } else if (key === 'reminder_lead_minutes') {
+      if (patch.reminder_lead_minutes !== null && !isValidReminderInteger(patch.reminder_lead_minutes, 0, 1440)) {
+        return { error: fail('INVALID_REQUEST', '提前提醒分钟数应为 0–1440 的整数') };
+      }
+      value.reminder_lead_minutes = patch.reminder_lead_minutes;
+    } else if (key === 'reminder_interval_minutes') {
+      if (
+        patch.reminder_interval_minutes !== null &&
+        !isValidReminderInteger(patch.reminder_interval_minutes, 15, 1440)
+      ) {
+        return { error: fail('INVALID_REQUEST', '提醒间隔应为 15–1440 分钟的整数') };
+      }
+      value.reminder_interval_minutes = patch.reminder_interval_minutes;
+    } else if (key === 'reminder_snooze_minutes') {
+      if (!isValidReminderInteger(patch.reminder_snooze_minutes, 1, 1440)) {
+        return { error: fail('INVALID_REQUEST', '稍后提醒分钟数应为 1–1440 的整数') };
+      }
+      value.reminder_snooze_minutes = patch.reminder_snooze_minutes;
     } else {
       return { error: fail('INVALID_REQUEST', '请求包含不支持的字段') };
     }
@@ -305,6 +367,16 @@ function createIpcHandlers(deps) {
         cancelled = false;
       }
       return ok({ cancelled });
+    },
+
+    [CHANNELS.VOICE_FINISH]: () => {
+      let finished = false;
+      try {
+        finished = Boolean(voice && typeof voice.finish === 'function' && voice.finish());
+      } catch {
+        finished = false;
+      }
+      return ok({ finished });
     },
 
     [CHANNELS.OPEN_EXTERNAL]: async (url) => {

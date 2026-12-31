@@ -49,6 +49,7 @@ const briefingApi = {
 
   // 语音键入（仅录音→文字填入待办输入框，不保存音频、不自动创建待办）
   startVoiceInput: () => invoke('voice:start'),
+  finishVoiceInput: () => invoke('voice:finish'),
   cancelVoiceInput: () => invoke('voice:cancel'),
 
   // 后台状态、重试、日志与窗口
@@ -73,6 +74,8 @@ const briefingApi = {
   onBackendStatus: (callback) => subscribe('backend:status', callback),
   // 主进程推送：窗口重新显示
   onWindowShown: (callback) => subscribe('app:shown', callback),
+  // 主进程推送：提醒成功确认后待办已变化（仅传 id，渲染层重新拉取 todos）
+  onTodoReminderAcknowledged: (callback) => subscribe('todos:reminderAcknowledged', callback),
   // 主进程推送：语音识别就绪（{ state: 'listening' }），仅表示麦克风已开始录音
   onVoiceState: (callback) => subscribe('voice:state', callback),
   // 主进程推送：托盘“设置…”打开设置面板

@@ -31,7 +31,11 @@ const READY_EVENT_MARKER = '{"event":"ready"}';
 function defaultCreateTempWav() {
   // 目录名带主进程 PID：下次启动时可就地区分死亡进程遗留与仍存活实例的临时目录。
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), `${TEMP_PREFIX}${process.pid}-`));
-  return { dir, wavPath: path.join(dir, 'audio.wav') };
+  return {
+    dir,
+    wavPath: path.join(dir, 'audio.wav'),
+    finishFlagPath: path.join(dir, 'finish.flag'),
+  };
 }
 
 function defaultIsProcessAlive(pid) {
@@ -260,7 +264,7 @@ class VoiceInputManager {
    * @param {Function} [options.spawn]
    * @param {object} [options.fs]
    * @param {{warn?: Function}|null} [options.logger]
-   * @param {() => {dir: string, wavPath: string}} [options.createTempWav]
+   * @param {() => {dir: string, wavPath: string, finishFlagPath?: string}} [options.createTempWav]
    * @param {(dir: string) => boolean} [options.removeTempWav]
    * @param {number[]} [options.tempRetryDelaysMs]  临时目录清理失败后的退避序列（默认 [2000, 4000, 8000]）
    * @param {string|null} [options.taskkillPath]     System32 下 taskkill.exe 绝对路径（用于终止子进程树）
@@ -449,6 +453,10 @@ class VoiceInputManager {
     if (!temp || typeof temp.dir !== 'string' || typeof temp.wavPath !== 'string' || !temp.dir) {
       return Promise.resolve(failure('VOICE_FAILED'));
     }
+    const finishFlagPath =
+      typeof temp.finishFlagPath === 'string' && temp.finishFlagPath
+        ? temp.finishFlagPath
+        : path.join(temp.dir, 'finish.flag');
 
     return new Promise((resolve) => {
       let child;
@@ -467,6 +475,8 @@ class VoiceInputManager {
             this.engineDir,
             '-TempWavPath',
             temp.wavPath,
+            '-FinishFlagPath',
+            finishFlagPath,
           ],
           { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: this.childEnv },
         );
@@ -489,6 +499,8 @@ class VoiceInputManager {
         timer: null,
         finish: null,
         tempDir: temp.dir,
+        finishFlagPath,
+        finishRequested: false,
         tempCleaned: false,
         tempRetryChainStarted: false,
         tempRetryIndex: 0,
@@ -583,7 +595,27 @@ class VoiceInputManager {
   }
 
   /**
-   * 取消/停止当前识别会话。若没有进行中的会话返回 false。
+   * 请求结束当前录音，但保留已经录下的声音并继续识别。
+   * 通过一次性会话目录中的哨兵文件通知 PowerShell 录音循环；重复请求幂等。
+   * @returns {boolean} 当前有可结束的会话时返回 true
+   */
+  finish() {
+    const active = this._active;
+    if (!active || active.settled) return false;
+    if (active.finishRequested) return true;
+    try {
+      if (!active.finishFlagPath || typeof this.fs.writeFileSync !== 'function') return false;
+      this.fs.writeFileSync(active.finishFlagPath, 'finish', 'utf8');
+      active.finishRequested = true;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * 取消当前识别会话并丢弃录音（不计入“结束录音并识别”，后者用 finish()）。
+   * 若没有进行中的会话返回 false。
    * @returns {boolean}
    */
   cancel() {

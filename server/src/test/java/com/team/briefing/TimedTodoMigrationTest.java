@@ -52,23 +52,24 @@ class TimedTodoMigrationTest {
                         + "'2026-12-29T09:00:00+08:00')");
             }
 
-            // 2) Start the application migrations again: V1 is skipped, V2 is applied.
+            // 2) Start the application migrations again: V1 is skipped, V2 and V3 are applied.
             MigrateResult result = Flyway.configure()
                     .dataSource(url, null, null)
                     .locations("classpath:db/migration")
                     .load()
                     .migrate();
-            assertEquals(1, result.migrationsExecuted);
+            assertEquals(2, result.migrationsExecuted);
 
             // 3) Columns are appended after the V1 layout in V2 order; pending index exists.
             assertEquals(List.of("id", "text", "done", "due_date", "created_at", "updated_at",
-                    "due_at", "reminder_at", "reminder_sent_at"), columns(url, "todos"));
+                    "due_at", "reminder_at", "reminder_sent_at", "reminder_mode",
+                    "reminder_lead_minutes", "reminder_interval_minutes"), columns(url, "todos"));
             assertTrue(indexNames(url, "todos").contains("idx_todos_reminders_pending"));
             assertTrue(indexNames(url, "todos").contains("idx_todos_due_date"));
 
             Integer applied = new JdbcTemplate(new DriverManagerDataSource(url))
                     .queryForObject("SELECT COUNT(*) FROM flyway_schema_history WHERE success = 1", Integer.class);
-            assertEquals(2, applied);
+            assertEquals(3, applied);
 
             // 4) Legacy rows are readable through the repository with null timed fields and
             //    never show up as due reminders.
@@ -81,6 +82,7 @@ class TimedTodoMigrationTest {
             assertEquals("2026-12-29", legacy.dueDate());
             assertNull(legacy.dueAt());
             assertNull(legacy.reminderAt());
+            assertEquals("none", legacy.reminderMode());
             assertEquals("2026-12-29T08:00:00+08:00", legacy.createdAt());
             assertEquals("2026-12-29T08:00:00+08:00", legacy.updatedAt());
             assertTrue(todos.get(1).done());
@@ -97,6 +99,85 @@ class TimedTodoMigrationTest {
             Optional<TodoRepository.TodoRow> row = repository.findRowById(timedId);
             assertTrue(row.isPresent());
             assertEquals("2026-12-30T10:16:00.000+08:00", row.get().reminderSentAt());
+            assertEquals("due", row.get().reminderMode());
+        } finally {
+            ContractFixtures.deleteRecursively(dir);
+        }
+    }
+
+    @Test
+    void v3BackfillsExistingV2TimedRowsAndPreservesTheirEffectiveLead() throws Exception {
+        Path dir = Files.createTempDirectory("briefing-migration-v2-to-v3-");
+        Path db = dir.resolve("v2-timed.db");
+        String url = "jdbc:sqlite:" + db.toAbsolutePath().toString().replace('\\', '/');
+        try {
+            Flyway.configure()
+                    .dataSource(url, null, null)
+                    .locations("classpath:db/migration")
+                    .target("2")
+                    .load()
+                    .migrate();
+            try (Connection connection = DriverManager.getConnection(url);
+                    Statement statement = connection.createStatement()) {
+                // A V2 pending reminder with a 45-minute lead (non-default setting).
+                statement.executeUpdate("INSERT INTO todos (text, done, due_date, due_at, reminder_at, "
+                        + "reminder_sent_at, created_at, updated_at) VALUES ('V2 待确认', 0, '2026-12-30', "
+                        + "'2026-12-30T10:45:00.000+08:00', '2026-12-30T10:00:00.000+08:00', NULL, "
+                        + "'2026-12-29T09:00:00.000+08:00', '2026-12-29T09:00:00.000+08:00')");
+                // An already acknowledged reminder must stay acknowledged after backfill.
+                statement.executeUpdate("INSERT INTO todos (text, done, due_date, due_at, reminder_at, "
+                        + "reminder_sent_at, created_at, updated_at) VALUES ('V2 已确认', 0, '2026-12-30', "
+                        + "'2026-12-30T10:30:00.000+08:00', '2026-12-30T10:15:00.000+08:00', "
+                        + "'2026-12-30T10:16:00.000+08:00', '2026-12-29T09:00:00.000+08:00', "
+                        + "'2026-12-29T09:00:00.000+08:00')");
+                // A legacy date-only row stays as no reminder.
+                statement.executeUpdate("INSERT INTO todos (text, done, due_date, created_at, updated_at) "
+                        + "VALUES ('V2 只有日期', 0, '2026-12-31', '2026-12-29T09:00:00.000+08:00', "
+                        + "'2026-12-29T09:00:00.000+08:00')");
+            }
+
+            MigrateResult result = Flyway.configure()
+                    .dataSource(url, null, null)
+                    .locations("classpath:db/migration")
+                    .load()
+                    .migrate();
+            assertEquals(1, result.migrationsExecuted);
+            assertTrue(indexNames(url, "todos").contains("idx_todos_reminders_v3_pending"));
+
+            JdbcTemplate jdbc = new JdbcTemplate(new DriverManagerDataSource(url));
+            assertEquals(3, jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM flyway_schema_history WHERE success = 1", Integer.class));
+            TodoRepository repository = new TodoRepository(jdbc);
+
+            Todo pending = repository.findAll().stream()
+                    .filter(todo -> "V2 待确认".equals(todo.text())).findFirst().orElseThrow();
+            TodoRepository.TodoRow pendingRow = repository.findRowById(pending.id()).orElseThrow();
+            assertEquals("due", pending.reminderMode());
+            assertEquals(45, pending.reminderLeadMinutes());
+            assertNull(pending.reminderIntervalMinutes());
+            assertEquals("2026-12-30T10:00:00.000+08:00", pending.reminderAt());
+            assertNull(pendingRow.reminderSentAt());
+
+            Todo acknowledged = repository.findAll().stream()
+                    .filter(todo -> "V2 已确认".equals(todo.text())).findFirst().orElseThrow();
+            TodoRepository.TodoRow acknowledgedRow = repository.findRowById(acknowledged.id()).orElseThrow();
+            assertEquals("due", acknowledged.reminderMode());
+            assertEquals(15, acknowledged.reminderLeadMinutes());
+            assertEquals("2026-12-30T10:16:00.000+08:00", acknowledgedRow.reminderSentAt());
+
+            Todo dateOnly = repository.findAll().stream()
+                    .filter(todo -> "V2 只有日期".equals(todo.text())).findFirst().orElseThrow();
+            assertEquals("none", dateOnly.reminderMode());
+            assertNull(dateOnly.reminderLeadMinutes());
+            assertNull(dateOnly.reminderIntervalMinutes());
+            assertNull(dateOnly.reminderAt());
+
+            // Only the pending V2 reminder is due; backfill did not reset the acknowledged row.
+            assertEquals(List.of(pending.id()), repository.findDueReminders(
+                    "2026-12-30T10:00:00.000+08:00").stream().map(Todo::id).toList());
+            // The still-unacknowledged pending row remains due; the acknowledged one does not.
+            assertEquals(List.of(pending.id()), repository.findDueReminders(
+                    "2026-12-30T10:20:00.000+08:00").stream().map(Todo::id).toList());
         } finally {
             ContractFixtures.deleteRecursively(dir);
         }
