@@ -3043,6 +3043,21 @@ button {
   }
 }
 
+.settings-effect-hint {
+  margin: 4px 0 10px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--color-text-muted);
+}
+
+.settings-mode-effective {
+  margin: 10px 0 4px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--color-text);
+  font-weight: var(--font-weight-medium);
+}
+
 /* ---------------------------------------------------------------------------
  * 15. 减少动态效果
  * ------------------------------------------------------------------------- */

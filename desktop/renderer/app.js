@@ -509,6 +509,16 @@
       timeoutMs: typeof sourcesRaw.timeoutMs === 'string' ? sourcesRaw.timeoutMs : 'default',
       apiKey: typeof sourcesRaw.apiKey === 'string' ? sourcesRaw.apiKey : 'none',
     };
+    const offlineSettingRaw = aiRaw.offlineSetting && typeof aiRaw.offlineSetting === 'object' ? aiRaw.offlineSetting : {};
+    const offlineSource = ['env', 'settings', 'default'].includes(offlineSettingRaw.source)
+      ? offlineSettingRaw.source
+      : 'default';
+    const offlineSetting = {
+      stored: typeof offlineSettingRaw.stored === 'boolean' ? offlineSettingRaw.stored : aiRaw.offline !== false,
+      effective: typeof offlineSettingRaw.effective === 'boolean' ? offlineSettingRaw.effective : aiRaw.offline !== false,
+      source: offlineSource,
+      envOverride: offlineSettingRaw.envOverride === true || offlineSource === 'env',
+    };
     const apiKeyRaw = aiRaw.apiKey && typeof aiRaw.apiKey === 'object' ? aiRaw.apiKey : {};
     const keyStates = ['none', 'saved', 'undecryptable', 'unavailable'];
     const apiKey = {
@@ -535,6 +545,7 @@
         overrides,
         apiKey,
         offline: aiRaw.offline === true,
+        offlineSetting,
         externalBackend: aiRaw.externalBackend === true,
         settingsExists: aiRaw.settingsExists === true,
         settingsWarning:
@@ -554,9 +565,11 @@
     if (topics.length === 0) topics = normalizeTopicSelection(DEFAULT_SETTINGS_TOPICS, catalog);
     if (topics.length === 0) topics = catalog.map((topic) => topic.id);
     const stored = view.ai.stored;
+    const offlineSetting = view.ai.offlineSetting || { stored: view.ai.offline !== false };
     return {
       topics,
       clickPersonalization: view.preferences.clickPersonalization === true,
+      offline: offlineSetting.stored !== false,
       enabled: stored.enabled === true,
       baseUrl: stored.baseUrl,
       model: stored.model,
@@ -568,6 +581,7 @@
     return {
       topics: new Set(baseline.topics),
       clickPersonalization: baseline.clickPersonalization,
+      offline: baseline.offline !== false,
       enabled: baseline.enabled,
       baseUrl: baseline.baseUrl,
       model: baseline.model,
@@ -881,15 +895,43 @@
     );
     els.settingsAiEnabled.checked = Boolean(draft.enabled);
     els.settingsAiEnabled.setAttribute('aria-checked', draft.enabled ? 'true' : 'false');
+    els.settingsOnlineMode.checked = draft.offline !== true;
+    els.settingsOnlineMode.setAttribute('aria-checked', draft.offline !== true ? 'true' : 'false');
     els.settingsAiBaseUrl.value = draft.baseUrl;
     els.settingsAiModel.value = draft.model;
     els.settingsAiTimeout.value = draft.timeout;
+  }
+
+  function renderSettingsModeStatus() {
+    const s = state.settings;
+    if (!s.view) return;
+    const ai = s.view.ai;
+    const setting =
+      ai.offlineSetting && typeof ai.offlineSetting === 'object'
+        ? ai.offlineSetting
+        : { stored: ai.offline !== false, effective: ai.offline !== false, source: 'default', envOverride: false };
+    const effectiveLabel = setting.effective ? '离线模式' : '在线模式';
+    const sourceLabel = setting.envOverride
+      ? '由环境变量 BRIEFING_OFFLINE 覆盖'
+      : setting.source === 'settings'
+        ? '来自设置页保存值'
+        : '使用默认值';
+    els.settingsModeEffective.textContent = `当前生效：${effectiveLabel}（${sourceLabel}）`;
+    if (setting.envOverride) {
+      els.settingsOnlineModeOverride.textContent =
+        `当前由环境变量 BRIEFING_OFFLINE 覆盖（生效值：${effectiveLabel}）；设置页修改在移除该环境变量前不生效`;
+      show(els.settingsOnlineModeOverride, true);
+    } else {
+      els.settingsOnlineModeOverride.textContent = '';
+      show(els.settingsOnlineModeOverride, false);
+    }
   }
 
   function renderSettingsMeta() {
     if (!state.settings.view) return;
     renderSettingsNotices();
     renderSettingsOverrides();
+    renderSettingsModeStatus();
     renderSettingsEndpointPreview();
     renderSettingsKeyStatus();
     renderSettingsClickStats();
@@ -974,6 +1016,11 @@
     els.settingsClickPersonalization.setAttribute('aria-checked', 'false');
     els.settingsAiEnabled.checked = false;
     els.settingsAiEnabled.setAttribute('aria-checked', 'false');
+    els.settingsOnlineMode.checked = false;
+    els.settingsOnlineMode.setAttribute('aria-checked', 'false');
+    els.settingsOnlineModeOverride.textContent = '';
+    show(els.settingsOnlineModeOverride, false);
+    els.settingsModeEffective.textContent = '';
     clearSettingsFieldErrors();
     clearSettingsSaveError();
     setClearHistoryError('');
@@ -1118,6 +1165,7 @@
     const d = s.draft;
     const b = s.baseline;
     if (d.clickPersonalization !== b.clickPersonalization) return true;
+    if (d.offline !== b.offline) return true;
     if (d.enabled !== b.enabled) return true;
     if (d.keyAction !== 'keep') return true;
     if (els.settingsAiKey.value !== '') return true;
@@ -1703,6 +1751,8 @@
         syncPreferencesFromView(view);
       }
       if (parts.settings === true) {
+        s.baseline.offline = nextBaseline.offline;
+        s.draft.offline = nextBaseline.offline;
         s.baseline.enabled = nextBaseline.enabled;
         s.baseline.baseUrl = nextBaseline.baseUrl;
         s.baseline.model = nextBaseline.model;
@@ -1795,6 +1845,7 @@
         topics,
         clickPersonalization: Boolean(draft.clickPersonalization),
       },
+      mode: { offline: Boolean(draft.offline) },
       ai: {
         enabled: Boolean(draft.enabled),
         baseUrl: baseRes.value,
@@ -3289,6 +3340,9 @@
     els.settingsAiEnvWarningText = byId('settings-ai-env-warning-text');
     els.settingsAiEnabled = byId('settings-ai-enabled');
     els.settingsAiEnabledOverride = byId('settings-ai-enabled-override');
+    els.settingsOnlineMode = byId('settings-online-mode');
+    els.settingsOnlineModeOverride = byId('settings-online-mode-override');
+    els.settingsModeEffective = byId('settings-mode-effective');
     els.settingsAiBaseUrl = byId('settings-ai-base-url');
     els.settingsAiBaseUrlError = byId('settings-ai-base-url-error');
     els.settingsAiBaseUrlOverride = byId('settings-ai-base-url-override');
@@ -3441,6 +3495,13 @@
       if (!s.draft) return;
       s.draft.enabled = els.settingsAiEnabled.checked;
       els.settingsAiEnabled.setAttribute('aria-checked', s.draft.enabled ? 'true' : 'false');
+      clearSettingsSaveError();
+    });
+    els.settingsOnlineMode.addEventListener('change', () => {
+      const s = state.settings;
+      if (!s.draft) return;
+      s.draft.offline = !els.settingsOnlineMode.checked;
+      els.settingsOnlineMode.setAttribute('aria-checked', els.settingsOnlineMode.checked ? 'true' : 'false');
       clearSettingsSaveError();
     });
     els.settingsAiBaseUrl.addEventListener('input', () => {

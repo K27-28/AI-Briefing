@@ -66,10 +66,22 @@ function collectFiles(dir) {
 function makeHarness(options = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'briefing-settings-service-'));
   const env = { ...(options.env || {}) };
+  // 兼容既有用例：显式指定 offline 时通过环境变量 BRIEFING_OFFLINE 模拟部署模式（高优先级）。
+  if (options.offline !== undefined && env.BRIEFING_OFFLINE === undefined) {
+    env.BRIEFING_OFFLINE = options.offline ? 'true' : 'false';
+  }
   const prefs = new PreferencesStore(dir);
   const safeStorage = options.safeStorage === undefined ? makeSafeStorage() : options.safeStorage;
   const ai = new AiSettingsStore(dir, { safeStorage });
-  const calls = { retry: 0, retryArgs: [], testAi: [], logs: [], panelOpen: [], envAtRetry: null };
+  const calls = {
+    retry: 0,
+    retryArgs: [],
+    testAi: [],
+    logs: [],
+    panelOpen: [],
+    envAtRetry: null,
+    offlineAtRetry: null,
+  };
   const backend =
     options.backend !== undefined
       ? options.backend
@@ -105,7 +117,6 @@ function makeHarness(options = {}) {
     aiSettingsStore: ai,
     getPreferencesView: () => prefs.read(),
     getEnv: () => env,
-    isOffline: () => (options.offline === undefined ? true : Boolean(options.offline)),
     isExternal: () => Boolean(options.external),
     getApi: () => api,
     getBackend: () => backend,
@@ -119,6 +130,7 @@ function makeHarness(options = {}) {
     backend.retry = async (...args) => {
       calls.retryArgs.push(args);
       calls.envAtRetry = service.getChildLlmEnv();
+      calls.offlineAtRetry = service.isOfflineEffective();
       return originalRetry(...args);
     };
   }
@@ -196,6 +208,12 @@ test('settings-service: 默认视图脱敏且反映默认值/点击个性化开�
       envKeyName: null,
     });
     assert.equal(view.ai.offline, true);
+    assert.deepEqual(view.ai.offlineSetting, {
+      stored: true,
+      effective: true,
+      source: 'default',
+      envOverride: false,
+    });
     assert.equal(view.ai.externalBackend, false);
     assert.equal(view.ai.settingsExists, false);
     assert.equal(view.ai.settingsWarning, null);
@@ -337,7 +355,8 @@ test('settings-service: 离线保存写入偏好/settings/密文且明文 Key �
     assert.equal(res.data.aiChanged, true);
     assert.equal(res.data.aiBlocked, false);
     assert.equal(res.data.apply.state, 'deferred-offline');
-    assert.match(res.data.apply.message, /BRIEFING_OFFLINE=false/);
+    assert.match(res.data.apply.message, /当前离线模式/);
+    assert.match(res.data.apply.message, /开启在线模式/);
     assert.equal(h.calls.retry, 0, '离线模式不应重启后端');
     assert.equal(JSON.stringify(res).includes(key), false);
 
@@ -541,7 +560,7 @@ test('settings-service: 生成任务进行中时跳过 AI 保存/重启，但内
     assert.equal(res.data.aiChanged, false);
     assert.equal(res.data.aiBlocked, true);
     assert.equal(res.data.apply.state, 'blocked-generating');
-    assert.equal(res.data.apply.message, '正在生成简报，请稍后再保存 AI 设置');
+    assert.equal(res.data.apply.message, '正在生成简报，请稍后再保存需重启本地服务的设置');
     assert.equal(h.calls.retry, 0);
     assert.deepEqual(h.prefs.read().topics, ['science', 'life']);
     assert.equal(fs.existsSync(path.join(h.dir, 'settings.json')), false, '被阻止时不应写 AI 设置');
@@ -952,6 +971,194 @@ test('settings-service: 测试连接合并草稿/有效 Key/超时，校验失�
       assert.deepEqual(h.calls.panelOpen, [false, true]);
       assert.equal(h.service.setPanelOpen('yes').error.code, 'INVALID_REQUEST');
       assert.equal(h.service.setPanelOpen(true).data.open, true);
+    } finally {
+      h.cleanup();
+    }
+  }
+});
+
+test('settings-service: 运行模式保存后按需强制重启本地服务，再次保存相同模式不重启', async () => {
+  const h = makeHarness();
+  try {
+    assert.equal(h.service.isOfflineEffective(), true);
+    assert.equal(h.service.getChildLlmEnv().BRIEFING_LLM_MODEL, DEFAULT_MODEL);
+
+    const online = await h.service.save(validSaveInput({ mode: { offline: false } }));
+    assert.equal(online.ok, true, JSON.stringify(online));
+    assert.equal(online.data.modeChanged, true);
+    assert.equal(online.data.aiChanged, false);
+    assert.equal(online.data.apply.state, 'restarted');
+    assert.equal(online.data.apply.message, '设置已保存并生效');
+    assert.equal(h.calls.retry, 1, '切换在线应重启本地服务');
+    assert.deepEqual(h.calls.retryArgs[0][0], { force: true });
+    assert.equal(h.calls.offlineAtRetry, false, '重启时已按新设置注入在线模式');
+    assert.equal(online.data.view.ai.offline, false);
+    assert.deepEqual(online.data.view.ai.offlineSetting, {
+      stored: false,
+      effective: false,
+      source: 'settings',
+      envOverride: false,
+    });
+    const onDisk = JSON.parse(fs.readFileSync(path.join(h.dir, 'settings.json'), 'utf8'));
+    assert.equal(onDisk.offline, false);
+    assert.equal(h.service.isOfflineEffective(), false);
+
+    // 相同模式再次保存：不重启
+    const same = await h.service.save(validSaveInput({ mode: { offline: false } }));
+    assert.equal(same.ok, true, JSON.stringify(same));
+    assert.equal(same.data.modeChanged, false);
+    assert.equal(same.data.apply.state, 'unchanged');
+    assert.equal(h.calls.retry, 1);
+
+    // 切回离线：同样强制重启并注入 BRIEFING_OFFLINE=true
+    const offline = await h.service.save(validSaveInput({ mode: { offline: true } }));
+    assert.equal(offline.ok, true, JSON.stringify(offline));
+    assert.equal(offline.data.modeChanged, true);
+    assert.equal(offline.data.apply.state, 'restarted');
+    assert.equal(h.calls.retry, 2);
+    assert.deepEqual(h.calls.retryArgs[1][0], { force: true });
+    assert.equal(h.calls.offlineAtRetry, true);
+    assert.equal(offline.data.view.ai.offline, true);
+    assert.deepEqual(offline.data.view.ai.offlineSetting, {
+      stored: true,
+      effective: true,
+      source: 'settings',
+      envOverride: false,
+    });
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('settings-service: 环境变量 BRIEFING_OFFLINE 优先于设置页运行模式且不触发重启', async () => {
+  const h = makeHarness({ env: { BRIEFING_OFFLINE: 'false' } });
+  try {
+    assert.equal(h.service.isOfflineEffective(), false);
+    const before = h.service.getView().data;
+    assert.equal(before.ai.offline, false);
+    assert.deepEqual(before.ai.offlineSetting, {
+      stored: true,
+      effective: false,
+      source: 'env',
+      envOverride: true,
+    });
+
+    const res = await h.service.save(validSaveInput({ mode: { offline: true } }));
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.equal(res.data.modeChanged, false, '环境变量覆盖下模式未变化，不应重启');
+    assert.equal(res.data.apply.state, 'unchanged');
+    assert.equal(h.calls.retry, 0);
+    const onDisk = JSON.parse(fs.readFileSync(path.join(h.dir, 'settings.json'), 'utf8'));
+    assert.equal(onDisk.offline, true, '设置页偏好仍可保存，但受环境变量覆盖不生效');
+    assert.equal(res.data.view.ai.offline, false);
+    assert.deepEqual(res.data.view.ai.offlineSetting, {
+      stored: true,
+      effective: false,
+      source: 'env',
+      envOverride: true,
+    });
+
+    // 仅非 false 的非空值表示离线
+    h.env.BRIEFING_OFFLINE = '0';
+    assert.equal(h.service.isOfflineEffective(), true);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('settings-service: 运行模式切换在生成中/竞态/外部后端与非法入参时的处理', async () => {
+  // 生成中：阻止模式保存与重启，偏好仍保存
+  {
+    const h = makeHarness({ generating: true });
+    try {
+      const res = await h.service.save(
+        validSaveInput({
+          preferences: { topics: ['ai', 'finance'], clickPersonalization: false },
+          mode: { offline: false },
+        }),
+      );
+      assert.equal(res.ok, true, JSON.stringify(res));
+      assert.equal(res.data.apply.state, 'blocked-generating');
+      assert.equal(res.data.aiBlocked, true);
+      assert.equal(res.data.savedParts.preferences, true);
+      assert.equal(res.data.savedParts.settings, false);
+      assert.equal(h.calls.retry, 0);
+      assert.equal(fs.existsSync(path.join(h.dir, 'settings.json')), false);
+      const prefs = JSON.parse(fs.readFileSync(path.join(h.dir, 'preferences.json'), 'utf8'));
+      assert.deepEqual(prefs.topics, ['ai', 'finance']);
+      assert.equal(res.data.view.ai.offline, true);
+    } finally {
+      h.cleanup();
+    }
+  }
+  // 离线模式下生成中保存 AI 配置：不重启，无需阻止（仅保存并在切到在线后生效）
+  {
+    const h = makeHarness({ generating: true });
+    try {
+      const res = await h.service.save(
+        validSaveInput({
+          ai: {
+            enabled: true,
+            baseUrl: 'https://api.deepseek.com',
+            model: 'deepseek-reasoner',
+            timeoutMs: 20000,
+            apiKeyAction: 'replace',
+            apiKey: 'sk-offline-generating-001',
+          },
+        }),
+      );
+      assert.equal(res.ok, true, JSON.stringify(res));
+      assert.equal(res.data.aiBlocked, false);
+      assert.equal(res.data.aiChanged, true);
+      assert.equal(res.data.apply.state, 'deferred-offline');
+      assert.equal(h.calls.retry, 0);
+      const onDisk = JSON.parse(fs.readFileSync(path.join(h.dir, 'settings.json'), 'utf8'));
+      assert.equal(onDisk.llm.model, 'deepseek-reasoner');
+    } finally {
+      h.cleanup();
+    }
+  }
+  // 写入后、重启前出现生成任务：不重启并明确提示
+  {
+    const h = makeHarness({ generatingSequence: ['succeeded', 'running'] });
+    try {
+      const res = await h.service.save(validSaveInput({ mode: { offline: false } }));
+      assert.equal(res.ok, true, JSON.stringify(res));
+      assert.equal(res.data.modeChanged, true);
+      assert.equal(res.data.apply.state, 'failed');
+      assert.match(res.data.apply.message, /正在生成简报，未重启本地服务/);
+      assert.equal(h.calls.retry, 0);
+      const onDisk = JSON.parse(fs.readFileSync(path.join(h.dir, 'settings.json'), 'utf8'));
+      assert.equal(onDisk.offline, false);
+    } finally {
+      h.cleanup();
+    }
+  }
+  // 外部后端：模式变化只保存并提示，不重启
+  {
+    const h = makeHarness({ external: true });
+    try {
+      const res = await h.service.save(validSaveInput({ mode: { offline: false } }));
+      assert.equal(res.ok, true, JSON.stringify(res));
+      assert.equal(res.data.modeChanged, true);
+      assert.equal(res.data.apply.state, 'external-not-applied');
+      assert.match(res.data.apply.message, /外部后端模式/);
+      assert.equal(h.calls.retry, 0);
+    } finally {
+      h.cleanup();
+    }
+  }
+  // 严格入参校验
+  {
+    const h = makeHarness();
+    try {
+      for (const mode of [null, {}, { offline: 'false' }, { offline: false, extra: 1 }]) {
+        const res = await h.service.save(validSaveInput({ mode }));
+        assert.equal(res.ok, false, JSON.stringify(mode));
+        assert.equal(res.error.code, 'INVALID_REQUEST', JSON.stringify(mode));
+      }
+      assert.equal(h.calls.retry, 0);
+      assert.equal(fs.existsSync(path.join(h.dir, 'settings.json')), false);
     } finally {
       h.cleanup();
     }
