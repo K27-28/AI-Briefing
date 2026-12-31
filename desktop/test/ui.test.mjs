@@ -484,3 +484,52 @@ test('设置页：环境变量警告、字段来源/生效值提示、部分保�
   assert.match(modeCss, /\.settings-mode-effective\s*\{[^}]*font-weight:\s*var\(--weight-medium\)/s);
   assert.equal(modeCss.includes('var(--font-weight-medium)'), false, '不得引用不存在的字体权重变量');
 });
+
+test('UI: 外部后端不声称桌面端推算模式生效，后端停止时提示重启且隐藏离线提示', () => {
+  const html = fs.readFileSync(path.resolve(__dirname, '..', 'renderer', 'index.html'), 'utf8');
+  const app = fs.readFileSync(path.resolve(__dirname, '..', 'renderer', 'app.js'), 'utf8');
+  const format = fs.readFileSync(path.resolve(__dirname, '..', 'renderer', 'format.js'), 'utf8');
+  const modeFn = /function renderSettingsModeStatus\(\)[\s\S]*?\r?\n  \}\r?\n/.exec(app)?.[0] || '';
+  assert.ok(modeFn, '缺少 renderSettingsModeStatus');
+
+  // 外部后端：不显示“当前生效：离线/在线模式”，明确仅保存本机偏好并自行重启外部服务
+  assert.ok(
+    modeFn.includes(
+      '当前为外部后端模式：桌面端不管理其运行模式，以下开关仅保存本机偏好，修改后需自行重启外部服务生效',
+    ),
+    '外部后端运行模式需明确不代表外部服务实际模式',
+  );
+  assert.ok(modeFn.includes("const external = ai.externalBackend === true || setting.externalBackend === true;"));
+  assert.ok(modeFn.includes('if (external) {'));
+  assert.ok(
+    modeFn.indexOf('if (external) {') < modeFn.indexOf('当前生效：${effectiveLabel}'),
+    '外部后端分支必须在“当前生效”文案之前返回',
+  );
+  assert.match(
+    modeFn,
+    /if \(external\) \{[\s\S]*?settingsOnlineModeOverride[\s\S]*?show\(els\.settingsOnlineModeOverride, false\);[\s\S]*?return;/,
+    '外部后端不得显示桌面端推算的环境变量覆盖生效值',
+  );
+  assert.ok(
+    app.includes('ai.externalBackend !== true') &&
+      app.includes('F.formatOfflineNoticeText(ai)') &&
+      app.includes('settingsExternalNotice'),
+    '外部后端隐藏离线提示并保留外部后端提示',
+  );
+  assert.ok(format.includes("if (external) return '';"), 'formatOfflineNoticeText 外部后端应返回空串');
+  assert.ok(
+    format.includes('本地服务未运行：AI 摘要仅在线采集时调用；设置已保存，请重新保存设置重试重启本地服务。'),
+    '后端停止时离线提示不得再断言当前离线模式',
+  );
+
+  // 后端停止/重启失败：模式状态改为提示本地服务未运行并需重新保存重试重启
+  assert.ok(modeFn.includes('setting.backendStopped === true'));
+  assert.ok(modeFn.includes('本地服务未运行'));
+  assert.ok(modeFn.includes('尚未重启生效；请重新保存设置重试重启本地服务'));
+  const sanitizeFn = /function sanitizeSettingsView\(raw\)[\s\S]*?\r?\n  \}\r?\n/.exec(app)?.[0] || '';
+  assert.ok(sanitizeFn.includes('backendStopped'));
+  assert.ok(sanitizeFn.includes('effectiveKnown'));
+  assert.ok(sanitizeFn.includes('externalBackend'));
+  assert.ok(sanitizeFn.includes('pendingRestart: !externalBackend && (offlineSettingRaw.pendingRestart === true || backendStopped)'));
+  assert.match(html, /id="settings-external-notice"/);
+});

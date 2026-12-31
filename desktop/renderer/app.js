@@ -581,14 +581,21 @@
       : 'default';
     const offlineEffective =
       typeof offlineSettingRaw.effective === 'boolean' ? offlineSettingRaw.effective : aiRaw.offline !== false;
+    const externalBackend = aiRaw.externalBackend === true || offlineSettingRaw.externalBackend === true;
+    const backendStopped = !externalBackend && offlineSettingRaw.backendStopped === true;
+    const effectiveKnown =
+      !externalBackend && !backendStopped && offlineSettingRaw.effectiveKnown !== false;
     const offlineSetting = {
       stored: typeof offlineSettingRaw.stored === 'boolean' ? offlineSettingRaw.stored : aiRaw.offline !== false,
       effective: offlineEffective,
       target:
         typeof offlineSettingRaw.target === 'boolean' ? offlineSettingRaw.target : offlineEffective,
-      pendingRestart: offlineSettingRaw.pendingRestart === true,
+      pendingRestart: !externalBackend && (offlineSettingRaw.pendingRestart === true || backendStopped),
       source: offlineSource,
       envOverride: offlineSettingRaw.envOverride === true || offlineSource === 'env',
+      backendStopped,
+      effectiveKnown,
+      externalBackend,
     };
     const apiKeyRaw = aiRaw.apiKey && typeof aiRaw.apiKey === 'object' ? aiRaw.apiKey : {};
     const keyStates = ['none', 'saved', 'undecryptable', 'unavailable'];
@@ -617,7 +624,7 @@
         apiKey,
         offline: aiRaw.offline === true,
         offlineSetting,
-        externalBackend: aiRaw.externalBackend === true,
+        externalBackend,
         settingsExists: aiRaw.settingsExists === true,
         settingsWarning:
           typeof aiRaw.settingsWarning === 'string' && aiRaw.settingsWarning.trim()
@@ -909,8 +916,17 @@
     const s = state.settings;
     if (!s.view) return;
     const ai = s.view.ai;
-    els.settingsOfflineNoticeText.textContent = F.formatOfflineNoticeText(ai);
-    show(els.settingsOfflineNotice, ai.offline === true);
+    const offlineSetting =
+      ai.offlineSetting && typeof ai.offlineSetting === 'object' ? ai.offlineSetting : {};
+    const offlineNoticeText = F.formatOfflineNoticeText(ai);
+    els.settingsOfflineNoticeText.textContent = offlineNoticeText;
+    // 外部后端不推断实际离线/在线模式，不显示离线提示（仅保留外部后端提示）。
+    show(
+      els.settingsOfflineNotice,
+      ai.externalBackend !== true &&
+        Boolean(offlineNoticeText) &&
+        (ai.offline === true || offlineSetting.backendStopped === true),
+    );
     show(els.settingsExternalNotice, ai.externalBackend === true);
     const warning = typeof ai.settingsWarning === 'string' ? ai.settingsWarning.trim() : '';
     els.settingsAiSettingsWarningText.textContent = warning
@@ -989,13 +1005,26 @@
             source: 'default',
             envOverride: false,
           };
+    const external = ai.externalBackend === true || setting.externalBackend === true;
+    if (external) {
+      // 外部后端实际运行模式由外部服务管理，桌面端仅保存本机偏好，不声称“当前生效”。
+      els.settingsModeEffective.textContent =
+        '当前为外部后端模式：桌面端不管理其运行模式，以下开关仅保存本机偏好，修改后需自行重启外部服务生效';
+      els.settingsOnlineModeOverride.textContent = '';
+      show(els.settingsOnlineModeOverride, false);
+      return;
+    }
     const effectiveLabel = setting.effective ? '离线模式' : '在线模式';
     const sourceLabel = setting.envOverride
       ? '由环境变量 BRIEFING_OFFLINE 覆盖'
       : setting.source === 'settings'
         ? '来自设置页保存值'
         : '使用默认值';
-    if (setting.pendingRestart) {
+    if (setting.backendStopped === true) {
+      const targetLabel = setting.target === false ? '在线模式' : '离线模式';
+      els.settingsModeEffective.textContent =
+        `本地服务未运行：已保存为${targetLabel}，尚未重启生效；请重新保存设置重试重启本地服务`;
+    } else if (setting.pendingRestart) {
       const targetLabel = setting.target === false ? '在线模式' : '离线模式';
       els.settingsModeEffective.textContent =
         `当前生效：${effectiveLabel}；已保存为${targetLabel}，但本地服务尚未切换生效，请重新保存设置并重试重启本地服务`;

@@ -521,13 +521,19 @@ function setupBackend() {
     getToken: () => backendManager.getToken(),
   });
   backendManager.on('status', (status) => {
-    if (status && status.state === 'ready' && settingsService) {
-      // 传入实际启动子进程时注入的 offline（不重新读取可能已变更的设置目标），避免启动竞态误记。
-      const launchInfo =
-        typeof backendManager.getLastLaunchInfo === 'function'
-          ? backendManager.getLastLaunchInfo()
-          : null;
-      settingsService.markBackendReady(launchInfo ? launchInfo.offline === true : null);
+    if (settingsService) {
+      const state = status && typeof status.state === 'string' ? status.state : '';
+      if (state === 'ready') {
+        // 传入实际启动子进程时注入的 offline（不重新读取可能已变更的设置目标），避免启动竞态误记。
+        const launchInfo =
+          typeof backendManager.getLastLaunchInfo === 'function'
+            ? backendManager.getLastLaunchInfo()
+            : null;
+        settingsService.markBackendReady(launchInfo ? launchInfo.offline === true : null);
+      } else if (state === 'failed' || state === 'stopped') {
+        // 仅 terminal/停止状态标记后端不可用；正常重启的 starting 不误伤，ready 时清除。
+        settingsService.markBackendStopped();
+      }
     }
     sendToRenderer(CHANNELS.BACKEND_STATUS_EVENT, status);
     syncReminderManager(status);

@@ -849,15 +849,16 @@
     const setting =
       data.offlineSetting && typeof data.offlineSetting === 'object' ? data.offlineSetting : {};
     const envOverride = setting.envOverride === true;
-    const external = data.externalBackend === true;
+    const external = data.externalBackend === true || setting.externalBackend === true;
+    const backendStopped = setting.backendStopped === true;
     const pendingOnline = setting.pendingRestart === true && setting.target === false;
-    if (envOverride) {
-      return external
-        ? '当前由环境变量 BRIEFING_OFFLINE 强制离线：AI 摘要仅在线采集时调用；设置会保存在本机，但需自行使用对应环境变量重启外部服务后生效。'
-        : '当前由环境变量 BRIEFING_OFFLINE 强制离线：AI 摘要仅在线采集时调用；设置会保存，移除或调整该环境变量并重启应用后生效。';
+    // 外部后端实际运行模式由外部服务管理，桌面端不推断离线/在线，也不显示离线提示。
+    if (external) return '';
+    if (backendStopped) {
+      return '本地服务未运行：AI 摘要仅在线采集时调用；设置已保存，请重新保存设置重试重启本地服务。';
     }
-    if (external) {
-      return '当前离线模式：AI 摘要仅在线采集时调用；设置会保存在本机，但需自行使用对应环境变量重启外部服务后生效。';
+    if (envOverride) {
+      return '当前由环境变量 BRIEFING_OFFLINE 强制离线：AI 摘要仅在线采集时调用；设置会保存，移除或调整该环境变量并重启应用后生效。';
     }
     if (pendingOnline) {
       return '当前实际仍为离线模式：已保存为在线模式但本地服务尚未切换生效；请重新保存设置并重试重启本地服务（若仍失败可重启应用）。';
