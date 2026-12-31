@@ -1061,14 +1061,22 @@
           ]
         },
         "reminder_lead_minutes": {
-          "type": "integer",
+          "type": [
+            "integer",
+            "null"
+          ],
           "minimum": 0,
-          "maximum": 1440
+          "maximum": 1440,
+          "description": "due 模式的自定义提前分钟数；显式 null 与省略等价（due 模式回落到服务端默认，interval/none 为 null）。"
         },
         "reminder_interval_minutes": {
-          "type": "integer",
+          "type": [
+            "integer",
+            "null"
+          ],
           "minimum": 15,
-          "maximum": 1440
+          "maximum": 1440,
+          "description": "interval 模式的自定义间隔分钟数；显式 null 与省略等价（interval 模式回落到默认 240，due/none 为 null）。"
         }
       },
       "not": {
@@ -1081,7 +1089,7 @@
           "due_at": true
         }
       },
-      "description": "新增待办。due_at 为可选截止时间（+08:00，必须晚于当前时刻；设置后 due_date 自动取 due_at 的上海日期）；due_date 为兼容旧字段。due_date 与 due_at 不得同时出现（即使值为 null）。done 不接受客户端传入，创建后恒为 false。"
+      "description": "新增待办。due_at 为可选截止时间（+08:00，必须晚于当前时刻；设置后 due_date 自动取 due_at 的上海日期）；due_date 为兼容旧字段。due_date 与 due_at 不得同时出现（即使值为 null）。done 不接受客户端传入，创建后恒为 false。reminder_lead_minutes / reminder_interval_minutes 可显式传 null，与省略等价。"
     },
     "todoPatchRequest": {
       "type": "object",

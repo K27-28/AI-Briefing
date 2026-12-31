@@ -586,6 +586,7 @@ function attach(context) {
       'onBackendStatus',
       'onCloseSettings',
       'onOpenSettings',
+      'onTodoReminderAcknowledged',
       'onVoiceState',
       'onWindowShown',
       'openExternal',

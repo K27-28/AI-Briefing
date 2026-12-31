@@ -20,6 +20,7 @@ class ReminderManager {
    * @param {number} [options.intervalMs]
    * @param {(fn: Function, ms: number) => any} [options.setIntervalFn]
    * @param {(timer: any) => void} [options.clearIntervalFn]
+   * @param {(todo: any) => void} [options.onAcknowledged] 成功 ack 后调用（仅用于触发界面刷新）
    * @param {{warn?: Function} | null} [options.logger]
    */
   constructor(options = {}) {
@@ -30,6 +31,7 @@ class ReminderManager {
       Number.isFinite(opts.intervalMs) && opts.intervalMs > 0 ? opts.intervalMs : DEFAULT_INTERVAL_MS;
     this.setIntervalFn = typeof opts.setIntervalFn === 'function' ? opts.setIntervalFn : setInterval;
     this.clearIntervalFn = typeof opts.clearIntervalFn === 'function' ? opts.clearIntervalFn : clearInterval;
+    this.onAcknowledged = typeof opts.onAcknowledged === 'function' ? opts.onAcknowledged : null;
     this.logger = opts.logger || null;
     this.timer = null;
     this.started = false;
@@ -116,7 +118,14 @@ class ReminderManager {
 
         try {
           const ack = await this.api.ackReminder(todo.id);
-          if (!ack || ack.ok !== true) {
+          if (ack && ack.ok === true) {
+            // 界面刷新是尽力而为的副作用：回调失败/抛错不能影响 ack 结果或后续提醒。
+            try {
+              if (this.onAcknowledged) this.onAcknowledged(todo);
+            } catch {
+              this._log('[reminders] 已确认提醒的界面通知失败');
+            }
+          } else {
             this._log('[reminders] 确认提醒失败');
           }
         } catch {

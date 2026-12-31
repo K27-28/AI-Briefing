@@ -188,13 +188,18 @@ test('inferTodoTime: 中文分数小时/小数小时/半分钟的相对持续时
   const now = Date.parse('2026-12-31T13:36:20.500+08:00');
   const cases = [
     ['半小时后', '2026-12-31T14:06:20.500+08:00'],
+    ['半小时之后', '2026-12-31T14:06:20.500+08:00'],
     ['半个小时后', '2026-12-31T14:06:20.500+08:00'],
     ['一个半小时后', '2026-12-31T15:06:20.500+08:00'],
+    ['一个半小时之后', '2026-12-31T15:06:20.500+08:00'],
     ['两个半小时后', '2026-12-31T16:06:20.500+08:00'],
     ['1.5小时后', '2026-12-31T15:06:20.500+08:00'],
     ['0.5小时后', '2026-12-31T14:06:20.500+08:00'],
     ['一个小时后', '2026-12-31T14:36:20.500+08:00'],
     ['一小时三十分钟后', '2026-12-31T15:06:20.500+08:00'],
+    ['1小时30分后', '2026-12-31T15:06:20.500+08:00'],
+    ['1小时30分之后', '2026-12-31T15:06:20.500+08:00'],
+    ['30分钟后', '2026-12-31T14:06:20.500+08:00'],
   ];
   for (const [text, expected] of cases) {
     const inferred = F.inferTodoTime(text, now);
@@ -237,6 +242,57 @@ test('leadMinutesForDue: 短时截止缩小提前量，提醒不会早于当前�
   assert.equal(shortDue.reminderLeadMinutes, 4);
   assert.equal(shortDue.reminderAtLabel, '今天 13:36');
   assert.ok(Date.parse(shortDue.dueAt) - shortDue.reminderLeadMinutes * 60000 >= now);
+});
+
+test('inferTodoTime: 昨天/上周/去年等过去表达不推断成未来截止', () => {
+  const now = Date.parse('2026-12-31T13:36:20.500+08:00');
+  for (const text of [
+    '昨天下午3点开会',
+    '前天下午3点开会',
+    '大前天交的表',
+    '上周五下午三点开会',
+    '上周五开会',
+    '上星期五开会',
+    '上个星期五开会',
+    '上星期一下午开会',
+    '上个礼拜交的周报',
+    '去年12月31日交',
+    '前年整理的照片',
+  ]) {
+    const inferred = F.inferTodoTime(text, now);
+    assert.equal(inferred.kind, 'none', `${text} 不应被识别为未来：${JSON.stringify(inferred)}`);
+    assert.equal(inferred.dueAt, undefined);
+    assert.equal(inferred.dueDate, undefined);
+  }
+  // 常见含“上/前/去”的普通词不能被误判为过去时间。
+  assert.equal(F.inferTodoTime('马上星期五了，明天交报告', now).dueDate, '2027-01-01');
+  assert.equal(F.inferTodoTime('提前天气预报提醒', now).kind, 'none');
+  assert.equal(F.inferTodoTime('目前天气转冷记得添衣', now).kind, 'none');
+});
+
+test('inferTodoTime: 晚上/夜里 1–5 点落到次日凌晨，12 点和白天时段保持正确', () => {
+  const now = Date.parse('2026-12-31T13:36:20.500+08:00');
+  const cases = [
+    ['晚上1点开会', '2027-01-01T01:00:00.000+08:00'],
+    ['夜里1点开会', '2027-01-01T01:00:00.000+08:00'],
+    ['夜里2点出发', '2027-01-01T02:00:00.000+08:00'],
+    ['今晚夜里2点出发', '2027-01-01T02:00:00.000+08:00'],
+    ['明天夜里1点开会', '2027-01-02T01:00:00.000+08:00'],
+    ['明晚1点值班', '2027-01-02T01:00:00.000+08:00'],
+    ['今晚十二点前提交', '2027-01-01T00:00:00.000+08:00'],
+    ['晚上12点前提交', '2027-01-01T00:00:00.000+08:00'],
+    ['晚上零点前提交', '2027-01-01T00:00:00.000+08:00'],
+    ['晚上6点开会', '2026-12-31T18:00:00.000+08:00'],
+    ['晚上11点开会', '2026-12-31T23:00:00.000+08:00'],
+    ['明天晚上6点开会', '2027-01-01T18:00:00.000+08:00'],
+    ['凌晨1点出发', '2027-01-01T01:00:00.000+08:00'],
+  ];
+  for (const [text, expected] of cases) {
+    const inferred = F.inferTodoTime(text, now);
+    assert.equal(inferred.kind, 'exact', text);
+    assert.equal(inferred.dueAt, expected, text);
+    assert.ok(Date.parse(inferred.dueAt) > now, `${text} 应为未来时间`);
+  }
 });
 
 test('describeTodoSchedule: 分别说明截止、提醒与无期限间隔，避免假截止', () => {

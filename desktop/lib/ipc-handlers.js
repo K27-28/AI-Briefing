@@ -38,6 +38,7 @@ const CHANNELS = Object.freeze({
   // 主进程 -> 渲染进程的推送通道
   BACKEND_STATUS_EVENT: 'backend:status',
   WINDOW_SHOWN_EVENT: 'app:shown',
+  TODO_REMINDER_ACKED_EVENT: 'todos:reminderAcknowledged',
   VOICE_STATE_EVENT: 'voice:state',
   SETTINGS_OPEN_EVENT: 'settings:open',
   SETTINGS_CLOSE_EVENT: 'settings:close',

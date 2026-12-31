@@ -95,8 +95,9 @@
   /** @type {Record<string, HTMLElement>} */
   const els = {};
   let formErrorTimer = null;
-  let todoErrorTimer = null;
-  let voiceStatusTimer = null;
+let todoErrorTimer = null;
+let voiceStatusTimer = null;
+let todoReminderRefreshTimer = null;
   let preferencesLoadPromise = null;
   let holidayMidnightTimer = null;
   let holidayPollTimer = null;
@@ -3516,6 +3517,24 @@
     loadAll({ silent: true });
   }
 
+  /**
+   * 主进程成功 ack 提醒后只推送待办 id 触发刷新：轮询/通知可能连续处理多条，
+   * 防抖合并为一次 listTodos；若用户正在保存待办，稍后重试，避免与本地乐观更新打架。
+   */
+  function scheduleTodoReminderRefresh() {
+    if (!state.backendReady || state.fatal) return;
+    clearTimeout(todoReminderRefreshTimer);
+    todoReminderRefreshTimer = setTimeout(() => {
+      todoReminderRefreshTimer = null;
+      if (!state.backendReady || state.fatal) return;
+      if (state.creatingTodo || state.pendingTodoIds.size > 0) {
+        scheduleTodoReminderRefresh();
+        return;
+      }
+      loadTodosOnly();
+    }, 350);
+  }
+
   // -------------------------------------------------------------------------
   // 初始化
   // -------------------------------------------------------------------------
@@ -3956,6 +3975,9 @@
       refreshHolidayTheme();
       maybeReloadOnShow();
     });
+    if (typeof api.onTodoReminderAcknowledged === 'function') {
+      api.onTodoReminderAcknowledged(() => scheduleTodoReminderRefresh());
+    }
     if (typeof api.onOpenSettings === 'function') {
       api.onOpenSettings(() => {
         handleOpenSettingsRequest();

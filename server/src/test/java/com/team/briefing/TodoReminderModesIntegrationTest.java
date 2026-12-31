@@ -306,4 +306,28 @@ class TodoReminderModesIntegrationTest {
         assertEquals("2026-12-30T14:00:00.000+08:00", after.reminderAt());
         assertEquals("2026-12-30T12:00:00.000+08:00", after.reminderSentAt());
     }
+
+    @Test
+    void createTreatsExplicitNullReminderNumbersLikeOmittedDefaults() {
+        JsonNode due = todo(post(
+                "{\"text\":\"交报告\",\"due_at\":\"2026-12-30T10:45:00+08:00\","
+                        + "\"reminder_mode\":\"due\",\"reminder_lead_minutes\":null}"));
+        assertEquals("due", due.get("reminder_mode").asText());
+        assertEquals(15, due.get("reminder_lead_minutes").asInt());
+        assertTrue(due.get("reminder_interval_minutes").isNull());
+        assertEquals("2026-12-30T10:30:00.000+08:00", due.get("reminder_at").asText());
+
+        JsonNode interval = todo(post(
+                "{\"text\":\"预约体检\",\"reminder_mode\":\"interval\",\"reminder_interval_minutes\":null}"));
+        assertEquals("interval", interval.get("reminder_mode").asText());
+        assertEquals(240, interval.get("reminder_interval_minutes").asInt());
+        assertTrue(interval.get("reminder_lead_minutes").isNull());
+        assertEquals("2026-12-30T14:00:00.000+08:00", interval.get("reminder_at").asText());
+
+        JsonNode plain = todo(post("{\"text\":\"无定时待办\",\"reminder_interval_minutes\":null}"));
+        assertEquals("none", plain.get("reminder_mode").asText());
+        assertTrue(plain.get("reminder_at").isNull());
+        assertTrue(plain.get("reminder_lead_minutes").isNull());
+        assertTrue(plain.get("reminder_interval_minutes").isNull());
+    }
 }

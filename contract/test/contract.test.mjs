@@ -705,6 +705,22 @@ test("待办提醒策略：mode/提前量/间隔/稍后提醒字段的范围、�
     "todoCreateRequest",
     "创建自定义提前量的截止提醒",
   );
+  assertValid(
+    { text: "交报告", reminder_mode: "due", due_at: "2026-12-30T10:30:00+08:00", reminder_lead_minutes: null },
+    "todoCreateRequest",
+    "创建时显式 null 提前量等价于省略",
+  );
+  assertValid(
+    { text: "预约体检", reminder_mode: "interval", reminder_interval_minutes: null },
+    "todoCreateRequest",
+    "创建时显式 null 间隔等价于省略",
+  );
+  assertValid({ text: "无时间提醒", reminder_interval_minutes: null }, "todoCreateRequest", "创建时 null 间隔不启用提醒");
+  assertInvalid(
+    { text: "写周报", reminder_mode: null },
+    "todoCreateRequest",
+    "创建时 reminder_mode 不允许 null",
+  );
   assertValid({ reminder_snooze_minutes: 10 }, "todoPatchRequest", "PATCH 稍后提醒");
   assertValid({ reminder_mode: "interval", reminder_interval_minutes: 60 }, "todoPatchRequest", "PATCH 间隔策略");
   assertValid(

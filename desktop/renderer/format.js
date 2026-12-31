@@ -371,6 +371,7 @@
     while ((point = pointPattern.exec(norm)) !== null) {
       const period = point[1] || '';
       let hour = parseChineseNumber(point[2]);
+      let dayOffset = 0;
       if (hour === null || hour < 0 || hour > 24) continue;
       // 裸 N 点缺少日期/时段语境时保守返回模糊；即使有日期，低小时数仍可能是“早一点/快一点”。
       if (!period && !hasDate) continue;
@@ -383,9 +384,24 @@
         if (/凌晨|清晨|早上|早晨|上午/.test(period)) hour = hour === 12 ? 0 : hour;
         else if (/中午/.test(period)) hour = hour < 11 ? hour + 12 : hour;
         else if (/下午|傍晚/.test(period)) hour = hour < 12 ? hour + 12 : hour;
-        else if (/晚上|夜里|今晚|明晚/.test(period)) hour = hour < 12 ? hour + 12 : hour === 12 ? 0 : hour;
+        else if (/晚上|夜里|今晚|明晚/.test(period)) {
+          if (hour === 0) {
+            dayOffset = 1;
+          } else if (hour === 12) {
+            hour = 0;
+            dayOffset = 1;
+          } else if (hour >= 1 && hour <= 5) {
+            // “晚上一点 / 夜里两点”指次日凌晨，不是下午 13/14 点。
+            dayOffset = 1;
+          } else if (hour < 12) {
+            hour += 12;
+          }
+        }
       }
-      if (hour === 24) hour = 0;
+      if (hour === 24) {
+        hour = 0;
+        dayOffset = 1;
+      }
       if (hour > 23) continue;
       const minuteToken = point[3] ? point[3].replace(/分/g, '').trim() : '';
       let minute = 0;
@@ -396,7 +412,7 @@
         minute = parseChineseNumber(minuteToken);
         if (minute === null || minute < 0 || minute > 59) continue;
       }
-      return { hour, minute, explicit: Boolean(period) || hasDate };
+      return { hour, minute, dayOffset, explicit: Boolean(period) || hasDate };
     }
     return null;
   }
@@ -430,10 +446,11 @@
 
   /** 解析“半小时后 / 一个半小时后 / 两个半小时后 / 1.5小时后 / 一小时三十分钟后”。 */
   function parseRelativeDurationMinutes(norm) {
-    const toMinutes = (unit) => (unit === '分钟' ? 1 : 60);
+    const toMinutes = (unit) => (unit === '分钟' || unit === '分' ? 1 : 60);
     const amountToken = String.raw`\d+(?:\.\d+)?|[零〇一二两三四五六七八九十]+`;
+    const units = '分钟|分|小时|钟头';
     const general = new RegExp(
-      `(${amountToken})\\s*个?\\s*(半)?\\s*(分钟|小时|钟头)\\s*(半)?(?:\\s*(${amountToken})\\s*(分钟|小时|钟头))?\\s*后`,
+      `(${amountToken})\\s*个?\\s*(半)?\\s*(${units})\\s*(半)?(?:\\s*(${amountToken})\\s*(${units}))?\\s*之?\\s*后`,
     ).exec(norm);
     if (general) {
       const amount = parseDurationAmount(general[1]);
@@ -448,7 +465,7 @@
       }
       return minutes > 0 ? minutes : null;
     }
-    const half = /(?:^|[^零〇一二两三四五六七八九十\d.])半\s*个?\s*(分钟|小时|钟头)\s*后/.exec(norm);
+    const half = /(?:^|[^零〇一二两三四五六七八九十\d.])半\s*个?\s*(分钟|分|小时|钟头)\s*之?\s*后/.exec(norm);
     if (!half) return null;
     return 0.5 * toMinutes(half[1]);
   }
@@ -466,6 +483,13 @@
     };
     if (typeof text !== 'string' || !text.trim()) return { kind: 'none', ...intervalPolicy };
     const norm = normalizeNaturalTimeText(text);
+    // 过去时间表达不推断成未来截止；例如“上周五下午三点”不能被当成最近的周五。
+    // 负向后顾避免把“马上周五 / 马上周末 / 提前天气 / 目前天气”误当成过去表达。
+    const pastReference =
+      /昨天|昨日|大前天|(?<![提目当])前天|(?<!马)上周|(?<!马)上个?周|(?<!马)上星期|(?<!马)上个?星期|(?<!马)上礼拜|(?<!马)上个?礼拜|去年|前年/;
+    if (pastReference.test(norm)) {
+      return { kind: 'none', ...intervalPolicy };
+    }
     // “每周五下午三点”是重复日程，不是一次性的确定截止时间，不据此生成 due_at。
     if (/(?:每|每个|每逢)\s*(?:周|星期|礼拜)/.test(norm)) {
       return { kind: 'none', ...intervalPolicy };
@@ -487,15 +511,18 @@
     }
 
     if (date && clock) {
-      let candidate = shanghaiMs(date.year, date.month, date.day, clock.hour, clock.minute);
-      // “晚上12点”跨到次日；其它明确日期已过则降级为模糊日期，不排过去的闹钟。
-      if (clock.hour === 0 && /晚|夜/.test(norm) && /12点|十二点/.test(norm)) candidate += DAY_MS;
+      // “晚上12点 / 夜里一点”由 clock.dayOffset 跨到次日；明确日期已过则降级为模糊日期。
+      let candidate =
+        shanghaiMs(date.year, date.month, date.day, clock.hour, clock.minute) +
+        (clock.dayOffset || 0) * DAY_MS;
       const exact = makeInferredExact(candidate, now);
       if (exact) return exact;
     }
 
     if (!date && clock) {
-      let candidate = shanghaiMs(nowWall.year, nowWall.month, nowWall.day, clock.hour, clock.minute);
+      let candidate =
+        shanghaiMs(nowWall.year, nowWall.month, nowWall.day, clock.hour, clock.minute) +
+        (clock.dayOffset || 0) * DAY_MS;
       if (candidate <= now) candidate += DAY_MS;
       const exact = makeInferredExact(candidate, now);
       if (exact) return exact;

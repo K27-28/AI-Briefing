@@ -19,6 +19,7 @@ const INVOKE_CHANNELS = Object.values(CHANNELS).filter(
   (channel) =>
     channel !== CHANNELS.BACKEND_STATUS_EVENT &&
     channel !== CHANNELS.WINDOW_SHOWN_EVENT &&
+    channel !== CHANNELS.TODO_REMINDER_ACKED_EVENT &&
     channel !== CHANNELS.VOICE_STATE_EVENT &&
     channel !== CHANNELS.SETTINGS_OPEN_EVENT &&
     channel !== CHANNELS.SETTINGS_CLOSE_EVENT,

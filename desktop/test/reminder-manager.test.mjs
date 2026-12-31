@@ -69,6 +69,7 @@ function createHarness(overrides = {}) {
     logger,
     setIntervalFn,
     clearIntervalFn,
+    ...(typeof overrides.onAcknowledged === 'function' ? { onAcknowledged: overrides.onAcknowledged } : {}),
     ...(overrides.intervalMs !== undefined ? { intervalMs: overrides.intervalMs } : {}),
   });
   return { manager, api, calls, logs, intervals, cleared };
@@ -92,6 +93,31 @@ test('reminder-manager: 到期提醒逐条通知并在 notify 为真时 ack', as
   assert.deepEqual(calls.ack, [1, 2]);
   assert.deepEqual(logs, []);
   assert.equal(manager.polling, false);
+});
+
+test('reminder-manager: ack 成功后才触发 onAcknowledged 回调；回调抛错不影响后续提醒', async () => {
+  const acknowledged = [];
+  const { manager, calls, logs } = createHarness({
+    api: {
+      listDueReminders: async () => ({ ok: true, data: [makeTodo(1), makeTodo(2), makeTodo(3)] }),
+      ackReminder: async (id) => {
+        calls.ack.push(id);
+        if (id === 2) return { ok: false, error: { code: 'INTERNAL_ERROR', message: 'ack failed' } };
+        return { ok: true, data: { id, acknowledged: true } };
+      },
+    },
+    onAcknowledged: (todo) => {
+      acknowledged.push(todo.id);
+      if (todo.id === 1) throw new Error('renderer event failed');
+    },
+  });
+
+  assert.equal(await manager.poll(), true);
+  assert.deepEqual(calls.ack, [1, 2, 3]);
+  assert.deepEqual(acknowledged, [1, 3], '仅 ack 成功的提醒触发刷新回调');
+  assert.equal(manager.polling, false);
+  assert.ok(logs.some((line) => line.includes('界面通知失败')));
+  assert.equal(logs.some((line) => line.includes('ack failed') || line.includes('renderer event failed')), false);
 });
 
 test('reminder-manager: notify 返回假值或抛错时不 ack，下次轮询重试', async () => {

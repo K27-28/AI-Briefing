@@ -143,7 +143,7 @@ Windows PowerShell 若拦截 `npm.ps1`，使用 `npm.cmd install` 与 `npm.cmd t
 - `due_date` 与 `due_at` 不得同时出现在同一请求中（即使值为 `null`），否则 400 `INVALID_REQUEST`。
 - 不接受 `done`；新待办固定 `done = false`。
 - 可选 `reminder_mode`：`none` / `due` / `interval`。省略时，有 `due_at` 仍沿用 `due`（默认提前 15 分钟），只给 `reminder_interval_minutes` 时为 `interval`，否则 `none`。
-- `due` 模式必须同时有 `due_at`，可用 `reminder_lead_minutes`（0–1440）覆盖提前量；`interval` 模式要求 `due_at` 为空，可用 `reminder_interval_minutes`（15–1440，默认 240）；`none` 不安排提醒。
+- `due` 模式必须同时有 `due_at`，可用 `reminder_lead_minutes`（0–1440）覆盖提前量；`interval` 模式要求 `due_at` 为空，可用 `reminder_interval_minutes`（15–1440，默认 240）；`none` 不安排提醒。创建时 `reminder_lead_minutes` / `reminder_interval_minutes` 也允许显式 `null`（schema 与后端一致），语义等价于省略并使用对应模式默认值；`reminder_mode` 仍不允许 `null`。
 - `interval` 可在无精确时间时使用，也可配 `due_date` 作为“仅模糊日期”的到期提示；不伪造 `due_at`。`reminder_at` 是下一次通知时刻。
 
 `PATCH /api/todos/{id}` 使用 `todoPatchRequest`：

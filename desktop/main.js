@@ -539,6 +539,10 @@ function setupReminders() {
   reminderManager = new ReminderManager({
     api: apiClient,
     notify: (todo) => showTodoReminder(todo),
+    onAcknowledged: (todo) => {
+      const id = Number.isInteger(todo && todo.id) ? todo.id : null;
+      sendToRenderer(CHANNELS.TODO_REMINDER_ACKED_EVENT, { id });
+    },
     intervalMs: parsePositiveNumber(process.env.BRIEFING_REMINDER_POLL_MS, DEFAULT_REMINDER_POLL_MS),
     logger: console,
   });

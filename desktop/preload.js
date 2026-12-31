@@ -74,6 +74,8 @@ const briefingApi = {
   onBackendStatus: (callback) => subscribe('backend:status', callback),
   // 主进程推送：窗口重新显示
   onWindowShown: (callback) => subscribe('app:shown', callback),
+  // 主进程推送：提醒成功确认后待办已变化（仅传 id，渲染层重新拉取 todos）
+  onTodoReminderAcknowledged: (callback) => subscribe('todos:reminderAcknowledged', callback),
   // 主进程推送：语音识别就绪（{ state: 'listening' }），仅表示麦克风已开始录音
   onVoiceState: (callback) => subscribe('voice:state', callback),
   // 主进程推送：托盘“设置…”打开设置面板
