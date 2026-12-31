@@ -843,6 +843,7 @@
     const s = state.settings;
     if (!s.view) return;
     const ai = s.view.ai;
+    els.settingsOfflineNoticeText.textContent = F.formatOfflineNoticeText(ai);
     show(els.settingsOfflineNotice, ai.offline === true);
     show(els.settingsExternalNotice, ai.externalBackend === true);
     const warning = typeof ai.settingsWarning === 'string' ? ai.settingsWarning.trim() : '';
@@ -1710,6 +1711,7 @@
 
   function handleApplyFailedState(data, payload) {
     const s = state.settings;
+    const apply = data.apply && typeof data.apply === 'object' ? data.apply : {};
     const view = sanitizeSettingsView(data.view) || synthesizeSavedView(s.view, payload);
     if (view) {
       s.view = view;
@@ -1718,7 +1720,9 @@
       s.draft = buildSettingsDraft(s.baseline);
       syncPreferencesFromView(view);
     }
-    s.savedLocked = true;
+    // 设置已保存但本地服务重启失败/生成竞态：不锁死保存按钮，允许在同一面板重新保存重试重启
+    // （运行模式由 oldApplied !== target 判定、AI 配置由已生效指纹判定，重复保存仍会触发 retry）。
+    s.savedLocked = false;
     s.saving = false;
     s.applyingRestart = false;
     s.testing = false;
@@ -1739,11 +1743,10 @@
     renderSettingsMeta();
     renderSettingsPhase();
     renderSettingsFooter();
-    const apply = data.apply && typeof data.apply === 'object' ? data.apply : {};
     const message =
       typeof apply.message === 'string' && apply.message.trim()
         ? apply.message.trim()
-        : '设置已保存，但本地服务重启失败，请稍后重试本地服务或重启应用。';
+        : '设置已保存，但本地服务重启失败，请稍后重新保存设置重试或重启应用。';
     s.applyErrorText = message;
     els.settingsApplyErrorText.textContent = message;
     show(els.settingsApplyError, true);
@@ -3351,6 +3354,7 @@
     els.settingsKeyFile = byId('settings-key-file');
 
     els.settingsOfflineNotice = byId('settings-offline-notice');
+    els.settingsOfflineNoticeText = byId('settings-offline-notice-text');
     els.settingsExternalNotice = byId('settings-external-notice');
     els.settingsAiSettingsWarning = byId('settings-ai-settings-warning');
     els.settingsAiSettingsWarningText = byId('settings-ai-settings-warning-text');

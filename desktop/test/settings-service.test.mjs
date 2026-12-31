@@ -784,9 +784,61 @@ test('settings-service: 在线托管保存时生成任务在重启前出现则�
     assert.equal(res.data.apply.state, 'failed');
     assert.equal(res.data.apply.message.includes('正在生成简报，未重启本地服务'), true);
     assert.equal(h.calls.retry, 0, '竞态复核发现生成中时不得重启后端');
+    assert.match(res.data.apply.message, /重新保存设置重试重启/);
     // 设置已保存
     assert.equal(JSON.parse(fs.readFileSync(path.join(h.dir, 'settings.json'), 'utf8')).llm.model, 'deepseek-reasoner');
     assert.equal(fs.existsSync(path.join(h.dir, 'secrets', 'llm-key.dat')), true);
+
+    // 生成结束后在同一面板再次保存相同配置：AI 配置未生效（指纹仍为旧值），应重试重启
+    h.setGenerating(false);
+    const payload = {
+      preferences: { topics: ['ai', 'dev', 'product'], clickPersonalization: true },
+      ai: { ...res.data.view.ai.stored, apiKeyAction: 'replace', apiKey: 'sk-race-secret' },
+    };
+    const retryRes = await h.service.save(payload);
+    assert.equal(retryRes.ok, true, JSON.stringify(retryRes));
+    assert.equal(retryRes.data.aiChanged, true, '竞态失败后相同 AI 配置再次保存应重试重启');
+    assert.equal(retryRes.data.apply.state, 'restarted');
+    assert.equal(h.calls.retry, 1);
+    const again = await h.service.save(payload);
+    assert.equal(again.ok, true, JSON.stringify(again));
+    assert.equal(again.data.aiChanged, false);
+    assert.equal(again.data.apply.state, 'unchanged');
+    assert.equal(h.calls.retry, 1);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('settings-service: 重启失败时已保存的 AI 配置不记为已生效，再次保存同配置会重试重启', async () => {
+  const h = makeHarness({
+    offline: false,
+    retryResult: { state: 'failed', message: '启动超时' },
+  });
+  try {
+    h.service.getChildLlmEnv();
+    const payload = validSaveInput({
+      ai: {
+        enabled: true,
+        baseUrl: 'https://api.deepseek.com',
+        model: 'deepseek-reasoner',
+        timeoutMs: 20000,
+        apiKeyAction: 'keep',
+      },
+    });
+    const res = await h.service.save(payload);
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.equal(res.data.aiChanged, true);
+    assert.equal(res.data.apply.state, 'failed');
+    assert.match(res.data.apply.message, /可重新保存设置重试重启本地服务/);
+    assert.equal(h.calls.retry, 1);
+
+    // 相同配置再次保存：spawn 失败/超时未提升已生效指纹，应再次触发重启
+    const res2 = await h.service.save(payload);
+    assert.equal(res2.ok, true, JSON.stringify(res2));
+    assert.equal(res2.data.aiChanged, true, '重启失败后不可把已保存配置误记为已生效');
+    assert.equal(res2.data.apply.state, 'failed');
+    assert.equal(h.calls.retry, 2);
   } finally {
     h.cleanup();
   }

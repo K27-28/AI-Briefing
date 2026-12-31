@@ -159,8 +159,10 @@ class SettingsService {
     this.logger = opts.logger || null;
     this.panelOpen = false;
     this._activeTest = null;
-    // 最近一次实际传给 Java 子进程的 LLM 环境指纹（SHA-256，不保留明文 Key）。
+    // 最近一次实际生效（Java 后端就绪确认）的 LLM 环境指纹（SHA-256，不保留明文 Key）。
     this._lastAppliedLlmFingerprint = null;
+    // 最近一次 spawn 前生成的 LLM 环境指纹；仅在子进程就绪后提升为 applied，启动失败/超时不会误记。
+    this._lastSpawnLlmFingerprint = null;
     // 最近一次 Java 后端就绪时实际生效的离线模式（null 表示尚未观测到就绪，视图回退到解析值）。
     this._appliedOffline = null;
   }
@@ -209,8 +211,8 @@ class SettingsService {
   }
 
   /**
-   * 主进程在 Java 子进程就绪时调用：记录实际启动成功的离线模式，
-   * 用于区分“已保存但因重启失败/生成中尚未生效”的目标模式。
+   * 主进程在 Java 子进程就绪时调用：记录实际启动成功的离线模式与 LLM 环境指纹，
+   * 用于区分“已保存但因重启失败/生成中尚未生效”的目标配置。
    * 托管后端由主进程传入 BackendManager 的 launchInfo.offline（实际注入子进程的值）；
    * 外部后端不纳入实际生效/待重启跟踪；缺省参数时回退读取当前解析值（便于测试）。
    * @param {boolean|null} [actualOffline]
@@ -219,15 +221,32 @@ class SettingsService {
     try {
       if (this._isExternal()) {
         this._appliedOffline = null;
+        this._lastSpawnLlmFingerprint = null;
         return;
       }
       if (typeof actualOffline === 'boolean') {
         this._appliedOffline = actualOffline;
-        return;
+      } else {
+        this._appliedOffline = this._offlineState().offline;
       }
-      this._appliedOffline = this._offlineState().offline;
+      this._promoteSpawnLlmFingerprint();
     } catch {
       /* 读取失败时保留上一次已知生效值 */
+    }
+  }
+
+  _promoteSpawnLlmFingerprint() {
+    if (this._lastSpawnLlmFingerprint !== null) {
+      this._lastAppliedLlmFingerprint = this._lastSpawnLlmFingerprint;
+      this._lastSpawnLlmFingerprint = null;
+      return;
+    }
+    // 兜底（测试/未经过 provider 的就绪）：按当前解析配置推导实际环境指纹。
+    try {
+      const { effective } = this._effectiveForLaunch();
+      this._lastAppliedLlmFingerprint = this._fingerprintChildLlmEnv(buildChildLlmEnv(effective));
+    } catch {
+      /* 保持上一次已生效指纹 */
     }
   }
 
@@ -385,12 +404,16 @@ class SettingsService {
     };
   }
 
-  /** 供 BackendManager 在每次启动/重启 Java 子进程时调用；Key 仅在此刻按需解密到内存。 */
+  /**
+   * 供 BackendManager 在每次启动/重启 Java 子进程时调用；Key 仅在此刻按需解密到内存。
+   * 此处只记录本次 spawn 的环境指纹（_lastSpawnLlmFingerprint），待后端真正就绪后才提升为已生效，
+   * 避免 spawn 失败或启动超时后误判“配置已生效”而不再重试。
+   */
   getChildLlmEnv() {
     try {
       const { effective } = this._effectiveForLaunch();
       const childEnv = buildChildLlmEnv(effective);
-      this._lastAppliedLlmFingerprint = this._fingerprintChildLlmEnv(childEnv);
+      this._lastSpawnLlmFingerprint = this._fingerprintChildLlmEnv(childEnv);
       return childEnv;
     } catch {
       // 读取设置失败时回退为不覆盖继承环境（避免因设置存储异常导致后端无法启动）。
@@ -464,7 +487,7 @@ class SettingsService {
     if (await this._isGenerating()) {
       return {
         state: 'failed',
-        message: '设置已保存，但正在生成简报，未重启本地服务；请在生成完成后重试或重启应用',
+        message: '设置已保存，但正在生成简报，未重启本地服务；请在生成完成后重新保存设置重试重启，或重启应用',
       };
     }
     const backend = this._getBackend();
@@ -478,12 +501,16 @@ class SettingsService {
       }
     }
     if (status && status.state === 'ready') {
-      // 重启成功：记录实际生效模式，后续重复保存不再触发重启；失败/竞态则保持旧值以便重试。
+      // 重启成功：记录实际生效模式与 LLM 环境指纹，后续重复保存不再触发重启；失败/竞态则保持旧值以便重试。
       this._appliedOffline = Boolean(offlineEffective);
+      this._promoteSpawnLlmFingerprint();
       return { state: 'restarted', message: '设置已保存并生效' };
     }
     const reason = status && typeof status.message === 'string' && status.message ? status.message : '未知原因';
-    return { state: 'failed', message: `设置已保存，但本地服务重启失败：${reason}` };
+    return {
+      state: 'failed',
+      message: `设置已保存，但本地服务重启失败：${reason}；可重新保存设置重试重启本地服务`,
+    };
   }
 
   /**

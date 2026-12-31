@@ -163,6 +163,7 @@ test('UI: 设置面板具备 dialog 语义、加载/失败/内容/吸底操作�
     'settings-online-mode-override',
     'settings-mode-effective',
     'settings-offline-notice',
+    'settings-offline-notice-text',
     'settings-external-notice',
     'settings-ai-settings-warning',
     'settings-ai-enabled',
@@ -461,6 +462,13 @@ test('设置页：环境变量警告、字段来源/生效值提示、部分保�
   assert.ok(app.includes('settingsOnlineMode.addEventListener'), '缺少在线模式开关监听');
   assert.ok(app.includes('setting.pendingRestart'), '运行模式应区分已保存待重启与当前实际生效');
   assert.ok(app.includes('本地服务尚未切换生效'), '待重启状态需要明确提示重新保存重试');
+  assert.ok(app.includes('F.formatOfflineNoticeText(ai)'), '离线提示需按状态动态渲染');
+  assert.ok(formatJs.includes('function formatOfflineNoticeText'), '缺少离线提示纯函数');
+  assert.equal(app.includes('s.savedLocked = true'), false, '重启失败后应允许在同一面板重新保存重试');
+  assert.ok(
+    /function handleApplyFailedState[\s\S]*?s\.savedLocked = false;/.test(app),
+    'handleApplyFailedState 不应锁定保存按钮（需支持同面板重试）',
+  );
   const modeCss = fs.readFileSync(path.resolve(__dirname, '..', 'renderer', 'style.css'), 'utf8');
   assert.match(modeCss, /\.settings-mode-effective\s*\{[^}]*font-weight:\s*var\(--weight-medium\)/s);
   assert.equal(modeCss.includes('var(--font-weight-medium)'), false, '不得引用不存在的字体权重变量');
