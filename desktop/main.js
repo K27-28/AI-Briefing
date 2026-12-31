@@ -496,7 +496,12 @@ function setupBackend() {
   });
   backendManager.on('status', (status) => {
     if (status && status.state === 'ready' && settingsService) {
-      settingsService.markBackendReady();
+      // 传入实际启动子进程时注入的 offline（不重新读取可能已变更的设置目标），避免启动竞态误记。
+      const launchInfo =
+        typeof backendManager.getLastLaunchInfo === 'function'
+          ? backendManager.getLastLaunchInfo()
+          : null;
+      settingsService.markBackendReady(launchInfo ? launchInfo.offline === true : null);
     }
     sendToRenderer(CHANNELS.BACKEND_STATUS_EVENT, status);
     syncReminderManager(status);

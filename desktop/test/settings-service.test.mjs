@@ -1243,6 +1243,82 @@ test('settings-service: 运行模式切换在生成中/竞态/外部后端与非
       h.cleanup();
     }
   }
+  // 外部后端：切换模式只保存不跟踪 pending；重复保存/仅改偏好均不误报 external-not-applied
+  {
+    const h = makeHarness({ external: true });
+    try {
+      h.service.markBackendReady(true);
+      const res = await h.service.save(validSaveInput({ mode: { offline: false } }));
+      assert.equal(res.ok, true, JSON.stringify(res));
+      assert.equal(res.data.apply.state, 'external-not-applied');
+      assert.equal(res.data.modeChanged, true);
+      assert.equal(res.data.view.ai.offlineSetting.stored, false);
+      assert.equal(res.data.view.ai.offlineSetting.effective, false);
+      assert.equal(res.data.view.ai.offlineSetting.pendingRestart, false);
+      const res2 = await h.service.save(validSaveInput({ mode: { offline: false } }));
+      assert.equal(res2.ok, true, JSON.stringify(res2));
+      assert.equal(res2.data.modeChanged, false);
+      assert.equal(res2.data.apply.state, 'unchanged');
+      const res3 = await h.service.save(
+        validSaveInput({
+          preferences: { topics: ['ai', 'finance'], clickPersonalization: false },
+          mode: { offline: false },
+        }),
+      );
+      assert.equal(res3.ok, true, JSON.stringify(res3));
+      assert.equal(res3.data.modeChanged, false);
+      assert.equal(res3.data.apply.state, 'unchanged');
+      assert.equal(res3.data.view.ai.offlineSetting.pendingRestart, false);
+      assert.equal(h.calls.retry, 0);
+    } finally {
+      h.cleanup();
+    }
+  }
+  // 初始启动竞态：实际启动的旧子进程就绪时按 markBackendReady(actual) 记录旧模式，而非读取已改为在线的设置目标
+  {
+    const h = makeHarness();
+    try {
+      const saved = h.ai.saveSettings(
+        { enabled: true, baseUrl: DEFAULT_BASE_URL, model: DEFAULT_MODEL, timeoutMs: DEFAULT_TIMEOUT_MS },
+        { offline: false },
+      );
+      assert.equal(saved.ok, true);
+      h.service.markBackendReady(true);
+      let view = h.service.getView().data;
+      assert.equal(view.ai.offline, true, '实际运行的旧进程仍是离线');
+      assert.deepEqual(view.ai.offlineSetting, {
+        stored: false,
+        effective: true,
+        target: false,
+        pendingRestart: true,
+        source: 'settings',
+        envOverride: false,
+      });
+
+      // 生成中再次保存在线模式：阻止重启，保留 pending
+      h.setGenerating(true);
+      const blocked = await h.service.save(validSaveInput({ mode: { offline: false } }));
+      assert.equal(blocked.ok, true, JSON.stringify(blocked));
+      assert.equal(blocked.data.apply.state, 'blocked-generating');
+      assert.equal(blocked.data.view.ai.offline, true);
+      assert.equal(blocked.data.view.ai.offlineSetting.pendingRestart, true);
+      assert.equal(h.calls.retry, 0);
+
+      // 生成完成后重试成功：记录实际生效在线
+      h.setGenerating(false);
+      const retried = await h.service.save(validSaveInput({ mode: { offline: false } }));
+      assert.equal(retried.ok, true, JSON.stringify(retried));
+      assert.equal(retried.data.apply.state, 'restarted');
+      assert.equal(h.calls.retry, 1);
+      view = retried.data.view;
+      assert.equal(view.ai.offline, false);
+      assert.equal(view.ai.offlineSetting.pendingRestart, false);
+      assert.equal(view.ai.offlineSetting.effective, false);
+      assert.equal(view.ai.offlineSetting.target, false);
+    } finally {
+      h.cleanup();
+    }
+  }
   // 严格入参校验
   {
     const h = makeHarness();

@@ -209,11 +209,22 @@ class SettingsService {
   }
 
   /**
-   * 主进程在 Java 子进程就绪时调用：记录实际运行中的离线模式，
+   * 主进程在 Java 子进程就绪时调用：记录实际启动成功的离线模式，
    * 用于区分“已保存但因重启失败/生成中尚未生效”的目标模式。
+   * 托管后端由主进程传入 BackendManager 的 launchInfo.offline（实际注入子进程的值）；
+   * 外部后端不纳入实际生效/待重启跟踪；缺省参数时回退读取当前解析值（便于测试）。
+   * @param {boolean|null} [actualOffline]
    */
-  markBackendReady() {
+  markBackendReady(actualOffline) {
     try {
+      if (this._isExternal()) {
+        this._appliedOffline = null;
+        return;
+      }
+      if (typeof actualOffline === 'boolean') {
+        this._appliedOffline = actualOffline;
+        return;
+      }
       this._appliedOffline = this._offlineState().offline;
     } catch {
       /* 读取失败时保留上一次已知生效值 */
@@ -305,9 +316,16 @@ class SettingsService {
     const clickStats = this.preferencesStore.getInteractionStats();
     const { stored, keyInfo, effective } = this._effectiveForView();
     const offlineState = this._offlineState(this._env(), stored);
-    const actualOffline = this._appliedOffline !== null ? this._appliedOffline : offlineState.offline;
+    // 外部后端由用户自行管理运行模式，不纳入实际生效/待重启跟踪（否则外部模式切换会永不清除 pending）。
+    const externalBackend = this._isExternal();
+    const actualOffline =
+      !externalBackend && this._appliedOffline !== null
+        ? this._appliedOffline
+        : offlineState.offline;
     const pendingRestart =
-      this._appliedOffline !== null && actualOffline !== offlineState.offline;
+      !externalBackend &&
+      this._appliedOffline !== null &&
+      actualOffline !== offlineState.offline;
     return {
       preferences: {
         onboarded: Boolean(prefs.onboarded),
@@ -359,7 +377,7 @@ class SettingsService {
           source: offlineState.source,
           envOverride: Boolean(offlineState.envOverride),
         },
-        externalBackend: Boolean(this._isExternal()),
+        externalBackend: Boolean(externalBackend),
         settingsExists: Boolean(stored.exists),
         settingsWarning: stored.warning || null,
         warnings: Array.isArray(effective.warnings) ? effective.warnings.slice() : [],
@@ -494,8 +512,11 @@ class SettingsService {
         storedOffline: desiredStoredOffline,
       });
       // 与“实际运行中的模式”比较：保存成功但重启失败/生成中竞态时，再次保存相同模式应重试重启。
+      // 外部后端不跟踪实际生效（由外部服务自行重启），按已保存的解析值比较即可。
       const oldAppliedOffline =
-        this._appliedOffline !== null ? this._appliedOffline : oldOfflineState.offline;
+        !this._isExternal() && this._appliedOffline !== null
+          ? this._appliedOffline
+          : oldOfflineState.offline;
       const modeWouldChange = oldAppliedOffline !== hypotheticalOfflineState.offline;
       const oldKeyInfo = this._safeKeyInfo();
       const oldSavedKey = this._getSavedKeyIfAny(oldKeyInfo);
