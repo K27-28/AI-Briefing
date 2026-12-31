@@ -57,8 +57,8 @@ npm start
 
 在线模式下，手动“立即刷新”、`POST /api/briefing/generate` 或定时任务会并发请求 Open-Meteo 预报/空气质量接口与配置的 RSS/Atom 源，清洗后把候选新闻发送给 OpenAI 兼容的 LLM 接口提炼（一次重试）。模型只返回索引、摘要与总标题，标题/来源/URL/时间由程序按索引回填；天气与待办不送入模型。单个 RSS 源失败或天气失败不会阻断其他来源；全部来源都不可用或 LLM 连续失败时本次生成失败并保留旧快照。
 
-- **LLM 配置**：`BRIEFING_LLM_API_KEY`（或 `DEEPSEEK_API_KEY`，仅从环境变量读取）、`BRIEFING_LLM_BASE_URL`、`BRIEFING_LLM_MODEL`、`BRIEFING_LLM_TIMEOUT_MS`（默认 20000）、`BRIEFING_LLM_TEMPERATURE`（默认 0.2，范围 0.0–2.0）、`BRIEFING_LLM_PROMPT_PATH`（默认 `prompts/morning.txt`）、`BRIEFING_LLM_ENABLED`。LLM 接口必须使用 HTTPS，只有 `localhost`/`127.0.0.0/8`/`::1` 等回环地址允许用于本地 mock 或本地网关。
-- **密钥安全**：API key 只从环境变量读取，不写入配置、数据库、请求体或日志。
+- **LLM 配置**：普通用户可在桌面端“设置”页配置并加密保存 API Key、Base URL、模型名、超时与启用开关；也可继续用环境变量 `BRIEFING_LLM_API_KEY`（或 `DEEPSEEK_API_KEY`）、`BRIEFING_LLM_BASE_URL`、`BRIEFING_LLM_MODEL`、`BRIEFING_LLM_TIMEOUT_MS`（默认 20000）、`BRIEFING_LLM_TEMPERATURE`（默认 0.2，范围 0.0–2.0）、`BRIEFING_LLM_PROMPT_PATH`（默认 `prompts/morning.txt`）、`BRIEFING_LLM_ENABLED`。**环境变量显式覆盖 > 设置页保存值 > 内置默认**。LLM 接口必须使用 HTTPS，只有 `localhost`/`127.0.0.0/8`/`::1` 等回环地址允许用于本地 mock 或本地网关。
+- **密钥安全**：设置页保存的 API Key 使用 Electron `safeStorage`（Windows DPAPI）加密落盘到独立密文文件 `secrets/llm-key.dat`，仅主进程按需解密到内存并通过子进程环境变量传给 Java；不写入 `preferences.json`/`settings.json`/SQLite/请求体/日志，也不回传渲染进程。环境变量 Key 仅继承给后端进程，不复制进加密存储。
 - **采集配置**：`BRIEFING_COLLECTOR_TIMEOUT_MS`（单源总超时，默认 8000）、`BRIEFING_COLLECTOR_MAX_BODY_BYTES`（默认 4 MB）、`BRIEFING_COLLECTOR_MAX_REDIRECTS`（默认 5）、`BRIEFING_WEATHER_FORECAST_URL` / `BRIEFING_WEATHER_AIR_QUALITY_URL`、`BRIEFING_RSS_HN_URL` / `BRIEFING_RSS_SSPAI_URL` / `BRIEFING_RSS_TECHCRUNCH_URL`；完整列表见 `server/src/main/resources/application.yml`。
 - **定时与补跑**：`Asia/Shanghai` 每天 08:00 晨报、18:00 晚报；应用启动时及每小时整点检查补跑（两段都错过只补最近一段）；`BRIEFING_SCHEDULER_ENABLED=false` 可关闭调度。自动任务与手动刷新共用生成锁，重复触发不会重复生成。
 - **运行日志**：每次生成（成功/失败、手动/自动）向 `%APPDATA%\briefing-card\logs\run-YYYY-MM-DD.jsonl` 追加一行，记录来源状态计数、去重前后条数、token 用量、耗时与安全错误摘要，不含新闻正文、待办文本、URL 或密钥；可用 `BRIEFING_LOGS_DIR` 覆盖目录。
@@ -68,12 +68,21 @@ npm start
 
 ### 本地内容偏好与点击记录
 
-首次启动会弹出话题选择，之后可用卡片右上角的滑杆图标修改。偏好和新闻点击记录只写入数据目录下的
+首次启动会弹出话题选择；之后可通过卡片右上角“设置”按钮或托盘菜单“设置…”打开设置面板修改内容偏好、AI 摘要配置与本地数据。偏好和新闻点击记录只写入数据目录下的
 `preferences.json` / `interactions.jsonl`，不搭建推荐服务器，也不上传点击数据。在线采集生成简报时，
 本地 Java 后端按已选话题和近期点击频率对候选新闻排序；LLM 模式只会看到排序后的候选列表，
 偏好/点击字段不会作为结构化数据发送给模型，但列表顺序本身会体现个性化。离线 fixture 是固定演示数据，不受该排序影响。
 点击记录不保存结构化 URL 字段，但摘要原文中的链接文本可能随摘要保留；点击日志超过 1MB 时会轮转，只保留最近 1000 条。
-偏好文件缺失但点击记录仍存在时，点击权重仍会参与排序。
+偏好文件缺失但点击记录仍存在时，点击权重仍会参与排序。设置页可查看/清空点击记录（需确认、不可恢复）、恢复默认话题，
+并可关闭点击个性化（`preferences.json` 的 `click_personalization: false`，Java 端忽略点击统计但保留话题加权；缺省为 `true`）。
+
+### 桌面端设置页
+
+- **入口**：卡片右上角 `#settings-button`（`aria-label="设置"`）与托盘菜单“设置…”；首次引导未完成时仍强制先完成话题选择。设置面板为单列滚动 + 吸底操作栏（`role="dialog"`、`aria-modal`、焦点陷阱、`#app` inert）；打开期间暂停窗口失焦自动隐藏，显式隐藏/关闭/退出时丢弃草稿与未保存 Key 并取消在途测试。
+- **内容偏好**：话题多选（至少一项，白名单与首次引导一致）、恢复默认话题（确认）、点击个性化开关、点击记录条数、清空点击历史（确认 + 不可恢复提示）、本地数据目录与隐私说明；仅内容偏好变更不重启后端，提示下次生成生效。
+- **AI 自动摘要**：启用开关、Base URL（仅 HTTPS，回环 HTTP 例外，自动追加 `/chat/completions`）、模型名、API Key（密码框、永不回显已保存 Key、可替换/清除、仅在输入新值时显隐）、测试连接（使用当前草稿发送仅含 `ping` 的最小请求，不跟随重定向、不泄露 Key/响应体）、高级超时（1000–120000ms）。打开面板时显示各字段“设置页/环境变量覆盖/默认值”来源。
+- **保存与应用**：非敏感配置写入 `<DATA_DIR>/settings.json`；API Key 经 `safeStorage` 加密写入 `<DATA_DIR>/secrets/llm-key.dat`（不可用/损坏时不回退明文，提示改用环境变量或重输）。在线模式 + 托管后端保存 AI 配置后自动重启本地 Java 服务并注入合并后的 `BRIEFING_LLM_*` 环境变量；生成任务进行中跳过 AI 保存/重启（内容偏好仍可保存）并提示稍后再试；离线模式只保存（`deferred-offline`），外部后端模式提示自行重启外部服务；重启失败时保留已保存设置并明确提示，不诱导重复保存。
+- **环境变量优先级**：`BRIEFING_LLM_*`（Key 回退 `DEEPSEEK_API_KEY`）> 设置页保存值 > 内置默认；早于设置页的旧环境变量配置保持兼容。详细交互、安全边界与测试说明见 [desktop/README.md](desktop/README.md)。
 
 ### 限时待办与到期提醒
 
@@ -118,7 +127,7 @@ npm.cmd run package:win
 npm.cmd run test:smoke:packaged
 ```
 
-- 安装包：`desktop/dist/AI-Briefing-Setup-0.2.0.exe`（NSIS，非一键安装、可选目录、桌面/开始菜单快捷方式）
+- 安装包：`desktop/dist/AI-Briefing-Setup-0.2.0.exe`（NSIS，非一键安装、可选目录；安装/升级时始终创建桌面快捷方式与开始菜单快捷方式，`createDesktopShortcut: "always"` 即使旧快捷方式被删除也会重建）
 - 免安装目录：`desktop/dist/win-unpacked/AI-Briefing.exe`
 - 打包产物内置精简 JRE（约 63 MB）、后端 jar、离线 fixtures、`prompts/morning.txt` 以及本地离线语音识别引擎/中文模型（`resources/voice`，约 78.8 MiB；打包脚本自动下载并按 SHA-256 校验固定版本），目标机器无需预装 Java 或系统语音识别组件
 - 运行期资源位于 `resources/server`、`resources/jre`、`resources/data/fixtures`、`resources/prompts`、`resources/voice`、`resources/third-party`；数据库仍写入 `%APPDATA%\briefing-card\data.db`

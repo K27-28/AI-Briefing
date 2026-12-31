@@ -90,6 +90,19 @@ function cleanBaseEnv() {
   delete env.BRIEFING_TODO_REMINDER_LEAD_MINUTES;
   delete env.BRIEFING_VOICE_SCRIPT;
   delete env.BRIEFING_DISABLE_VOICE;
+  // 隔离宿主 LLM/离线环境变量，保证设置页冒烟（默认值/环境变量覆盖/保存）结果确定且不接触真实 Key。
+  for (const key of [
+    'BRIEFING_OFFLINE',
+    'BRIEFING_LLM_API_KEY',
+    'DEEPSEEK_API_KEY',
+    'BRIEFING_LLM_BASE_URL',
+    'BRIEFING_LLM_MODEL',
+    'BRIEFING_LLM_ENABLED',
+    'BRIEFING_LLM_TIMEOUT_MS',
+    'BRIEFING_LLM_TEMPERATURE',
+  ]) {
+    delete env[key];
+  }
   // 冒烟测试禁用桌面端提醒与语音键入，避免额外接口请求/真实系统通知/麦克风访问。
   env.BRIEFING_DISABLE_REMINDERS = '1';
   env.BRIEFING_DISABLE_VOICE = '1';
@@ -181,6 +194,39 @@ function runElectron(label, env, timeoutMs) {
       resolve({ code, signal, timedOut, stdout, stderr });
     });
   });
+}
+
+// 冒烟使用的假 Key：进程退出后全量扫描数据目录（含 logs/server.log、data.db、settings/密文），明文零命中。
+const SMOKE_SECRET_KEYS = ['sk-smoke-secret-key-123456', 'sk-smoke-wrong-key-000'];
+
+function scanDirForSecrets(dir, secrets) {
+  const hits = [];
+  const walk = (current) => {
+    let entries = [];
+    try {
+      entries = fs.readdirSync(current, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const full = path.join(current, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+      } else if (entry.isFile()) {
+        let content;
+        try {
+          content = fs.readFileSync(full);
+        } catch {
+          continue;
+        }
+        for (const secret of secrets) {
+          if (content.includes(Buffer.from(secret, 'utf8'))) hits.push(path.relative(dir, full));
+        }
+      }
+    }
+  };
+  walk(dir);
+  return hits;
 }
 
 function readResult(resultFile) {
@@ -356,7 +402,10 @@ async function scenarioMockHappy() {
     result = readResult(ws.resultFile);
     const evalResult = evaluateRun('mock/happy', run, result, ws.dir);
     const failures = verifyMockBackend(mock, { token, refreshedHeadline });
-    for (const failure of failures) log(`mock/happy · 请求校验失败：${failure}`);
+    const keyHits = scanDirForSecrets(ws.dataDir, SMOKE_SECRET_KEYS);
+    for (const hit of keyHits) failures.push(`数据目录含明文测试 Key：${hit}`);
+    for (const failure of failures) log(`mock/happy · 请求/落盘校验失败：${failure}`);
+    if (keyHits.length === 0) log('mock/happy · PASS：退出后数据目录全量扫描无明文测试 Key（含日志/数据库/设置）');
     const passed = evalResult.passed && failures.length === 0;
     log(`mock/happy 请求统计：共 ${mock.requests.length} 次，令牌校验/无 Origin 校验/接口覆盖校验${failures.length === 0 ? '通过' : '未通过'}`);
     return { name: 'mock/happy', ok: passed, skipped: false, workspace: ws.dir };
@@ -492,9 +541,13 @@ async function scenarioReal() {
   const run = await runElectron('real/happy', env, 240000);
   const result = readResult(ws.resultFile);
   const evalResult = evaluateRun('real/happy', run, result, ws.dir);
-  if (evalResult.passed) cleanupDir(ws.dir);
+  const keyHits = scanDirForSecrets(ws.dataDir, SMOKE_SECRET_KEYS);
+  for (const hit of keyHits) log(`real/happy · FAIL：数据目录含明文测试 Key：${hit}`);
+  if (keyHits.length === 0) log('real/happy · PASS：退出后数据目录全量扫描无明文测试 Key（含日志/数据库/设置）');
+  const passed = evalResult.passed && keyHits.length === 0;
+  if (passed) cleanupDir(ws.dir);
   else log(`real/happy：保留临时目录 ${ws.dir}（含 result.json / 失败截图 / server.log）`);
-  return { name: 'real/happy', ok: evalResult.passed, skipped: false, workspace: ws.dir };
+  return { name: 'real/happy', ok: passed, skipped: false, workspace: ws.dir };
 }
 
 async function main() {

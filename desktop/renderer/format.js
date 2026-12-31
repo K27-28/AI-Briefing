@@ -427,6 +427,419 @@
     return opts.appended ? '已追加语音内容，请确认后添加' : '已填入语音内容，请确认后添加';
   }
 
+  // -------------------------------------------------------------------------
+  // 设置页纯函数：Base URL / 模型名 / 超时 / API Key / 点击统计 / Key 状态
+  // 规则与主进程 / Java OpenAiCompatibleClient 保持一致；不依赖 Node API。
+  // -------------------------------------------------------------------------
+
+  const DEFAULT_AI_BASE_URL = 'https://api.deepseek.com';
+  const DEFAULT_AI_MODEL = 'deepseek-chat';
+  const DEFAULT_AI_TIMEOUT_MS = 20000;
+  const MAX_BASE_URL_LENGTH = 512;
+  const MAX_MODEL_LENGTH = 128;
+  const MAX_API_KEY_LENGTH = 512;
+  // 控制字符、所有空白（含 Unicode 空白）与 BOM；用于拒绝 URL/Key 内部空白。
+  const CONTROL_OR_SPACE_RE =
+    /[\u0000-\u0020\u007f-\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]/;
+  const ENV_OVERRIDE_FIELDS = {
+    enabled: 'BRIEFING_LLM_ENABLED',
+    baseUrl: 'BRIEFING_LLM_BASE_URL',
+    model: 'BRIEFING_LLM_MODEL',
+    timeoutMs: 'BRIEFING_LLM_TIMEOUT_MS',
+  };
+  const BASE_URL_INVALID_MESSAGE = '请输入合法的 Base URL';
+  const BASE_URL_HTTPS_MESSAGE = 'Base URL 必须使用 HTTPS（仅本机回环地址允许 HTTP）';
+
+  /** 去除首尾空白与末尾多余 `/`（不做合法性判断）。非字符串返回 ''。 */
+  function normalizeBaseUrlInput(input) {
+    if (typeof input !== 'string') return '';
+    const trimmed = input.trim();
+    let end = trimmed.length;
+    while (end > 0 && trimmed.charAt(end - 1) === '/') end -= 1;
+    return trimmed.slice(0, end);
+  }
+
+  function stripIpv6Brackets(host) {
+    if (host.length > 2 && host.charAt(0) === '[' && host.charAt(host.length - 1) === ']') {
+      return host.slice(1, -1);
+    }
+    return host;
+  }
+
+  /** 严格 IPv4 字面量回环：4 段十进制、每段 0–255，首段 127（不做 DNS / 缩写归一化）。 */
+  function isIpv4Loopback(host) {
+    const parts = host.split('.');
+    if (parts.length !== 4) return false;
+    let first = -1;
+    for (let i = 0; i < 4; i += 1) {
+      const part = parts[i];
+      if (!part || part.length > 3) return false;
+      if (!/^[0-9]+$/.test(part)) return false;
+      const value = Number(part);
+      if (!Number.isInteger(value) || value < 0 || value > 255) return false;
+      if (i === 0) first = value;
+    }
+    return first === 127;
+  }
+
+  function parseIpv6Groups(part) {
+    if (!part) return [];
+    const raw = part.split(':');
+    const groups = [];
+    for (const group of raw) {
+      if (!group || group.length > 4 || !/^[0-9a-fA-F]+$/.test(group)) return null;
+      groups.push(parseInt(group, 16));
+    }
+    return groups;
+  }
+
+  /**
+   * 与 Java OpenAiCompatibleClient.isIpv6Loopback 一致：
+   * 仅接受 ::1 的完整/压缩写法及 IPv4 映射回环（::ffff:127.x.x.x /
+   * 0:0:0:0:0:ffff:127.x.x.x 字面量），拒绝 zone id；
+   * ::ffff:7f00:1 这类十六进制映射不视为回环（与 Java 保持一致）。
+   */
+  function isIpv6Loopback(host) {
+    if (!host || host.indexOf('%') >= 0) return false;
+    if (!/^[0-9a-fA-F:.]+$/.test(host)) return false;
+    if (host.indexOf('.') >= 0) {
+      const colon = host.lastIndexOf(':');
+      if (colon < 0) return false;
+      const prefix = host.slice(0, colon);
+      const embeddedV4 = host.slice(colon + 1);
+      const loopbackPrefix = prefix === '::ffff' || prefix === '0:0:0:0:0:ffff' || prefix === '::';
+      return loopbackPrefix && isIpv4Loopback(embeddedV4);
+    }
+    const halves = host.split('::');
+    if (halves.length > 2) return false;
+    const left = parseIpv6Groups(halves[0]);
+    const right = halves.length === 2 ? parseIpv6Groups(halves[1]) : [];
+    if (left === null || right === null) return false;
+    const groups = [0, 0, 0, 0, 0, 0, 0, 0];
+    if (halves.length === 1) {
+      if (left.length !== 8) return false;
+      for (let i = 0; i < 8; i += 1) groups[i] = left[i];
+    } else {
+      if (left.length + right.length > 7) return false;
+      for (let i = 0; i < left.length; i += 1) groups[i] = left[i];
+      const offset = 8 - right.length;
+      for (let i = 0; i < right.length; i += 1) groups[offset + i] = right[i];
+    }
+    for (let i = 0; i < 7; i += 1) {
+      if (groups[i] !== 0) return false;
+    }
+    return groups[7] === 1;
+  }
+
+  /** 与主进程/Java 一致的回环主机判断：localhost、127/8 IPv4 字面量、::1 及 IPv4 映射形式。 */
+  function isLoopbackHost(rawHost) {
+    if (typeof rawHost !== 'string') return false;
+    let host = rawHost.trim().toLowerCase();
+    if (!host) return false;
+    host = stripIpv6Brackets(host);
+    if (host === 'localhost') return true;
+    if (host.indexOf(':') >= 0) return isIpv6Loopback(host);
+    return isIpv4Loopback(host);
+  }
+
+  /**
+   * 校验并规范化 Base URL（与主进程 lib/llm-config.js validateBaseUrl 及 Java resolveEndpoint 对齐）。
+   * 成功：{ ok: true, value: <去首尾空白与末尾斜杠的根地址>, endpoint: '<value>/chat/completions' }
+   * 失败：{ ok: false, message }，错误文案与主进程一致且不回显输入内容。
+   */
+  function validateBaseUrlInput(input) {
+    const invalid = { ok: false, message: BASE_URL_INVALID_MESSAGE };
+    if (typeof input !== 'string') return invalid;
+    const trimmed = input.trim();
+    if (!trimmed) return invalid;
+    if (trimmed.length > MAX_BASE_URL_LENGTH) return invalid;
+    if (CONTROL_OR_SPACE_RE.test(trimmed)) return invalid;
+    if (trimmed.indexOf('\\') >= 0) return invalid;
+    if (trimmed.indexOf('?') >= 0 || trimmed.indexOf('#') >= 0) return invalid;
+    if (/%(?![0-9A-Fa-f]{2})/.test(trimmed)) return invalid;
+
+    const schemeMatch = /^([A-Za-z][A-Za-z0-9+.-]*):\/\//.exec(trimmed);
+    if (!schemeMatch) return invalid;
+    const scheme = schemeMatch[1].toLowerCase();
+    if (scheme !== 'http' && scheme !== 'https') return invalid;
+
+    const normalized = normalizeBaseUrlInput(trimmed);
+    const afterScheme = normalized.slice(schemeMatch[0].length);
+    if (!afterScheme) return invalid;
+    const slashIndex = afterScheme.indexOf('/');
+    const authority = slashIndex === -1 ? afterScheme : afterScheme.slice(0, slashIndex);
+    if (!authority) return invalid;
+    if (authority.indexOf('@') >= 0) return invalid;
+
+    let rawHost;
+    let portPart = null;
+    if (authority.charAt(0) === '[') {
+      const close = authority.indexOf(']');
+      if (close === -1) return invalid;
+      rawHost = authority.slice(0, close + 1);
+      const rest = authority.slice(close + 1);
+      if (rest.length > 0) {
+        if (rest.charAt(0) !== ':') return invalid;
+        portPart = rest.slice(1);
+      }
+    } else {
+      const colon = authority.indexOf(':');
+      if (colon !== -1) {
+        if (authority.indexOf(':', colon + 1) !== -1) return invalid;
+        rawHost = authority.slice(0, colon);
+        portPart = authority.slice(colon + 1);
+      } else {
+        rawHost = authority;
+      }
+    }
+    if (!rawHost) return invalid;
+    if (portPart !== null) {
+      if (!/^[0-9]{1,5}$/.test(portPart)) return invalid;
+      const portNumber = Number.parseInt(portPart, 10);
+      if (portNumber < 1 || portNumber > 65535) return invalid;
+    }
+
+    if (rawHost.charAt(0) === '[') {
+      if (rawHost.charAt(rawHost.length - 1) !== ']') return invalid;
+      const inner = rawHost.slice(1, -1);
+      if (!inner || !/^[0-9A-Fa-f:.]+$/.test(inner)) return invalid;
+    } else if (!/^[A-Za-z0-9.-]+$/.test(rawHost)) {
+      return invalid;
+    }
+
+    try {
+      // 仅用 WHATWG URL 做语法校验，不发起任何网络/DNS 请求。
+      const parsed = new URL(normalized);
+      if (parsed.protocol !== `${scheme}:`) return invalid;
+      if (!parsed.hostname) return invalid;
+      if (parsed.username || parsed.password || parsed.search || parsed.hash) return invalid;
+    } catch {
+      return invalid;
+    }
+
+    if (scheme === 'http' && !isLoopbackHost(rawHost)) {
+      return { ok: false, message: BASE_URL_HTTPS_MESSAGE };
+    }
+    return { ok: true, value: normalized, endpoint: `${normalized}/chat/completions` };
+  }
+
+  /** 规范化 Base URL 的只读请求端点预览；非法输入返回空串。 */
+  function buildEndpointPreview(baseUrl) {
+    const result = validateBaseUrlInput(baseUrl);
+    return result.ok ? result.endpoint : '';
+  }
+
+  /** 校验模型名：去首尾空白、必填、≤128 字符、拒绝空白/控制字符（与主进程一致，不做过度严格白名单）。 */
+  function validateModelInput(input) {
+    if (typeof input !== 'string') return { ok: false, message: '请输入模型名' };
+    const value = input.trim();
+    if (!value) return { ok: false, message: '请输入模型名' };
+    if (value.length > MAX_MODEL_LENGTH) return { ok: false, message: '模型名不能超过 128 个字符' };
+    if (CONTROL_OR_SPACE_RE.test(value)) {
+      return { ok: false, message: '模型名包含不支持的字符' };
+    }
+    return { ok: true, value };
+  }
+
+  /** 校验请求超时（毫秒）：空值回退默认 20000；仅接受 1000–120000 的整数。 */
+  function validateTimeoutInput(input) {
+    const invalid = { ok: false, message: '请求超时需为 1000–120000 之间的整数（毫秒）' };
+    if (input === null || input === undefined) {
+      return { ok: true, value: DEFAULT_AI_TIMEOUT_MS, defaulted: true };
+    }
+    if (typeof input === 'number') {
+      if (!Number.isInteger(input) || input < 1000 || input > 120000) return invalid;
+      return { ok: true, value: input, defaulted: false };
+    }
+    if (typeof input !== 'string') return invalid;
+    const raw = input.trim();
+    if (!raw) return { ok: true, value: DEFAULT_AI_TIMEOUT_MS, defaulted: true };
+    if (!/^[0-9]+$/.test(raw)) return invalid;
+    const value = Number(raw);
+    if (!Number.isSafeInteger(value) || value < 1000 || value > 120000) return invalid;
+    return { ok: true, value, defaulted: false };
+  }
+
+  /** 校验 API Key 输入：非空白、≤512、拒绝内部空白/控制字符；不强制 sk- 前缀，错误信息永不包含输入值。 */
+  function validateApiKeyInput(input) {
+    if (typeof input !== 'string') return { ok: false, message: '请输入 API Key' };
+    const value = input.trim();
+    if (!value) return { ok: false, message: '请输入 API Key' };
+    if (value.length > MAX_API_KEY_LENGTH || CONTROL_OR_SPACE_RE.test(value)) {
+      return { ok: false, message: 'API Key 格式无效' };
+    }
+    return { ok: true, value };
+  }
+
+  function formatBytes(bytes) {
+    if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes < 0) return '—';
+    if (bytes < 1024) return `${Math.round(bytes)} B`;
+    const units = ['KB', 'MB', 'GB'];
+    let value = bytes / 1024;
+    let unitIndex = 0;
+    while (value >= 1024 && unitIndex < units.length - 1) {
+      value /= 1024;
+      unitIndex += 1;
+    }
+    const rounded = Math.round(value * 10) / 10;
+    return `${rounded} ${units[unitIndex]}`;
+  }
+
+  function formatShanghaiDateTime(value) {
+    if (typeof value === 'string') {
+      const parts = parseApiDueAtShanghaiParts(value);
+      if (parts) {
+        return `${pad4(parts.year)}-${pad2(parts.month)}-${pad2(parts.day)} ${pad2(parts.hour)}:${pad2(
+          parts.minute,
+        )}`;
+      }
+      const prefix = parseIsoParts(value);
+      if (prefix) return `${prefix.year}-${prefix.month}-${prefix.day} ${prefix.hour}:${prefix.minute}`;
+      return '';
+    }
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      const shanghai = new Date(value + 8 * 60 * 60 * 1000);
+      if (Number.isNaN(shanghai.getTime())) return '';
+      return `${shanghai.getUTCFullYear()}-${pad2(shanghai.getUTCMonth() + 1)}-${pad2(
+        shanghai.getUTCDate(),
+      )} ${pad2(shanghai.getUTCHours())}:${pad2(shanghai.getUTCMinutes())}`;
+    }
+    return '';
+  }
+
+  /**
+   * 点击历史统计视图：0 条显示“暂无点击记录”；有条数时附带文件大小与最近点击时间。
+   */
+  function formatClickStats(stats) {
+    const data = stats && typeof stats === 'object' ? stats : {};
+    const rawCount = data.count;
+    const count =
+      typeof rawCount === 'number' && Number.isFinite(rawCount) && rawCount > 0 ? Math.floor(rawCount) : 0;
+    if (count === 0) {
+      return {
+        count: 0,
+        empty: true,
+        text: '暂无点击记录',
+        detail: '',
+        fullText: '暂无点击记录',
+        bytesText: '',
+        lastText: '',
+      };
+    }
+    const bytesText = formatBytes(data.bytes);
+    const lastFormatted = formatShanghaiDateTime(data.lastAt);
+    const lastText = lastFormatted ? `最近 ${lastFormatted}` : '';
+    const detailParts = [];
+    if (bytesText && bytesText !== '—') detailParts.push(bytesText);
+    if (lastText) detailParts.push(lastText);
+    const detail = detailParts.join(' · ');
+    return {
+      count,
+      empty: false,
+      text: `已记录 ${count} 条点击记录`,
+      detail,
+      fullText: detail ? `已记录 ${count} 条点击记录 · ${detail}` : `已记录 ${count} 条点击记录`,
+      bytesText,
+      lastText,
+    };
+  }
+
+  function normalizeEnvKeyName(source, envKeyName) {
+    if (typeof envKeyName === 'string' && envKeyName.trim()) return envKeyName.trim();
+    if (typeof source === 'string' && source.indexOf('env:') === 0) {
+      const name = source.slice(4).trim();
+      if (name) return name;
+    }
+    return '';
+  }
+
+  /**
+   * 派生 API Key 区域状态文案（永不回显/包含任何 Key 值）。
+   * @param {{source?: string, keyState?: string, hasSavedKey?: boolean, encryptionAvailable?: boolean, envKeyName?: string, pendingClear?: boolean}} input
+   */
+  function formatAiKeyStatus(input) {
+    const opts = input && typeof input === 'object' ? input : {};
+    const keyState = typeof opts.keyState === 'string' ? opts.keyState : 'none';
+    const hasSavedKey = opts.hasSavedKey === true;
+    const encryptionAvailable = opts.encryptionAvailable !== false;
+    const pendingClear = opts.pendingClear === true;
+    const envNameRaw = normalizeEnvKeyName(opts.source, opts.envKeyName);
+    const envProvided =
+      Boolean(envNameRaw) || keyState === 'env' || (typeof opts.source === 'string' && opts.source.indexOf('env:') === 0);
+    const envName = envNameRaw || 'BRIEFING_LLM_API_KEY';
+    const encryptionWarning = !encryptionAvailable;
+    let text;
+    let tone;
+    let detail = '';
+    let placeholder;
+
+    if (pendingClear) {
+      text = '已标记清除，保存后生效';
+      tone = 'warn';
+      if (envProvided) detail = `环境变量 ${envName} 仍会提供 Key，不受影响。`;
+    } else if (envProvided) {
+      text = `由环境变量 ${envName} 提供覆盖`;
+      tone = 'env';
+      if (keyState === 'undecryptable' || (hasSavedKey && !encryptionAvailable)) {
+        detail = '已保存的 API Key 无法解密或不可用；环境变量 Key 优先生效，重新输入并保存可覆盖修复。';
+      } else if (hasSavedKey) {
+        detail = '环境变量优先于已保存的 Key；清除应用内保存的 Key 不会影响环境变量 Key。';
+      } else {
+        detail = '清除应用内保存的 Key 不会影响环境变量 Key。';
+      }
+    } else if (keyState === 'undecryptable') {
+      text = '已保存的 API Key 无法解密，请重新输入';
+      tone = 'error';
+    } else if (!encryptionAvailable || keyState === 'unavailable') {
+      text = '当前系统无法安全加密保存 API Key，请配置环境变量或稍后重试';
+      tone = 'warn';
+    } else if (keyState === 'saved' || hasSavedKey) {
+      text = '已保存（加密存储），输入新值可替换';
+      tone = 'saved';
+    } else {
+      text = '未配置';
+      tone = 'muted';
+    }
+
+    if (pendingClear) {
+      placeholder = '已标记清除，可输入新值替换';
+    } else if (hasSavedKey && keyState === 'saved') {
+      placeholder = '已保存（加密存储），输入新值可替换';
+    } else if (envProvided) {
+      placeholder = `由环境变量 ${envName} 提供；可输入新值保存到本机`;
+    } else if (keyState === 'undecryptable') {
+      placeholder = '请输入新的 API Key 覆盖';
+    } else if (!encryptionAvailable || keyState === 'unavailable') {
+      placeholder = '无法加密保存；仅可用于本次测试连接';
+    } else {
+      placeholder = '未配置';
+    }
+
+    const hasUsableKey = envProvided || (hasSavedKey && keyState === 'saved');
+    const canClear = hasSavedKey && !pendingClear;
+    return {
+      text,
+      detail,
+      placeholder,
+      tone,
+      canClear,
+      hasUsableKey,
+      envProvided,
+      envKeyName: envProvided ? envName : '',
+      encryptionWarning,
+      showEncryptionWarning: encryptionWarning,
+    };
+  }
+
+  /** 环境变量覆盖提示文案（未覆盖返回空串）。 */
+  function formatEnvOverrideNotice(overrides, field) {
+    const envName = ENV_OVERRIDE_FIELDS[field];
+    if (!envName) return '';
+    const active = Boolean(overrides && typeof overrides === 'object' && overrides[field] === true);
+    if (!active) return '';
+    return `当前由环境变量 ${envName} 覆盖，设置页修改在移除该环境变量前不生效`;
+  }
+
   return {
     slotLabel,
     parseIsoParts,
@@ -449,5 +862,19 @@
     countUnfinished,
     eveningTodoReminder,
     voiceResultNotice,
+    DEFAULT_AI_BASE_URL,
+    DEFAULT_AI_MODEL,
+    DEFAULT_AI_TIMEOUT_MS,
+    normalizeBaseUrlInput,
+    isLoopbackHost,
+    validateBaseUrlInput,
+    buildEndpointPreview,
+    validateModelInput,
+    validateTimeoutInput,
+    validateApiKeyInput,
+    formatBytes,
+    formatClickStats,
+    formatAiKeyStatus,
+    formatEnvOverrideNotice,
   };
 });

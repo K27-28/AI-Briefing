@@ -38,6 +38,13 @@ class PersonalizationServiceTest {
                 "{\"version\":1,\"onboarded\":true,\"topics\":" + topics + "}", StandardCharsets.UTF_8);
     }
 
+    private void writePreferences(String topics, String clickPersonalizationJson) throws Exception {
+        Files.writeString(tempDir.resolve("preferences.json"),
+                "{\"version\":1,\"onboarded\":true,\"topics\":" + topics
+                        + ",\"click_personalization\":" + clickPersonalizationJson + "}",
+                StandardCharsets.UTF_8);
+    }
+
     private void appendClick(String title, String summary, String source) throws Exception {
         String line = "{"
                 + "\"at\":\"2026-12-30T00:00:00.000Z\","
@@ -93,6 +100,95 @@ class PersonalizationServiceTest {
 
         List<PipelineCandidate> ranked = service().rank(candidates);
         assertEquals("Hacker News", ranked.get(0).source());
+    }
+
+    @Test
+    void explicitClickPersonalizationTrueKeepsClickBonus() throws Exception {
+        writePreferences("[\"ai\"]", "true");
+        for (int i = 0; i < 4; i++) {
+            appendClick("股票与基金投资观察", "市场关注财报和利率", "Other");
+        }
+        List<PipelineCandidate> candidates = List.of(
+                candidate("OpenAI 发布新大模型", "AI 智能体与多模态", "Hacker News"),
+                candidate("股票与基金投资观察", "市场关注财报和利率", "Finance"));
+
+        assertEquals(List.of("股票与基金投资观察", "OpenAI 发布新大模型"), titles(service().rank(candidates)));
+    }
+
+    @Test
+    void disabledClickPersonalizationIgnoresTopicAndSourceClicks() throws Exception {
+        writePreferences("[\"ai\"]", "false");
+        for (int i = 0; i < 6; i++) {
+            appendClick("股票与基金投资观察", "市场关注财报和利率", "Finance");
+        }
+        appendClick("OpenAI 发布新大模型", "AI 智能体与多模态", "Hacker News");
+        List<PipelineCandidate> candidates = List.of(
+                candidate("股票与基金投资观察", "市场关注财报和利率", "Finance"),
+                candidate("OpenAI 发布新大模型", "AI 智能体与多模态", "Hacker News"));
+
+        // 话题权重仍然生效（AI 优先），点击带来的主题与来源加分被忽略。
+        assertEquals(List.of("OpenAI 发布新大模型", "股票与基金投资观察"), titles(service().rank(candidates)));
+    }
+
+    @Test
+    void disabledClickPersonalizationWithoutTopicsKeepsOriginalOrder() throws Exception {
+        writePreferences("[]", "false");
+        for (int i = 0; i < 10; i++) {
+            appendClick("Generic update", "A plain summary", "Hacker News");
+        }
+        List<PipelineCandidate> candidates = List.of(
+                candidate("Generic update", "A plain summary", "Other"),
+                candidate("Generic update two", "A plain summary", "Hacker News"));
+
+        assertEquals(titles(candidates), titles(service().rank(candidates)));
+    }
+
+    @Test
+    void disabledClickPersonalizationIgnoresNewlyAppendedClicks() throws Exception {
+        writePreferences("[\"ai\"]", "false");
+        List<PipelineCandidate> candidates = List.of(
+                candidate("股票与基金投资观察", "市场关注财报和利率", "Finance"),
+                candidate("OpenAI 发布新大模型", "AI 智能体与多模态", "Hacker News"));
+        PersonalizationService service = service();
+
+        List<String> beforeClicks = titles(service.rank(candidates));
+        for (int i = 0; i < 8; i++) {
+            appendClick("股票与基金投资观察", "市场关注财报和利率", "Finance");
+        }
+        List<String> afterClicks = titles(service.rank(candidates));
+
+        assertEquals(List.of("OpenAI 发布新大模型", "股票与基金投资观察"), beforeClicks);
+        assertEquals(beforeClicks, afterClicks);
+    }
+
+    @Test
+    void nonBooleanClickPersonalizationFallsBackToEnabled() throws Exception {
+        for (String value : List.of("\"false\"", "0", "null", "[]", "{}")) {
+            Files.deleteIfExists(tempDir.resolve("interactions.jsonl"));
+            writePreferences("[\"ai\"]", value);
+            for (int i = 0; i < 4; i++) {
+                appendClick("股票与基金投资观察", "市场关注财报和利率", "Other");
+            }
+            List<PipelineCandidate> candidates = List.of(
+                    candidate("OpenAI 发布新大模型", "AI 智能体与多模态", "Hacker News"),
+                    candidate("股票与基金投资观察", "市场关注财报和利率", "Finance"));
+
+            assertEquals(List.of("股票与基金投资观察", "OpenAI 发布新大模型"), titles(service().rank(candidates)),
+                    "click_personalization=" + value);
+        }
+    }
+
+    @Test
+    void damagedPreferencesFallBackToClickPersonalizationEnabled() throws Exception {
+        Files.writeString(tempDir.resolve("preferences.json"), "{broken", StandardCharsets.UTF_8);
+        for (int i = 0; i < 4; i++) {
+            appendClick("股票与基金投资观察", "市场关注财报和利率", "Other");
+        }
+        List<PipelineCandidate> candidates = List.of(
+                candidate("OpenAI 发布新大模型", "AI 智能体与多模态", "Hacker News"),
+                candidate("股票与基金投资观察", "市场关注财报和利率", "Finance"));
+
+        assertEquals(List.of("股票与基金投资观察", "OpenAI 发布新大模型"), titles(service().rank(candidates)));
     }
 
     @Test

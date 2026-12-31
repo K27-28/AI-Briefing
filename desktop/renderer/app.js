@@ -20,6 +20,8 @@
   const TODO_ERROR_DURATION_MS = 8000;
   const FORM_ERROR_DURATION_MS = 3500;
   const SILENT_RELOAD_MIN_INTERVAL_MS = 2500;
+  // 恢复默认话题只在前端把草稿勾选为这三项（与 preferences.json 默认值一致），保存仍由主进程写入。
+  const DEFAULT_SETTINGS_TOPICS = ['ai', 'dev', 'product'];
 
   const state = {
     backend: { state: 'idle', message: '', seq: null },
@@ -58,6 +60,29 @@
       required: false,
       saving: false,
     },
+    settings: {
+      open: false,
+      phase: 'idle', // idle | loading | load-error | ready
+      saving: false,
+      applyingRestart: false,
+      savedLocked: false,
+      testing: false,
+      testStale: false,
+      clearingHistory: false,
+      confirm: null, // null | 'resetTopics' | 'clearHistory' | 'clearKey'
+      discardOpen: false,
+      discardReturnFocus: null,
+      returnFocus: null,
+      loadSeq: 0,
+      saveRunId: 0,
+      testRunId: 0,
+      clearRunId: 0,
+      view: null,
+      catalog: [],
+      baseline: null,
+      draft: null,
+      applyErrorText: '',
+    },
   };
 
   /** @type {Record<string, HTMLElement>} */
@@ -65,6 +90,7 @@
   let formErrorTimer = null;
   let todoErrorTimer = null;
   let voiceStatusTimer = null;
+  let preferencesLoadPromise = null;
 
   // -------------------------------------------------------------------------
   // 基础工具
@@ -253,27 +279,35 @@
     show(els.preferencesError, true);
   }
 
+  /** 首次引导与设置页共用的话题选项构建逻辑（同一目录、同一 label+checkbox 结构）。 */
+  function buildTopicOption(topic, checked, testid, onChange) {
+    const label = createEl('label', 'preference-option');
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.value = topic.id;
+    input.checked = Boolean(checked);
+    if (testid) input.setAttribute('data-testid', testid);
+    input.addEventListener('change', () => onChange(topic.id, input.checked, input));
+    label.append(input, createEl('span', 'preference-label', topic.label));
+    return label;
+  }
+
   function renderPreferenceOptions() {
     els.preferencesOptions.replaceChildren();
     for (const topic of state.preferences.catalog) {
-      const label = createEl('label', 'preference-option');
-      const input = document.createElement('input');
-      input.type = 'checkbox';
-      input.value = topic.id;
-      input.checked = state.preferences.selected.has(topic.id);
-      input.setAttribute('data-testid', `preference-${topic.id}`);
-      input.addEventListener('change', () => {
-        if (input.checked) state.preferences.selected.add(topic.id);
-        else state.preferences.selected.delete(topic.id);
-        clearPreferencesError();
-      });
-      label.append(input, createEl('span', 'preference-label', topic.label));
-      els.preferencesOptions.append(label);
+      els.preferencesOptions.append(
+        buildTopicOption(topic, state.preferences.selected.has(topic.id), `preference-${topic.id}`, (id, checked) => {
+          if (checked) state.preferences.selected.add(id);
+          else state.preferences.selected.delete(id);
+          clearPreferencesError();
+        }),
+      );
     }
   }
 
   function openPreferencesModal(required) {
     if (state.preferences.catalog.length === 0 || state.preferences.open) return;
+    if (state.settings.open) closeSettingsPanel({ restoreFocus: false });
     // 偏好弹窗会把主界面设为 inert，先取消在途语音识别，避免结果写入被遮住的输入框。
     cancelVoiceIfListening();
     state.preferences.open = true;
@@ -298,44 +332,45 @@
     show(els.preferencesModal, false);
     els.app.inert = false;
     els.preferencesSave.disabled = false;
-    els.preferencesButton.focus();
+    els.settingsButton.focus();
   }
 
-  async function loadPreferences() {
-    const res = await safeCall(() => api.getPreferences());
-    if (!res.ok || !res.data || typeof res.data !== 'object') {
+  function loadPreferences() {
+    if (preferencesLoadPromise) return preferencesLoadPromise;
+    preferencesLoadPromise = (async () => {
+      const res = await safeCall(() => api.getPreferences());
+      if (!res.ok || !res.data || typeof res.data !== 'object') {
+        state.preferences.loaded = true;
+        showToast('读取内容偏好失败，仍使用默认内容', 'warn');
+        return;
+      }
+      const data = res.data;
+      const catalog = Array.isArray(data.topicCatalog)
+        ? data.topicCatalog.filter(
+            (topic) => topic && typeof topic.id === 'string' && typeof topic.label === 'string',
+          )
+        : [];
+      const seen = new Set();
+      state.preferences.catalog = catalog.filter((topic) => {
+        if (seen.has(topic.id)) return false;
+        seen.add(topic.id);
+        return true;
+      });
+      const selected = normalizeTopicSelection(data.topics, state.preferences.catalog);
+      if (selected.length > 0) {
+        state.preferences.selected = new Set(selected);
+      } else {
+        state.preferences.selected = new Set(state.preferences.catalog.map((topic) => topic.id));
+      }
+      state.preferences.onboarded = data.onboarded === true;
       state.preferences.loaded = true;
-      showToast('读取内容偏好失败，仍使用默认内容', 'warn');
-      return;
-    }
-    const data = res.data;
-    const catalog = Array.isArray(data.topicCatalog)
-      ? data.topicCatalog.filter(
-          (topic) => topic && typeof topic.id === 'string' && typeof topic.label === 'string',
-        )
-      : [];
-    const seen = new Set();
-    state.preferences.catalog = catalog.filter((topic) => {
-      if (seen.has(topic.id)) return false;
-      seen.add(topic.id);
-      return true;
+      if (!state.preferences.onboarded && state.preferences.catalog.length > 0) {
+        openPreferencesModal(true);
+      }
+    })().finally(() => {
+      preferencesLoadPromise = null;
     });
-    const selected = normalizeTopicSelection(data.topics, state.preferences.catalog);
-    if (selected.length > 0) {
-      state.preferences.selected = new Set(selected);
-    } else {
-      state.preferences.selected = new Set(state.preferences.catalog.map((topic) => topic.id));
-    }
-    state.preferences.onboarded = data.onboarded === true;
-    state.preferences.loaded = true;
-    if (!state.preferences.onboarded && state.preferences.catalog.length > 0) {
-      openPreferencesModal(true);
-    }
-  }
-
-  function handlePreferencesButtonClick() {
-    if (state.preferences.catalog.length === 0 || state.preferences.open) return;
-    openPreferencesModal(false);
+    return preferencesLoadPromise;
   }
 
   function handlePreferencesCancel() {
@@ -379,6 +414,1349 @@
       source: typeof item.source === 'string' ? item.source : '',
     };
     safeCall(() => api.recordNewsClick(payload));
+  }
+
+  // -------------------------------------------------------------------------
+  // 设置面板（内容偏好、点击历史、AI 自动摘要）
+  // 安全约定：API Key 仅存在于 #settings-ai-key 输入框与局部变量中，
+  // 不写入 state、浏览器持久化存储或日志；主进程返回的视图不含 Key。
+  // -------------------------------------------------------------------------
+
+  function toFiniteNonNegativeInt(value, fallback) {
+    const num = typeof value === 'number' ? value : Number(value);
+    if (!Number.isFinite(num) || num < 0) return fallback;
+    return Math.floor(num);
+  }
+
+  function sanitizeClickStats(raw) {
+    const data = raw && typeof raw === 'object' ? raw : {};
+    const lastAt =
+      typeof data.lastAt === 'string' || (typeof data.lastAt === 'number' && Number.isFinite(data.lastAt))
+        ? data.lastAt
+        : null;
+    return {
+      count: toFiniteNonNegativeInt(data.count, 0),
+      bytes: toFiniteNonNegativeInt(data.bytes, 0),
+      lastAt,
+      exists: data.exists === true,
+    };
+  }
+
+  function sanitizeAiStored(raw) {
+    const data = raw && typeof raw === 'object' ? raw : {};
+    const timeoutNum = typeof data.timeoutMs === 'number' ? data.timeoutMs : Number(data.timeoutMs);
+    const timeoutMs =
+      Number.isFinite(timeoutNum) && timeoutNum > 0 ? Math.round(timeoutNum) : F.DEFAULT_AI_TIMEOUT_MS;
+    return {
+      enabled: typeof data.enabled === 'boolean' ? data.enabled : true,
+      baseUrl:
+        typeof data.baseUrl === 'string' && data.baseUrl.trim() ? data.baseUrl.trim() : F.DEFAULT_AI_BASE_URL,
+      model: typeof data.model === 'string' && data.model.trim() ? data.model.trim() : F.DEFAULT_AI_MODEL,
+      timeoutMs,
+    };
+  }
+
+  /** 防御性归一化主进程返回的 SettingsView（字段缺失时回退安全默认值；不保留任何未知字段）。 */
+  function sanitizeSettingsView(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const prefsRaw = raw.preferences && typeof raw.preferences === 'object' ? raw.preferences : {};
+    const catalogRaw = Array.isArray(prefsRaw.topicCatalog) ? prefsRaw.topicCatalog : [];
+    const seen = new Set();
+    const catalog = [];
+    for (const topic of catalogRaw) {
+      if (!topic || typeof topic.id !== 'string' || typeof topic.label !== 'string') continue;
+      if (seen.has(topic.id)) continue;
+      seen.add(topic.id);
+      catalog.push({ id: topic.id, label: topic.label });
+    }
+    if (catalog.length === 0) return null;
+
+    const storageRaw = raw.storage && typeof raw.storage === 'object' ? raw.storage : {};
+    const storage = {
+      dataDir: typeof storageRaw.dataDir === 'string' ? storageRaw.dataDir : '',
+      preferencesFile:
+        typeof storageRaw.preferencesFile === 'string' && storageRaw.preferencesFile
+          ? storageRaw.preferencesFile
+          : 'preferences.json',
+      interactionsFile:
+        typeof storageRaw.interactionsFile === 'string' && storageRaw.interactionsFile
+          ? storageRaw.interactionsFile
+          : 'interactions.jsonl',
+      settingsFile:
+        typeof storageRaw.settingsFile === 'string' && storageRaw.settingsFile
+          ? storageRaw.settingsFile
+          : 'settings.json',
+      keyFile:
+        typeof storageRaw.keyFile === 'string' && storageRaw.keyFile
+          ? storageRaw.keyFile
+          : 'secrets/llm-key.dat',
+    };
+
+    const aiRaw = raw.ai && typeof raw.ai === 'object' ? raw.ai : {};
+    const overridesRaw = aiRaw.overrides && typeof aiRaw.overrides === 'object' ? aiRaw.overrides : {};
+    const overrides = {
+      enabled: overridesRaw.enabled === true,
+      baseUrl: overridesRaw.baseUrl === true,
+      model: overridesRaw.model === true,
+      timeoutMs: overridesRaw.timeoutMs === true,
+      apiKey: overridesRaw.apiKey === true,
+    };
+    const sourcesRaw = aiRaw.sources && typeof aiRaw.sources === 'object' ? aiRaw.sources : {};
+    const sources = {
+      enabled: typeof sourcesRaw.enabled === 'string' ? sourcesRaw.enabled : 'default',
+      baseUrl: typeof sourcesRaw.baseUrl === 'string' ? sourcesRaw.baseUrl : 'default',
+      model: typeof sourcesRaw.model === 'string' ? sourcesRaw.model : 'default',
+      timeoutMs: typeof sourcesRaw.timeoutMs === 'string' ? sourcesRaw.timeoutMs : 'default',
+      apiKey: typeof sourcesRaw.apiKey === 'string' ? sourcesRaw.apiKey : 'none',
+    };
+    const apiKeyRaw = aiRaw.apiKey && typeof aiRaw.apiKey === 'object' ? aiRaw.apiKey : {};
+    const keyStates = ['none', 'saved', 'undecryptable', 'unavailable'];
+    const apiKey = {
+      hasSavedKey: apiKeyRaw.hasSavedKey === true,
+      keyState: keyStates.includes(apiKeyRaw.keyState) ? apiKeyRaw.keyState : 'none',
+      encryptionAvailable: apiKeyRaw.encryptionAvailable !== false,
+      source: typeof apiKeyRaw.source === 'string' ? apiKeyRaw.source : 'none',
+      envKeyName: typeof apiKeyRaw.envKeyName === 'string' ? apiKeyRaw.envKeyName : '',
+    };
+
+    return {
+      preferences: {
+        onboarded: prefsRaw.onboarded === true,
+        topics: normalizeTopicSelection(prefsRaw.topics, catalog),
+        topicCatalog: catalog,
+        clickPersonalization: prefsRaw.clickPersonalization !== false,
+      },
+      clickStats: sanitizeClickStats(raw.clickStats),
+      storage,
+      ai: {
+        stored: sanitizeAiStored(aiRaw.stored),
+        effective: sanitizeAiStored(aiRaw.effective || aiRaw.stored),
+        sources,
+        overrides,
+        apiKey,
+        offline: aiRaw.offline === true,
+        externalBackend: aiRaw.externalBackend === true,
+        settingsExists: aiRaw.settingsExists === true,
+        settingsWarning:
+          typeof aiRaw.settingsWarning === 'string' && aiRaw.settingsWarning.trim()
+            ? aiRaw.settingsWarning.trim()
+            : null,
+      },
+    };
+  }
+
+  function buildSettingsBaseline(view) {
+    const catalog = view.preferences.topicCatalog;
+    let topics = normalizeTopicSelection(view.preferences.topics, catalog);
+    if (topics.length === 0) topics = normalizeTopicSelection(DEFAULT_SETTINGS_TOPICS, catalog);
+    if (topics.length === 0) topics = catalog.map((topic) => topic.id);
+    const stored = view.ai.stored;
+    return {
+      topics,
+      clickPersonalization: view.preferences.clickPersonalization === true,
+      enabled: stored.enabled === true,
+      baseUrl: stored.baseUrl,
+      model: stored.model,
+      timeout: String(stored.timeoutMs),
+    };
+  }
+
+  function buildSettingsDraft(baseline) {
+    return {
+      topics: new Set(baseline.topics),
+      clickPersonalization: baseline.clickPersonalization,
+      enabled: baseline.enabled,
+      baseUrl: baseline.baseUrl,
+      model: baseline.model,
+      timeout: baseline.timeout,
+      keyAction: 'keep', // keep | replace | clear
+    };
+  }
+
+  function syncPreferencesFromView(view) {
+    if (!view) return;
+    const catalog = view.preferences.topicCatalog;
+    if (Array.isArray(catalog) && catalog.length > 0) state.preferences.catalog = catalog;
+    state.preferences.onboarded = view.preferences.onboarded === true;
+    const selected = normalizeTopicSelection(view.preferences.topics, state.preferences.catalog);
+    if (selected.length > 0) state.preferences.selected = new Set(selected);
+  }
+
+  function adoptPreferencesFromSettingsView(view) {
+    if (!view) return;
+    state.preferences.catalog = view.preferences.topicCatalog;
+    state.preferences.onboarded = view.preferences.onboarded === true;
+    const selected = normalizeTopicSelection(view.preferences.topics, view.preferences.topicCatalog);
+    state.preferences.selected = new Set(
+      selected.length > 0 ? selected : view.preferences.topicCatalog.map((topic) => topic.id),
+    );
+    state.preferences.loaded = true;
+  }
+
+  function settingsApiAvailable(name) {
+    return Boolean(api && typeof api[name] === 'function');
+  }
+
+  function notifySettingsPanelOpen(open) {
+    if (!settingsApiAvailable('setSettingsPanelOpen')) return;
+    safeCall(() => api.setSettingsPanelOpen(Boolean(open)));
+  }
+
+  function fieldErrorEntry(kind) {
+    if (kind === 'topics') return { el: els.settingsTopicsError, input: null };
+    if (kind === 'baseUrl') return { el: els.settingsAiBaseUrlError, input: els.settingsAiBaseUrl };
+    if (kind === 'model') return { el: els.settingsAiModelError, input: els.settingsAiModel };
+    if (kind === 'timeout') return { el: els.settingsAiTimeoutError, input: els.settingsAiTimeout };
+    if (kind === 'key') return { el: els.settingsAiKeyError, input: els.settingsAiKey };
+    return null;
+  }
+
+  function setSettingsFieldError(kind, message) {
+    const entry = fieldErrorEntry(kind);
+    if (!entry) return;
+    const text = typeof message === 'string' ? message.trim() : '';
+    entry.el.textContent = text;
+    show(entry.el, Boolean(text));
+    if (entry.input) {
+      if (text) entry.input.setAttribute('aria-invalid', 'true');
+      else entry.input.removeAttribute('aria-invalid');
+    }
+  }
+
+  function clearSettingsFieldErrors() {
+    ['topics', 'baseUrl', 'model', 'timeout', 'key'].forEach((kind) => setSettingsFieldError(kind, ''));
+  }
+
+  function clearSettingsSaveError() {
+    els.settingsSaveError.textContent = '';
+    show(els.settingsSaveError, false);
+  }
+
+  function showSettingsSaveError(message) {
+    const text = typeof message === 'string' ? message.trim() : '';
+    els.settingsSaveError.textContent = text;
+    show(els.settingsSaveError, Boolean(text));
+  }
+
+  function setClearHistoryError(message) {
+    const text = typeof message === 'string' ? message.trim() : '';
+    els.settingsClearHistoryError.textContent = text;
+    show(els.settingsClearHistoryError, Boolean(text));
+  }
+
+  function setTestResult(text, tone) {
+    const el = els.settingsAiTestResult;
+    const message = typeof text === 'string' ? text : '';
+    const kind = typeof tone === 'string' ? tone : 'idle';
+    el.textContent = '';
+    el.className = 'settings-test-result' + (kind !== 'idle' ? ` is-${kind}` : '');
+    if (kind === 'error') {
+      el.setAttribute('role', 'alert');
+      el.setAttribute('aria-live', 'assertive');
+    } else {
+      el.setAttribute('role', 'status');
+      el.setAttribute('aria-live', 'polite');
+    }
+    if (message) el.textContent = message;
+  }
+
+  function setKeyInputVisible(visible) {
+    const shown = Boolean(visible);
+    els.settingsAiKey.type = shown ? 'text' : 'password';
+    els.settingsAiKeyToggle.setAttribute('aria-pressed', shown ? 'true' : 'false');
+    els.settingsAiKeyToggle.setAttribute(
+      'aria-label',
+      shown ? '隐藏新输入的 API Key' : '显示新输入的 API Key',
+    );
+    els.settingsAiKeyToggle.title = shown ? '隐藏新输入的 API Key' : '显示新输入的 API Key';
+    els.settingsAiKeyToggleLabel.textContent = shown ? '隐藏' : '显示';
+    els.settingsAiKeyToggleIcon.setAttribute('href', shown ? '#i-eye-off' : '#i-eye');
+  }
+
+  function computeKeyStatus() {
+    const s = state.settings;
+    if (!s.view || !s.view.ai || !s.view.ai.apiKey) return null;
+    const key = s.view.ai.apiKey;
+    return F.formatAiKeyStatus({
+      source: key.source,
+      keyState: key.keyState,
+      hasSavedKey: key.hasSavedKey,
+      encryptionAvailable: key.encryptionAvailable,
+      envKeyName: key.envKeyName,
+      pendingClear: Boolean(s.draft && s.draft.keyAction === 'clear'),
+    });
+  }
+
+  function renderSettingsKeyStatus() {
+    const status = computeKeyStatus();
+    if (!status) return;
+    const s = state.settings;
+    const replacing = Boolean(s.draft && s.draft.keyAction === 'replace' && els.settingsAiKey.value !== '');
+    const primary = replacing ? '将保存新输入的 API Key（保存成功后生效）' : status.text;
+    els.settingsAiKeyStatus.textContent = primary;
+    els.settingsAiKeyStatus.dataset.tone = replacing ? 'saved' : status.tone;
+    els.settingsAiKey.placeholder = status.placeholder;
+    els.settingsAiKeyNote.textContent = status.detail || '';
+    show(els.settingsAiKeyNote, Boolean(status.detail));
+    show(els.settingsAiEncryptionWarning, Boolean(status.showEncryptionWarning));
+    els.settingsAiKeyClear.disabled = !status.canClear || s.saving || s.savedLocked || s.phase !== 'ready';
+    let clearTitle = '没有已保存的 API Key';
+    if (status.canClear) clearTitle = '清除本机加密保存的 API Key';
+    else if (s.draft && s.draft.keyAction === 'clear') clearTitle = '已标记清除，保存后生效';
+    els.settingsAiKeyClear.title = clearTitle;
+  }
+
+  function renderSettingsTestButton() {
+    const s = state.settings;
+    const busy = Boolean(s.testing);
+    const disabled = s.phase !== 'ready' || busy || s.saving || s.savedLocked;
+    els.settingsTestAi.disabled = disabled;
+    els.settingsTestAi.setAttribute('aria-busy', busy ? 'true' : 'false');
+    els.settingsTestAi.classList.toggle('busy', busy);
+    els.settingsTestAiLabel.textContent = busy ? '测试中…' : '测试连接';
+  }
+
+  function renderClickHistoryControls() {
+    const s = state.settings;
+    const count = s.view ? sanitizeClickStats(s.view.clickStats).count : 0;
+    const locked = s.phase !== 'ready' || s.saving || s.savedLocked;
+    const busy = Boolean(s.clearingHistory);
+    els.settingsClearHistory.disabled = locked || busy || count <= 0;
+    els.settingsClearHistoryCancel.disabled = busy;
+    els.settingsClearHistoryApply.disabled = busy;
+    els.settingsClearHistoryApply.textContent = busy ? '正在清空…' : '确认清空';
+  }
+
+  function buildClearHistoryConfirmText(count) {
+    const n = typeof count === 'number' && Number.isFinite(count) && count > 0 ? Math.floor(count) : 0;
+    return `将永久删除本机全部 ${n} 条点击记录（interactions.jsonl），删除后无法恢复；已选话题不受影响。`;
+  }
+
+  function renderSettingsClickStats() {
+    const s = state.settings;
+    const stats = sanitizeClickStats(s.view ? s.view.clickStats : null);
+    const view = F.formatClickStats(stats);
+    els.settingsClickStats.textContent = view.fullText;
+    els.settingsClickStats.dataset.empty = view.empty ? 'true' : 'false';
+    els.settingsClearHistoryConfirmText.textContent = buildClearHistoryConfirmText(stats.count);
+    renderClickHistoryControls();
+  }
+
+  function renderSettingsStorage() {
+    const s = state.settings;
+    if (!s.view) return;
+    const storage = s.view.storage;
+    els.settingsDataDir.textContent = storage.dataDir || '—';
+    els.settingsPreferencesFile.textContent = storage.preferencesFile;
+    els.settingsInteractionsFile.textContent = storage.interactionsFile;
+    els.settingsAiSettingsFile.textContent = storage.settingsFile;
+    els.settingsKeyFile.textContent = storage.keyFile;
+  }
+
+  function setOverrideNote(el, text) {
+    el.textContent = text || '';
+    show(el, Boolean(text));
+  }
+
+  function renderSettingsOverrides() {
+    const overrides = state.settings.view ? state.settings.view.ai.overrides : null;
+    setOverrideNote(els.settingsAiEnabledOverride, F.formatEnvOverrideNotice(overrides, 'enabled'));
+    setOverrideNote(els.settingsAiBaseUrlOverride, F.formatEnvOverrideNotice(overrides, 'baseUrl'));
+    setOverrideNote(els.settingsAiModelOverride, F.formatEnvOverrideNotice(overrides, 'model'));
+    setOverrideNote(els.settingsAiTimeoutOverride, F.formatEnvOverrideNotice(overrides, 'timeoutMs'));
+  }
+
+  function renderSettingsNotices() {
+    const s = state.settings;
+    if (!s.view) return;
+    const ai = s.view.ai;
+    show(els.settingsOfflineNotice, ai.offline === true);
+    show(els.settingsExternalNotice, ai.externalBackend === true);
+    const warning = typeof ai.settingsWarning === 'string' ? ai.settingsWarning.trim() : '';
+    els.settingsAiSettingsWarningText.textContent = warning ? `设置文件提示：${warning}` : '';
+    show(els.settingsAiSettingsWarning, Boolean(warning));
+  }
+
+  function renderSettingsEndpointPreview() {
+    const draft = state.settings.draft;
+    const preview = draft ? F.buildEndpointPreview(draft.baseUrl) : '';
+    els.settingsAiEndpoint.textContent = preview || '—';
+  }
+
+  function renderSettingsTopics() {
+    const s = state.settings;
+    els.settingsTopics.replaceChildren();
+    if (!s.draft || !s.catalog) return;
+    const draft = s.draft;
+    const fragment = document.createDocumentFragment();
+    for (const topic of s.catalog) {
+      fragment.append(
+        buildTopicOption(topic, draft.topics.has(topic.id), `settings-topic-${topic.id}`, (id, checked) => {
+          if (checked) draft.topics.add(id);
+          else draft.topics.delete(id);
+          setSettingsFieldError('topics', '');
+          clearSettingsSaveError();
+        }),
+      );
+    }
+    els.settingsTopics.append(fragment);
+  }
+
+  function syncSettingsTopicCheckboxes() {
+    const s = state.settings;
+    if (!s.draft) return;
+    const selected = s.draft.topics;
+    const inputs = els.settingsTopics.querySelectorAll('input[type="checkbox"]');
+    for (const input of inputs) input.checked = selected.has(input.value);
+  }
+
+  function renderSettingsForm() {
+    const s = state.settings;
+    if (!s.draft) return;
+    const draft = s.draft;
+    renderSettingsTopics();
+    els.settingsClickPersonalization.checked = Boolean(draft.clickPersonalization);
+    els.settingsClickPersonalization.setAttribute(
+      'aria-checked',
+      draft.clickPersonalization ? 'true' : 'false',
+    );
+    els.settingsAiEnabled.checked = Boolean(draft.enabled);
+    els.settingsAiEnabled.setAttribute('aria-checked', draft.enabled ? 'true' : 'false');
+    els.settingsAiBaseUrl.value = draft.baseUrl;
+    els.settingsAiModel.value = draft.model;
+    els.settingsAiTimeout.value = draft.timeout;
+  }
+
+  function renderSettingsMeta() {
+    if (!state.settings.view) return;
+    renderSettingsNotices();
+    renderSettingsOverrides();
+    renderSettingsEndpointPreview();
+    renderSettingsKeyStatus();
+    renderSettingsClickStats();
+    renderSettingsStorage();
+  }
+
+  function renderSettingsPhase() {
+    const phase = state.settings.phase;
+    show(els.settingsLoading, phase === 'loading');
+    show(els.settingsLoadError, phase === 'load-error');
+    show(els.settingsForm, phase === 'ready');
+  }
+
+  function renderSettingsFooter() {
+    const s = state.settings;
+    const ready = s.phase === 'ready';
+    const busy = Boolean(s.saving);
+    const locked = Boolean(s.savedLocked);
+    els.settingsSave.disabled = !ready || busy || locked || s.testing || s.clearingHistory;
+    els.settingsSave.textContent = busy ? '保存中…' : locked ? '已保存' : '保存设置';
+    els.settingsSave.setAttribute('aria-busy', busy ? 'true' : 'false');
+    els.settingsCancel.disabled = busy;
+    els.settingsCancel.textContent = locked ? '关闭' : '取消';
+    els.settingsClose.disabled = busy;
+    show(els.settingsApplyStatus, Boolean(busy && s.applyingRestart));
+    els.settingsForm.inert = Boolean(busy || locked);
+    els.settingsPanel.setAttribute('aria-busy', busy ? 'true' : 'false');
+    renderSettingsTestButton();
+    const status = computeKeyStatus();
+    els.settingsAiKeyClear.disabled = !status || !status.canClear || busy || locked || !ready;
+    renderClickHistoryControls();
+  }
+
+  function resetSettingsConfirmDom() {
+    show(els.settingsResetTopicsConfirm, false);
+    show(els.settingsClearHistoryConfirm, false);
+    show(els.settingsAiKeyClearConfirm, false);
+    show(els.settingsDiscardConfirm, false);
+    show(els.settingsApplyError, false);
+    show(els.settingsApplyStatus, false);
+    els.settingsApplyErrorText.textContent = '';
+    state.settings.confirm = null;
+    state.settings.discardOpen = false;
+    state.settings.discardReturnFocus = null;
+  }
+
+  function resetSettingsPanelDom() {
+    // 清空 Key 输入、草稿与迟到结果；关闭/重新打开/主进程强制隐藏时均调用。
+    els.settingsAiKey.value = '';
+    setKeyInputVisible(false);
+    els.settingsAiBaseUrl.value = '';
+    els.settingsAiModel.value = '';
+    els.settingsAiTimeout.value = '';
+    els.settingsTopics.replaceChildren();
+    els.settingsAiEndpoint.textContent = '—';
+    els.settingsAiKeyStatus.textContent = '未配置';
+    els.settingsAiKeyStatus.dataset.tone = 'muted';
+    els.settingsAiKeyNote.textContent = '';
+    show(els.settingsAiKeyNote, false);
+    els.settingsAiKey.placeholder = '未配置';
+    show(els.settingsAiEncryptionWarning, false);
+    els.settingsClickStats.textContent = '暂无点击记录';
+    els.settingsClickStats.dataset.empty = 'true';
+    els.settingsClearHistoryConfirmText.textContent = buildClearHistoryConfirmText(0);
+    els.settingsDataDir.textContent = '—';
+    els.settingsPreferencesFile.textContent = 'preferences.json';
+    els.settingsInteractionsFile.textContent = 'interactions.jsonl';
+    els.settingsAiSettingsFile.textContent = 'settings.json';
+    els.settingsKeyFile.textContent = 'secrets/llm-key.dat';
+    show(els.settingsOfflineNotice, false);
+    show(els.settingsExternalNotice, false);
+    show(els.settingsAiSettingsWarning, false);
+    els.settingsAiSettingsWarningText.textContent = '';
+    setOverrideNote(els.settingsAiEnabledOverride, '');
+    setOverrideNote(els.settingsAiBaseUrlOverride, '');
+    setOverrideNote(els.settingsAiModelOverride, '');
+    setOverrideNote(els.settingsAiTimeoutOverride, '');
+    els.settingsAiAdvanced.open = false;
+    els.settingsClickPersonalization.checked = false;
+    els.settingsClickPersonalization.setAttribute('aria-checked', 'false');
+    els.settingsAiEnabled.checked = false;
+    els.settingsAiEnabled.setAttribute('aria-checked', 'false');
+    clearSettingsFieldErrors();
+    clearSettingsSaveError();
+    setClearHistoryError('');
+    setTestResult('', 'idle');
+    resetSettingsConfirmDom();
+    els.settingsForm.inert = false;
+    els.settingsPanel.setAttribute('aria-busy', 'false');
+    els.settingsLoading.hidden = true;
+    els.settingsLoadError.hidden = true;
+    els.settingsForm.hidden = true;
+    els.settingsSave.disabled = true;
+    els.settingsSave.textContent = '保存设置';
+    els.settingsSave.setAttribute('aria-busy', 'false');
+    els.settingsCancel.disabled = false;
+    els.settingsCancel.textContent = '取消';
+    els.settingsClose.disabled = false;
+    els.settingsTestAi.disabled = true;
+    els.settingsTestAi.setAttribute('aria-busy', 'false');
+    els.settingsTestAi.classList.remove('busy');
+    els.settingsTestAiLabel.textContent = '测试连接';
+    els.settingsClearHistory.disabled = true;
+    els.settingsClearHistoryCancel.disabled = false;
+    els.settingsClearHistoryApply.disabled = false;
+    els.settingsClearHistoryApply.textContent = '确认清空';
+    els.settingsAiKeyClear.disabled = true;
+  }
+
+  function confirmPanelEl(kind) {
+    if (kind === 'resetTopics') return els.settingsResetTopicsConfirm;
+    if (kind === 'clearHistory') return els.settingsClearHistoryConfirm;
+    if (kind === 'clearKey') return els.settingsAiKeyClearConfirm;
+    return null;
+  }
+
+  function confirmCancelEl(kind) {
+    if (kind === 'resetTopics') return els.settingsResetTopicsCancel;
+    if (kind === 'clearHistory') return els.settingsClearHistoryCancel;
+    if (kind === 'clearKey') return els.settingsAiKeyClearCancel;
+    return null;
+  }
+
+  function confirmTriggerEl(kind) {
+    if (kind === 'resetTopics') return els.settingsResetTopics;
+    if (kind === 'clearHistory') return els.settingsClearHistory;
+    if (kind === 'clearKey') return els.settingsAiKeyClear;
+    return null;
+  }
+
+  function openInlineConfirm(kind) {
+    const s = state.settings;
+    if (!s.open || s.phase !== 'ready' || s.saving || s.savedLocked || s.discardOpen) return;
+    if (kind === 'resetTopics' && !els.settingsResetTopics.disabled && s.draft) {
+      if (s.confirm === kind) return;
+      if (s.confirm) closeInlineConfirm(false);
+      s.confirm = kind;
+      show(els.settingsResetTopicsConfirm, true);
+      els.settingsResetTopicsCancel.focus();
+      return;
+    }
+    if (kind === 'clearHistory') {
+      if (s.clearingHistory) return;
+      const count = sanitizeClickStats(s.view ? s.view.clickStats : null).count;
+      if (count <= 0) return;
+      if (s.confirm === kind) return;
+      if (s.confirm) closeInlineConfirm(false);
+      setClearHistoryError('');
+      s.confirm = kind;
+      show(els.settingsClearHistoryConfirm, true);
+      els.settingsClearHistoryCancel.focus();
+      return;
+    }
+    if (kind === 'clearKey') {
+      const status = computeKeyStatus();
+      if (!status || !status.canClear) return;
+      if (s.confirm === kind) return;
+      if (s.confirm) closeInlineConfirm(false);
+      s.confirm = kind;
+      show(els.settingsAiKeyClearConfirm, true);
+      els.settingsAiKeyClearCancel.focus();
+    }
+  }
+
+  function closeInlineConfirm(restoreFocus) {
+    const s = state.settings;
+    const kind = s.confirm;
+    if (!kind) return;
+    s.confirm = null;
+    const panel = confirmPanelEl(kind);
+    if (panel) show(panel, false);
+    if (!restoreFocus) return;
+    const trigger = confirmTriggerEl(kind);
+    if (
+      trigger &&
+      !trigger.disabled &&
+      !trigger.closest('[hidden]') &&
+      !trigger.closest('[inert]')
+    ) {
+      trigger.focus();
+    } else if (els.settingsClose && !els.settingsClose.disabled) {
+      els.settingsClose.focus();
+    }
+  }
+
+  function openDiscardConfirm() {
+    const s = state.settings;
+    if (!s.open || s.saving) return;
+    if (s.confirm) closeInlineConfirm(false);
+    const active = document.activeElement;
+    s.discardReturnFocus = active && els.settingsPanel.contains(active) ? active : null;
+    s.discardOpen = true;
+    show(els.settingsDiscardConfirm, true);
+    els.settingsDiscardCancel.focus();
+  }
+
+  function closeDiscardConfirm(restoreFocus) {
+    const s = state.settings;
+    if (!s.discardOpen) return;
+    s.discardOpen = false;
+    show(els.settingsDiscardConfirm, false);
+    const target = s.discardReturnFocus;
+    s.discardReturnFocus = null;
+    if (!restoreFocus) return;
+    if (
+      target &&
+      document.contains(target) &&
+      typeof target.focus === 'function' &&
+      !target.disabled &&
+      !target.closest('[hidden]') &&
+      !target.closest('[inert]')
+    ) {
+      target.focus();
+    } else if (els.settingsCancel && !els.settingsCancel.disabled) {
+      els.settingsCancel.focus();
+    } else if (els.settingsClose && !els.settingsClose.disabled) {
+      els.settingsClose.focus();
+    }
+  }
+
+  function isSettingsDirty() {
+    const s = state.settings;
+    if (!s.open || !s.baseline || !s.draft || s.savedLocked) return false;
+    const d = s.draft;
+    const b = s.baseline;
+    if (d.clickPersonalization !== b.clickPersonalization) return true;
+    if (d.enabled !== b.enabled) return true;
+    if (d.keyAction !== 'keep') return true;
+    if (els.settingsAiKey.value !== '') return true;
+    if (d.topics.size !== b.topics.length) return true;
+    for (const id of b.topics) {
+      if (!d.topics.has(id)) return true;
+    }
+    if (d.baseUrl.trim() !== b.baseUrl.trim()) return true;
+    if (d.model.trim() !== b.model.trim()) return true;
+    if (d.timeout.trim() !== b.timeout.trim()) return true;
+    return false;
+  }
+
+  function applyLoadedSettings(view) {
+    const s = state.settings;
+    s.view = view;
+    s.catalog = view.preferences.topicCatalog;
+    s.baseline = buildSettingsBaseline(view);
+    s.draft = buildSettingsDraft(s.baseline);
+    s.savedLocked = false;
+    s.saving = false;
+    s.applyingRestart = false;
+    s.testing = false;
+    s.testStale = false;
+    s.clearingHistory = false;
+    s.confirm = null;
+    s.discardOpen = false;
+    s.discardReturnFocus = null;
+    syncPreferencesFromView(view);
+    els.settingsAiKey.value = '';
+    setKeyInputVisible(false);
+    clearSettingsFieldErrors();
+    clearSettingsSaveError();
+    setClearHistoryError('');
+    setTestResult('', 'idle');
+    resetSettingsConfirmDom();
+    els.settingsAiAdvanced.open = Boolean(view.ai.overrides && view.ai.overrides.timeoutMs);
+    renderSettingsForm();
+    renderSettingsMeta();
+  }
+
+  async function fetchSettingsAndRender() {
+    const s = state.settings;
+    if (!s.open) return;
+    const seq = ++s.loadSeq;
+    s.phase = 'loading';
+    clearSettingsFieldErrors();
+    clearSettingsSaveError();
+    setClearHistoryError('');
+    show(els.settingsApplyError, false);
+    els.settingsApplyErrorText.textContent = '';
+    renderSettingsPhase();
+    renderSettingsFooter();
+    if (!settingsApiAvailable('getSettings')) {
+      if (seq !== s.loadSeq || !s.open) return;
+      s.phase = 'load-error';
+      els.settingsLoadErrorText.textContent = '读取设置失败：设置功能暂不可用，请重启应用';
+      renderSettingsPhase();
+      renderSettingsFooter();
+      els.settingsRetry.focus();
+      return;
+    }
+    const res = await safeCall(() => api.getSettings());
+    if (seq !== s.loadSeq || !s.open) return;
+    if (!res.ok || !res.data) {
+      s.phase = 'load-error';
+      const message =
+        res.error && typeof res.error.message === 'string' && res.error.message.trim()
+          ? res.error.message.trim()
+          : '请稍后重试';
+      els.settingsLoadErrorText.textContent = `读取设置失败：${message}`;
+      renderSettingsPhase();
+      renderSettingsFooter();
+      els.settingsRetry.focus();
+      return;
+    }
+    const view = sanitizeSettingsView(res.data);
+    if (!view) {
+      s.phase = 'load-error';
+      els.settingsLoadErrorText.textContent = '读取设置失败：返回的设置数据格式异常，请重试';
+      renderSettingsPhase();
+      renderSettingsFooter();
+      els.settingsRetry.focus();
+      return;
+    }
+    if (view.preferences.onboarded !== true) {
+      // 首次引导尚未完成：不得绕过，关闭设置并强制显示引导弹窗。
+      adoptPreferencesFromSettingsView(view);
+      closeSettingsPanel({ restoreFocus: false });
+      if (state.preferences.catalog.length > 0) openPreferencesModal(true);
+      return;
+    }
+    applyLoadedSettings(view);
+    s.phase = 'ready';
+    renderSettingsPhase();
+    renderSettingsFooter();
+    const active = document.activeElement;
+    const activeUnavailable =
+      !active ||
+      active === document.body ||
+      !els.settingsPanel.contains(active) ||
+      Boolean(active.closest('[hidden]')) ||
+      (typeof active.getClientRects === 'function' && active.getClientRects().length === 0);
+    if (activeUnavailable) {
+      const firstTopic = els.settingsTopics.querySelector('input[type="checkbox"]');
+      if (firstTopic) firstTopic.focus();
+      else if (!els.settingsClose.disabled) els.settingsClose.focus();
+    }
+  }
+
+  function handleSettingsRetry() {
+    if (!state.settings.open || state.settings.phase !== 'load-error') return;
+    fetchSettingsAndRender();
+  }
+
+  async function openSettingsPanel() {
+    const s = state.settings;
+    if (s.open || state.preferences.open) return;
+    if (!state.preferences.loaded) {
+      await loadPreferences();
+      if (s.open) return;
+      if (!state.preferences.onboarded && state.preferences.catalog.length > 0) {
+        openPreferencesModal(true);
+        return;
+      }
+    }
+    if (!state.preferences.onboarded && state.preferences.catalog.length > 0) {
+      openPreferencesModal(true);
+      return;
+    }
+    if (state.preferences.open || s.open) return;
+    const active = document.activeElement;
+    s.returnFocus = active && active !== document.body ? active : els.settingsButton;
+    s.open = true;
+    s.phase = 'loading';
+    s.saving = false;
+    s.applyingRestart = false;
+    s.savedLocked = false;
+    s.testing = false;
+    s.testStale = false;
+    s.clearingHistory = false;
+    s.confirm = null;
+    s.discardOpen = false;
+    s.discardReturnFocus = null;
+    s.view = null;
+    s.catalog = [];
+    s.baseline = null;
+    s.draft = null;
+    s.applyErrorText = '';
+    s.loadSeq += 1;
+    s.saveRunId += 1;
+    s.testRunId += 1;
+    s.clearRunId += 1;
+    cancelVoiceIfListening();
+    resetSettingsPanelDom();
+    show(els.settingsModal, true);
+    els.app.inert = true;
+    renderSettingsPhase();
+    renderSettingsFooter();
+    els.settingsClose.focus();
+    notifySettingsPanelOpen(true);
+    await fetchSettingsAndRender();
+  }
+
+  function handleSettingsButtonClick() {
+    if (state.settings.open || state.preferences.open) return;
+    if (state.preferences.loaded && !state.preferences.onboarded && state.preferences.catalog.length > 0) {
+      openPreferencesModal(true);
+      return;
+    }
+    openSettingsPanel();
+  }
+
+  async function handleOpenSettingsRequest() {
+    if (!state.preferences.loaded) {
+      await loadPreferences();
+    }
+    if (state.preferences.open) return; // 首次引导必须完成，设置入口不得绕过
+    if (!state.preferences.onboarded && state.preferences.catalog.length > 0) {
+      openPreferencesModal(true);
+      return;
+    }
+    if (state.settings.open) {
+      if (state.settings.phase === 'load-error') {
+        fetchSettingsAndRender();
+      } else if (!state.settings.saving && els.settingsClose && !els.settingsClose.disabled) {
+        els.settingsClose.focus();
+      }
+      return;
+    }
+    openSettingsPanel();
+  }
+
+  function requestCloseSettings() {
+    const s = state.settings;
+    if (!s.open || s.saving || s.discardOpen) return;
+    if (s.savedLocked) {
+      closeSettingsPanel({ restoreFocus: true });
+      return;
+    }
+    if (isSettingsDirty()) {
+      openDiscardConfirm();
+      return;
+    }
+    closeSettingsPanel({ restoreFocus: true });
+  }
+
+  function handleSettingsEscape() {
+    const s = state.settings;
+    if (!s.open || s.saving) return;
+    if (s.discardOpen) {
+      closeDiscardConfirm(true);
+      return;
+    }
+    if (s.confirm) {
+      closeInlineConfirm(true);
+      return;
+    }
+    requestCloseSettings();
+  }
+
+  function closeSettingsPanel(options) {
+    const s = state.settings;
+    if (!s.open) return;
+    const opts = options || {};
+    const returnTarget = s.returnFocus;
+    s.loadSeq += 1;
+    s.saveRunId += 1;
+    s.testRunId += 1;
+    s.clearRunId += 1;
+    s.open = false;
+    s.phase = 'idle';
+    s.saving = false;
+    s.applyingRestart = false;
+    s.savedLocked = false;
+    s.testing = false;
+    s.testStale = false;
+    s.clearingHistory = false;
+    s.confirm = null;
+    s.discardOpen = false;
+    s.discardReturnFocus = null;
+    s.view = null;
+    s.catalog = [];
+    s.baseline = null;
+    s.draft = null;
+    s.applyErrorText = '';
+    resetSettingsPanelDom();
+    show(els.settingsModal, false);
+    els.app.inert = Boolean(state.preferences.open);
+    notifySettingsPanelOpen(false);
+    if (opts.restoreFocus === false) {
+      s.returnFocus = null;
+      return;
+    }
+    let target = returnTarget;
+    if (
+      !target ||
+      typeof target.focus !== 'function' ||
+      !document.contains(target) ||
+      target.disabled ||
+      target.closest('[hidden]') ||
+      target.closest('[inert]')
+    ) {
+      target = els.settingsButton;
+    }
+    s.returnFocus = null;
+    if (target && typeof target.focus === 'function') target.focus();
+  }
+
+  function handleMainCloseSettings() {
+    if (!state.settings.open) return;
+    // 主进程显式隐藏窗口：立即强制关闭并丢弃草稿与 Key 输入，不弹放弃确认。
+    closeSettingsPanel({ restoreFocus: false });
+  }
+
+  function handleResetTopicsConfirm() {
+    const s = state.settings;
+    if (!s.open || s.phase !== 'ready' || s.saving || s.savedLocked || s.confirm !== 'resetTopics') return;
+    if (!s.draft || !s.catalog) return;
+    const defaults = DEFAULT_SETTINGS_TOPICS.filter((id) => s.catalog.some((topic) => topic.id === id));
+    s.draft.topics.clear();
+    for (const id of defaults) s.draft.topics.add(id);
+    syncSettingsTopicCheckboxes();
+    setSettingsFieldError('topics', '');
+    clearSettingsSaveError();
+    s.confirm = null;
+    show(els.settingsResetTopicsConfirm, false);
+    els.settingsResetTopics.focus();
+  }
+
+  function handleConfirmClearKey() {
+    const s = state.settings;
+    if (!s.open || s.phase !== 'ready' || s.saving || s.savedLocked || s.confirm !== 'clearKey') return;
+    const status = computeKeyStatus();
+    if (!status || !status.canClear) {
+      closeInlineConfirm(true);
+      return;
+    }
+    s.draft.keyAction = 'clear';
+    els.settingsAiKey.value = '';
+    setKeyInputVisible(false);
+    s.confirm = null;
+    show(els.settingsAiKeyClearConfirm, false);
+    setSettingsFieldError('key', '');
+    clearSettingsSaveError();
+    invalidateTestOnEdit();
+    renderSettingsKeyStatus();
+    renderSettingsFooter();
+    els.settingsAiKey.focus();
+  }
+
+  function invalidateTestOnEdit() {
+    const s = state.settings;
+    if (s.testing) {
+      s.testStale = true;
+      return;
+    }
+    if (els.settingsAiTestResult.textContent || els.settingsAiTestResult.className !== 'settings-test-result') {
+      setTestResult('', 'idle');
+    }
+  }
+
+  async function handleClearClickHistory() {
+    const s = state.settings;
+    if (!s.open || s.phase !== 'ready' || s.clearingHistory || s.saving || s.savedLocked) return;
+    if (s.confirm !== 'clearHistory') return;
+    const runId = ++s.clearRunId;
+    s.clearingHistory = true;
+    setClearHistoryError('');
+    clearSettingsSaveError();
+    renderSettingsFooter();
+    let res;
+    if (settingsApiAvailable('clearClickHistory')) {
+      res = await safeCall(() => api.clearClickHistory());
+    } else {
+      res = { ok: false, error: { code: 'UNAVAILABLE', message: '清空功能暂不可用，请重启应用' } };
+    }
+    if (!s.open || runId !== s.clearRunId) return;
+    s.clearingHistory = false;
+    if (res && res.ok && res.data && typeof res.data === 'object') {
+      if (s.view) s.view.clickStats = sanitizeClickStats(res.data.clickStats);
+      s.confirm = null;
+      show(els.settingsClearHistoryConfirm, false);
+      renderSettingsClickStats();
+      renderSettingsFooter();
+      clearSettingsSaveError();
+      showToast('点击历史已清空', 'success');
+      if (els.settingsClickStats && typeof els.settingsClickStats.focus === 'function') {
+        els.settingsClickStats.focus();
+      }
+      return;
+    }
+    const message =
+      res && res.error && typeof res.error.message === 'string' && res.error.message.trim()
+        ? res.error.message.trim()
+        : '清空点击历史失败，请稍后重试';
+    renderSettingsClickStats();
+    closeInlineConfirm(true);
+    renderSettingsFooter();
+    setClearHistoryError(message);
+  }
+
+  async function handleTestAiConnection() {
+    const s = state.settings;
+    if (!s.open || s.phase !== 'ready' || s.testing || s.saving || s.savedLocked || s.clearingHistory) return;
+    setSettingsFieldError('baseUrl', '');
+    setSettingsFieldError('model', '');
+    setSettingsFieldError('timeout', '');
+    setSettingsFieldError('key', '');
+    clearSettingsSaveError();
+    const draft = s.draft;
+    if (!draft) return;
+    const baseRes = F.validateBaseUrlInput(draft.baseUrl);
+    const modelRes = F.validateModelInput(draft.model);
+    const timeoutRes = F.validateTimeoutInput(draft.timeout);
+    const keyRaw = els.settingsAiKey.value;
+    const keyRes = keyRaw.trim() !== '' ? F.validateApiKeyInput(keyRaw) : null;
+    let firstInvalid = null;
+    if (!baseRes.ok) {
+      setSettingsFieldError('baseUrl', baseRes.message);
+      firstInvalid = firstInvalid || els.settingsAiBaseUrl;
+    }
+    if (!modelRes.ok) {
+      setSettingsFieldError('model', modelRes.message);
+      firstInvalid = firstInvalid || els.settingsAiModel;
+    }
+    if (!timeoutRes.ok) {
+      setSettingsFieldError('timeout', timeoutRes.message);
+      firstInvalid = firstInvalid || els.settingsAiTimeout;
+    }
+    if (keyRes && !keyRes.ok) {
+      setSettingsFieldError('key', keyRes.message);
+      firstInvalid = firstInvalid || els.settingsAiKey;
+    }
+    if (!firstInvalid) {
+      const status = computeKeyStatus();
+      if (keyRaw.trim() === '' && (!status || !status.hasUsableKey)) {
+        setSettingsFieldError('key', '请先填写 API Key 或配置环境变量');
+        firstInvalid = els.settingsAiKey;
+      }
+    }
+    if (firstInvalid) {
+      if (firstInvalid === els.settingsAiTimeout) els.settingsAiAdvanced.open = true;
+      try {
+        firstInvalid.focus();
+        firstInvalid.scrollIntoView({ block: 'nearest' });
+      } catch {
+        /* ignore */
+      }
+      return;
+    }
+
+    const runId = ++s.testRunId;
+    s.testing = true;
+    s.testStale = false;
+    renderSettingsFooter();
+    setTestResult('正在测试连接…', 'pending');
+    const payload = {
+      baseUrl: baseRes.value,
+      model: modelRes.value,
+      timeoutMs: timeoutRes.value,
+    };
+    if (keyRaw !== '') payload.apiKey = keyRaw;
+    let res;
+    if (settingsApiAvailable('testAiConnection')) {
+      res = await safeCall(() => api.testAiConnection(payload));
+    } else {
+      res = { ok: false, error: { code: 'UNAVAILABLE', message: '测试连接功能暂不可用，请重启应用' } };
+    }
+    if (!s.open || runId !== s.testRunId) return;
+    s.testing = false;
+    renderSettingsFooter();
+    if (s.testStale) {
+      setTestResult('设置已修改，请重新测试连接', 'idle');
+      return;
+    }
+    if (res && res.ok && res.data && typeof res.data === 'object') {
+      const model =
+        typeof res.data.model === 'string' && res.data.model.trim() ? res.data.model.trim() : modelRes.value;
+      const latencyRaw = res.data.latencyMs;
+      const latency =
+        typeof latencyRaw === 'number' && Number.isFinite(latencyRaw) && latencyRaw >= 0
+          ? latencyRaw
+          : null;
+      const text =
+        latency !== null
+          ? `连接成功（模型：${model}，耗时 ${latency} ms）`
+          : `连接成功（模型：${model}）`;
+      setTestResult(text, 'ok');
+    } else {
+      const message =
+        res && res.error && typeof res.error.message === 'string' && res.error.message.trim()
+          ? res.error.message.trim()
+          : '连接测试失败，请检查配置后重试';
+      setTestResult(message, 'error');
+    }
+  }
+
+  function synthesizeSavedView(baseView, payload) {
+    if (!baseView) return null;
+    const nextApiKey = { ...baseView.ai.apiKey };
+    if (payload.ai.apiKeyAction === 'clear') {
+      nextApiKey.hasSavedKey = false;
+      if (nextApiKey.keyState === 'saved') nextApiKey.keyState = 'none';
+    } else if (payload.ai.apiKeyAction === 'replace') {
+      nextApiKey.hasSavedKey = true;
+      nextApiKey.keyState = 'saved';
+    }
+    return sanitizeSettingsView({
+      preferences: {
+        ...baseView.preferences,
+        onboarded: true,
+        topics: payload.preferences.topics.slice(),
+        clickPersonalization: payload.preferences.clickPersonalization,
+      },
+      clickStats: baseView.clickStats,
+      storage: baseView.storage,
+      ai: {
+        ...baseView.ai,
+        stored: {
+          enabled: payload.ai.enabled,
+          baseUrl: payload.ai.baseUrl,
+          model: payload.ai.model,
+          timeoutMs: payload.ai.timeoutMs,
+        },
+        apiKey: nextApiKey,
+      },
+    });
+  }
+
+  function handleBlockedGeneratingState(data, apply) {
+    const s = state.settings;
+    if (!s.draft) return;
+    // 主进程竞态保护（生成中）：内容偏好可能已保存，AI 设置未保存；保留 AI 草稿与 Key 输入，
+    // 仅同步已保存的偏好与脱敏视图，并提示稍后重试。
+    const view = sanitizeSettingsView(data.view);
+    if (view) {
+      s.view = view;
+      s.catalog = view.preferences.topicCatalog;
+      s.baseline = buildSettingsBaseline(view);
+      let savedTopics = normalizeTopicSelection(view.preferences.topics, view.preferences.topicCatalog);
+      if (savedTopics.length === 0) savedTopics = s.baseline.topics.slice();
+      s.draft.topics = new Set(savedTopics);
+      s.draft.clickPersonalization = view.preferences.clickPersonalization === true;
+      syncPreferencesFromView(view);
+    }
+    s.saving = false;
+    s.applyingRestart = false;
+    clearSettingsFieldErrors();
+    setClearHistoryError('');
+    setTestResult('', 'idle');
+    renderSettingsForm();
+    renderSettingsMeta();
+    renderSettingsPhase();
+    renderSettingsFooter();
+    const message =
+      apply && typeof apply.message === 'string' && apply.message.trim()
+        ? apply.message.trim()
+        : '正在生成简报，请稍后再保存 AI 设置';
+    showSettingsSaveError(message);
+    if (els.settingsSave && !els.settingsSave.disabled) els.settingsSave.focus();
+  }
+
+  function handleApplyFailedState(data, payload) {
+    const s = state.settings;
+    const view = sanitizeSettingsView(data.view) || synthesizeSavedView(s.view, payload);
+    if (view) {
+      s.view = view;
+      s.catalog = view.preferences.topicCatalog;
+      s.baseline = buildSettingsBaseline(view);
+      s.draft = buildSettingsDraft(s.baseline);
+      syncPreferencesFromView(view);
+    }
+    s.savedLocked = true;
+    s.saving = false;
+    s.applyingRestart = false;
+    s.testing = false;
+    s.testStale = false;
+    s.clearingHistory = false;
+    s.confirm = null;
+    s.discardOpen = false;
+    s.discardReturnFocus = null;
+    show(els.settingsResetTopicsConfirm, false);
+    show(els.settingsClearHistoryConfirm, false);
+    show(els.settingsAiKeyClearConfirm, false);
+    show(els.settingsDiscardConfirm, false);
+    clearSettingsFieldErrors();
+    setClearHistoryError('');
+    clearSettingsSaveError();
+    setTestResult('', 'idle');
+    renderSettingsForm();
+    renderSettingsMeta();
+    renderSettingsPhase();
+    renderSettingsFooter();
+    const apply = data.apply && typeof data.apply === 'object' ? data.apply : {};
+    const message =
+      typeof apply.message === 'string' && apply.message.trim()
+        ? apply.message.trim()
+        : '设置已保存，但本地服务重启失败，请稍后重试本地服务或重启应用。';
+    s.applyErrorText = message;
+    els.settingsApplyErrorText.textContent = message;
+    show(els.settingsApplyError, true);
+    if (els.settingsCancel && !els.settingsCancel.disabled) els.settingsCancel.focus();
+    renderAll();
+  }
+
+  async function handleSaveSettings() {
+    const s = state.settings;
+    if (!s.open || s.phase !== 'ready' || s.saving || s.savedLocked) return;
+    if (!s.draft) return;
+    clearSettingsFieldErrors();
+    clearSettingsSaveError();
+    show(els.settingsApplyError, false);
+    els.settingsApplyErrorText.textContent = '';
+    const draft = s.draft;
+    const catalog = s.catalog;
+    const topics = catalog.filter((topic) => draft.topics.has(topic.id)).map((topic) => topic.id);
+    const baseRes = F.validateBaseUrlInput(draft.baseUrl);
+    const modelRes = F.validateModelInput(draft.model);
+    const timeoutRes = F.validateTimeoutInput(draft.timeout);
+    const keyRaw = els.settingsAiKey.value;
+    const apiKeyAction = draft.keyAction;
+    const keyRes = apiKeyAction === 'replace' ? F.validateApiKeyInput(keyRaw) : null;
+
+    let firstInvalid = null;
+    if (topics.length === 0) {
+      setSettingsFieldError('topics', '请至少选择一项内容偏好');
+      const firstTopic =
+        els.settingsTopics.querySelector('input[type="checkbox"]') || els.settingsTopics;
+      firstInvalid = firstInvalid || firstTopic;
+    }
+    if (!baseRes.ok) {
+      setSettingsFieldError('baseUrl', baseRes.message);
+      firstInvalid = firstInvalid || els.settingsAiBaseUrl;
+    }
+    if (!modelRes.ok) {
+      setSettingsFieldError('model', modelRes.message);
+      firstInvalid = firstInvalid || els.settingsAiModel;
+    }
+    if (!timeoutRes.ok) {
+      setSettingsFieldError('timeout', timeoutRes.message);
+      firstInvalid = firstInvalid || els.settingsAiTimeout;
+    }
+    if (keyRes && !keyRes.ok) {
+      setSettingsFieldError('key', keyRes.message);
+      firstInvalid = firstInvalid || els.settingsAiKey;
+    }
+    if (firstInvalid) {
+      if (firstInvalid === els.settingsAiTimeout || firstInvalid.closest('#settings-ai-advanced')) {
+        els.settingsAiAdvanced.open = true;
+      }
+      try {
+        firstInvalid.focus();
+        firstInvalid.scrollIntoView({ block: 'nearest' });
+      } catch {
+        /* ignore */
+      }
+      return;
+    }
+
+    const payload = {
+      preferences: {
+        topics,
+        clickPersonalization: Boolean(draft.clickPersonalization),
+      },
+      ai: {
+        enabled: Boolean(draft.enabled),
+        baseUrl: baseRes.value,
+        model: modelRes.value,
+        timeoutMs: timeoutRes.value,
+        apiKeyAction,
+      },
+    };
+    if (apiKeyAction === 'replace') payload.ai.apiKey = keyRaw;
+
+    const runId = ++s.saveRunId;
+    s.saving = true;
+    s.applyingRestart = false;
+    renderSettingsFooter();
+    if (els.settingsPanel && typeof els.settingsPanel.focus === 'function') {
+      try {
+        els.settingsPanel.focus({ preventScroll: true });
+      } catch {
+        /* ignore */
+      }
+    }
+    let res;
+    if (settingsApiAvailable('saveSettings')) {
+      res = await safeCall(() => api.saveSettings(payload));
+    } else {
+      res = { ok: false, error: { code: 'UNAVAILABLE', message: '设置保存功能暂不可用，请重启应用' } };
+    }
+    if (!s.open || runId !== s.saveRunId) return;
+    s.saving = false;
+    s.applyingRestart = false;
+
+    if (res && res.ok === true && res.data && typeof res.data === 'object') {
+      const data = res.data;
+      const apply = data.apply && typeof data.apply === 'object' ? data.apply : { state: 'unchanged' };
+      if (apply.state === 'blocked-generating') {
+        handleBlockedGeneratingState(data, apply);
+        return;
+      }
+      // 保存成功后才清空 Key 输入与本地 replace/clear 标记。
+      els.settingsAiKey.value = '';
+      setKeyInputVisible(false);
+      draft.keyAction = 'keep';
+      if (apply.state === 'failed') {
+        handleApplyFailedState(data, payload);
+        return;
+      }
+      const nextView = sanitizeSettingsView(data.view);
+      if (nextView) syncPreferencesFromView(nextView);
+      let message = '设置已保存';
+      if (apply.state === 'restarted') {
+        message = '设置已保存并生效';
+      } else if (apply.state === 'deferred-offline' || apply.state === 'external-not-applied') {
+        message =
+          typeof apply.message === 'string' && apply.message.trim()
+            ? apply.message.trim()
+            : '设置已保存';
+      } else if (apply.state === 'unchanged') {
+        message =
+          data.preferencesChanged === true
+            ? '设置已保存，内容偏好将在下次生成简报时生效'
+            : '设置已保存';
+      }
+      closeSettingsPanel({ restoreFocus: true });
+      showToast(message, 'success');
+      return;
+    }
+
+    const error = res && res.error && typeof res.error === 'object' ? res.error : {};
+    const message =
+      typeof error.message === 'string' && error.message.trim()
+        ? error.message.trim()
+        : '保存设置失败，请稍后重试';
+    renderSettingsFooter();
+    showSettingsSaveError(message);
+    if (els.settingsSave && !els.settingsSave.disabled) els.settingsSave.focus();
   }
 
   // -------------------------------------------------------------------------
@@ -429,6 +1807,12 @@
     const nextState = typeof status.state === 'string' ? status.state : 'failed';
     const message = typeof status.message === 'string' ? status.message : '';
     state.backend = { state: nextState, message, seq };
+
+    // 保存设置期间主进程重启托管后端：在吸底区域展示明确进展（不显示可再次点击的保存按钮）。
+    if (state.settings.open && state.settings.saving && !state.settings.applyingRestart && nextState !== 'ready') {
+      state.settings.applyingRestart = true;
+      renderSettingsFooter();
+    }
 
     if (nextState === 'ready') {
       const wasReady = state.backendReady;
@@ -1672,7 +3056,7 @@
 
   function cacheElements() {
     els.app = byId('app');
-    els.preferencesButton = byId('preferences-button');
+    els.settingsButton = byId('settings-button');
     els.hideButton = byId('hide-button');
     els.headerSubtitle = byId('header-subtitle');
     els.content = byId('content');
@@ -1743,10 +3127,128 @@
     els.refreshLabel = byId('refresh-label');
     els.toastRegion = byId('toast-region');
     els.preferencesModal = byId('preferences-modal');
+    els.preferencesPanel = els.preferencesModal.querySelector('.modal-panel');
     els.preferencesOptions = byId('preferences-options');
     els.preferencesError = byId('preferences-error');
     els.preferencesSave = byId('preferences-save');
     els.preferencesCancel = byId('preferences-cancel');
+
+    els.settingsModal = byId('settings-modal');
+    els.settingsPanel = byId('settings-panel');
+    els.settingsClose = byId('settings-close');
+    els.settingsLoading = byId('settings-loading');
+    els.settingsLoadError = byId('settings-load-error');
+    els.settingsLoadErrorText = byId('settings-load-error-text');
+    els.settingsRetry = byId('settings-retry');
+    els.settingsForm = byId('settings-form');
+
+    els.settingsTopics = byId('settings-topics');
+    els.settingsTopicsError = byId('settings-topics-error');
+    els.settingsResetTopics = byId('settings-reset-topics');
+    els.settingsResetTopicsConfirm = byId('settings-reset-topics-confirm');
+    els.settingsResetTopicsCancel = byId('settings-reset-topics-cancel');
+    els.settingsResetTopicsApply = byId('settings-reset-topics-apply');
+    els.settingsClickPersonalization = byId('settings-click-personalization');
+    els.settingsClickStats = byId('settings-click-stats');
+    els.settingsClearHistory = byId('settings-clear-history');
+    els.settingsClearHistoryConfirm = byId('settings-clear-history-confirm');
+    els.settingsClearHistoryConfirmText = byId('settings-clear-history-confirm-text');
+    els.settingsClearHistoryCancel = byId('settings-clear-history-cancel');
+    els.settingsClearHistoryApply = byId('settings-clear-history-apply');
+    els.settingsClearHistoryError = byId('settings-clear-history-error');
+    els.settingsDataDir = byId('settings-data-dir');
+    els.settingsPreferencesFile = byId('settings-preferences-file');
+    els.settingsInteractionsFile = byId('settings-interactions-file');
+    els.settingsAiSettingsFile = byId('settings-ai-settings-file');
+    els.settingsKeyFile = byId('settings-key-file');
+
+    els.settingsOfflineNotice = byId('settings-offline-notice');
+    els.settingsExternalNotice = byId('settings-external-notice');
+    els.settingsAiSettingsWarning = byId('settings-ai-settings-warning');
+    els.settingsAiSettingsWarningText = byId('settings-ai-settings-warning-text');
+    els.settingsAiEnabled = byId('settings-ai-enabled');
+    els.settingsAiEnabledOverride = byId('settings-ai-enabled-override');
+    els.settingsAiBaseUrl = byId('settings-ai-base-url');
+    els.settingsAiBaseUrlError = byId('settings-ai-base-url-error');
+    els.settingsAiBaseUrlOverride = byId('settings-ai-base-url-override');
+    els.settingsAiEndpoint = byId('settings-ai-endpoint');
+    els.settingsAiModel = byId('settings-ai-model');
+    els.settingsAiModelError = byId('settings-ai-model-error');
+    els.settingsAiModelOverride = byId('settings-ai-model-override');
+    els.settingsAiKey = byId('settings-ai-key');
+    els.settingsAiKeyToggle = byId('settings-ai-key-toggle');
+    els.settingsAiKeyToggleIcon = byId('settings-ai-key-toggle-icon');
+    els.settingsAiKeyToggleLabel = byId('settings-ai-key-toggle-label');
+    els.settingsAiKeyStatus = byId('settings-ai-key-status');
+    els.settingsAiKeyNote = byId('settings-ai-key-note');
+    els.settingsAiEncryptionWarning = byId('settings-ai-encryption-warning');
+    els.settingsAiKeyClear = byId('settings-ai-key-clear');
+    els.settingsAiKeyClearConfirm = byId('settings-ai-key-clear-confirm');
+    els.settingsAiKeyClearCancel = byId('settings-ai-key-clear-cancel');
+    els.settingsAiKeyClearApply = byId('settings-ai-key-clear-apply');
+    els.settingsAiKeyError = byId('settings-ai-key-error');
+    els.settingsAiAdvanced = byId('settings-ai-advanced');
+    els.settingsAiTimeout = byId('settings-ai-timeout');
+    els.settingsAiTimeoutError = byId('settings-ai-timeout-error');
+    els.settingsAiTimeoutOverride = byId('settings-ai-timeout-override');
+    els.settingsTestAi = byId('settings-test-ai');
+    els.settingsTestAiLabel = byId('settings-test-ai-label');
+    els.settingsAiTestResult = byId('settings-ai-test-result');
+
+    els.settingsApplyStatus = byId('settings-apply-status');
+    els.settingsApplyError = byId('settings-apply-error');
+    els.settingsApplyErrorText = byId('settings-apply-error-text');
+    els.settingsSaveError = byId('settings-save-error');
+    els.settingsCancel = byId('settings-cancel');
+    els.settingsSave = byId('settings-save');
+    els.settingsDiscardConfirm = byId('settings-discard-confirm');
+    els.settingsDiscardCancel = byId('settings-discard-cancel');
+    els.settingsDiscardApply = byId('settings-discard-apply');
+  }
+
+  function getFocusableElements(root) {
+    if (!root) return [];
+    const candidates = root.querySelectorAll(
+      'button, input, select, textarea, summary, a[href], [tabindex]',
+    );
+    return Array.from(candidates).filter((el) => {
+      if (el.disabled) return false;
+      if (el.tabIndex < 0) return false;
+      if (el.closest('[hidden]')) return false;
+      if (el.closest('[inert]')) return false;
+      if (el.getClientRects().length === 0) return false;
+      return true;
+    });
+  }
+
+  function handleFocusTrap(event) {
+    if (event.key !== 'Tab') return;
+    let root = null;
+    if (state.settings.open) {
+      root = state.settings.discardOpen ? els.settingsDiscardConfirm : els.settingsPanel;
+    } else if (state.preferences.open) {
+      root = els.preferencesPanel;
+    }
+    if (!root) return;
+    const focusables = getFocusableElements(root);
+    if (focusables.length === 0) {
+      event.preventDefault();
+      if (typeof root.focus === 'function') root.focus();
+      return;
+    }
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    const active = document.activeElement;
+    const inside = root.contains(active);
+    if (event.shiftKey) {
+      if (!inside || active === first) {
+        event.preventDefault();
+        last.focus();
+      }
+    } else if (!inside || active === last) {
+      event.preventDefault();
+      first.focus();
+    }
   }
 
   function bindEvents() {
@@ -1774,21 +3276,134 @@
     els.hideButton.addEventListener('click', () => {
       safeCall(() => api.hideWindow());
     });
-    els.preferencesButton.addEventListener('click', handlePreferencesButtonClick);
+
+    // 首次引导（仅 onboarded=false 时强制显示）
     els.preferencesSave.addEventListener('click', handleSavePreferences);
     els.preferencesCancel.addEventListener('click', handlePreferencesCancel);
+
+    // 设置入口与设置面板
+    els.settingsButton.addEventListener('click', handleSettingsButtonClick);
+    els.settingsClose.addEventListener('click', requestCloseSettings);
+    els.settingsCancel.addEventListener('click', requestCloseSettings);
+    els.settingsSave.addEventListener('click', handleSaveSettings);
+    els.settingsForm.addEventListener('submit', (event) => {
+      event.preventDefault();
+      handleSaveSettings();
+    });
+    els.settingsRetry.addEventListener('click', handleSettingsRetry);
+    els.settingsModal.addEventListener('click', (event) => {
+      if (event.target === els.settingsModal) requestCloseSettings();
+    });
+
+    els.settingsResetTopics.addEventListener('click', () => openInlineConfirm('resetTopics'));
+    els.settingsResetTopicsCancel.addEventListener('click', () => closeInlineConfirm(true));
+    els.settingsResetTopicsApply.addEventListener('click', handleResetTopicsConfirm);
+    els.settingsClickPersonalization.addEventListener('change', () => {
+      const s = state.settings;
+      if (!s.draft) return;
+      s.draft.clickPersonalization = els.settingsClickPersonalization.checked;
+      els.settingsClickPersonalization.setAttribute(
+        'aria-checked',
+        s.draft.clickPersonalization ? 'true' : 'false',
+      );
+      clearSettingsSaveError();
+    });
+
+    els.settingsClearHistory.addEventListener('click', () => openInlineConfirm('clearHistory'));
+    els.settingsClearHistoryCancel.addEventListener('click', () => {
+      if (!state.settings.clearingHistory) closeInlineConfirm(true);
+    });
+    els.settingsClearHistoryApply.addEventListener('click', handleClearClickHistory);
+
+    els.settingsAiEnabled.addEventListener('change', () => {
+      const s = state.settings;
+      if (!s.draft) return;
+      s.draft.enabled = els.settingsAiEnabled.checked;
+      els.settingsAiEnabled.setAttribute('aria-checked', s.draft.enabled ? 'true' : 'false');
+      clearSettingsSaveError();
+    });
+    els.settingsAiBaseUrl.addEventListener('input', () => {
+      const s = state.settings;
+      if (!s.draft) return;
+      s.draft.baseUrl = els.settingsAiBaseUrl.value;
+      setSettingsFieldError('baseUrl', '');
+      renderSettingsEndpointPreview();
+      clearSettingsSaveError();
+      invalidateTestOnEdit();
+    });
+    els.settingsAiModel.addEventListener('input', () => {
+      const s = state.settings;
+      if (!s.draft) return;
+      s.draft.model = els.settingsAiModel.value;
+      setSettingsFieldError('model', '');
+      clearSettingsSaveError();
+      invalidateTestOnEdit();
+    });
+    els.settingsAiTimeout.addEventListener('input', () => {
+      const s = state.settings;
+      if (!s.draft) return;
+      s.draft.timeout = els.settingsAiTimeout.value;
+      setSettingsFieldError('timeout', '');
+      clearSettingsSaveError();
+      invalidateTestOnEdit();
+    });
+    els.settingsAiKey.addEventListener('input', () => {
+      const s = state.settings;
+      if (!s.draft) return;
+      const value = els.settingsAiKey.value;
+      if (value !== '') {
+        if (s.draft.keyAction !== 'replace') s.draft.keyAction = 'replace';
+        if (s.confirm === 'clearKey') {
+          s.confirm = null;
+          show(els.settingsAiKeyClearConfirm, false);
+        }
+      } else if (s.draft.keyAction === 'replace') {
+        s.draft.keyAction = 'keep';
+      }
+      setSettingsFieldError('key', '');
+      clearSettingsSaveError();
+      renderSettingsKeyStatus();
+      renderSettingsFooter();
+      invalidateTestOnEdit();
+    });
+    els.settingsAiKeyToggle.addEventListener('click', () => {
+      const s = state.settings;
+      if (!s.open || s.saving || s.savedLocked) return;
+      setKeyInputVisible(els.settingsAiKey.type === 'password');
+      els.settingsAiKey.focus();
+    });
+    els.settingsAiKeyClear.addEventListener('click', () => openInlineConfirm('clearKey'));
+    els.settingsAiKeyClearCancel.addEventListener('click', () => closeInlineConfirm(true));
+    els.settingsAiKeyClearApply.addEventListener('click', handleConfirmClearKey);
+    els.settingsTestAi.addEventListener('click', handleTestAiConnection);
+
+    els.settingsDiscardCancel.addEventListener('click', () => closeDiscardConfirm(true));
+    els.settingsDiscardApply.addEventListener('click', () => {
+      closeDiscardConfirm(false);
+      closeSettingsPanel({ restoreFocus: true });
+    });
+
     document.addEventListener('keydown', (event) => {
+      if (event.key === 'Tab') {
+        handleFocusTrap(event);
+        return;
+      }
       if (event.key !== 'Escape') return;
-      if (state.voiceListening) {
+      if (state.settings.open) {
+        // 设置打开时 Esc 只处理设置相关层级，绝不触发隐藏到托盘。
         event.preventDefault();
-        cancelVoiceIfListening();
+        handleSettingsEscape();
         return;
       }
       if (state.preferences.open) {
-        if (!state.preferences.required) {
-          event.preventDefault();
-          closePreferencesModal();
-        }
+        // 首次引导必选：Esc 不可关闭；非必选旧路径允许关闭。
+        event.preventDefault();
+        if (!state.preferences.required) closePreferencesModal();
+        return;
+      }
+      if (state.voiceListening) {
+        event.preventDefault();
+        cancelVoiceIfListening();
         return;
       }
       if (state.editingTodoId !== null) {
@@ -1827,6 +3442,16 @@
 
     api.onBackendStatus((status) => applyBackendStatus(status));
     api.onWindowShown(() => maybeReloadOnShow());
+    if (typeof api.onOpenSettings === 'function') {
+      api.onOpenSettings(() => {
+        handleOpenSettingsRequest();
+      });
+    }
+    if (typeof api.onCloseSettings === 'function') {
+      api.onCloseSettings(() => {
+        handleMainCloseSettings();
+      });
+    }
     if (typeof api.onVoiceState === 'function') {
       api.onVoiceState((payload) => {
         if (!payload || payload.state !== 'listening') return;

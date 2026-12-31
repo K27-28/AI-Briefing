@@ -62,12 +62,23 @@ const briefingApi = {
   savePreferences: (preferences) => invoke('app:savePreferences', preferences),
   recordNewsClick: (payload) => invoke('app:recordNewsClick', payload),
 
+  // 设置页（聚合视图脱敏，API Key 永不回传；保存/测试连接/清空点击历史/面板状态）
+  getSettings: () => invoke('settings:get'),
+  saveSettings: (payload) => invoke('settings:save', payload),
+  testAiConnection: (payload) => invoke('settings:testAiConnection', payload),
+  clearClickHistory: () => invoke('settings:clearClickHistory'),
+  setSettingsPanelOpen: (open) => invoke('settings:setPanelOpen', open),
+
   // 主进程推送：后端状态变化（starting / ready / failed / stopped）
   onBackendStatus: (callback) => subscribe('backend:status', callback),
   // 主进程推送：窗口重新显示
   onWindowShown: (callback) => subscribe('app:shown', callback),
   // 主进程推送：语音识别就绪（{ state: 'listening' }），仅表示麦克风已开始录音
   onVoiceState: (callback) => subscribe('voice:state', callback),
+  // 主进程推送：托盘“设置…”打开设置面板
+  onOpenSettings: (callback) => subscribe('settings:open', callback),
+  // 主进程推送：窗口被显式隐藏/关闭时强制关闭设置面板并丢弃未保存草稿
+  onCloseSettings: (callback) => subscribe('settings:close', callback),
 };
 
 contextBridge.exposeInMainWorld('briefing', Object.freeze(briefingApi));

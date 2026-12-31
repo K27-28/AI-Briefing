@@ -381,3 +381,398 @@ test('mergeVoiceTranscript: 尾随空白/纯空白/容量/emoji/部分截断边�
     full: false,
   });
 });
+
+// ---------------------------------------------------------------------------
+// 设置页纯函数
+// ---------------------------------------------------------------------------
+
+test('normalizeBaseUrlInput: 去首尾空白与末尾多余斜杠，非字符串返回空串', () => {
+  assert.equal(F.normalizeBaseUrlInput('  https://api.deepseek.com///  '), 'https://api.deepseek.com');
+  assert.equal(F.normalizeBaseUrlInput('https://api.openai.com/v1/'), 'https://api.openai.com/v1');
+  assert.equal(F.normalizeBaseUrlInput('http://localhost:11434/v1'), 'http://localhost:11434/v1');
+  assert.equal(F.normalizeBaseUrlInput(''), '');
+  assert.equal(F.normalizeBaseUrlInput(null), '');
+  assert.equal(F.normalizeBaseUrlInput(undefined), '');
+  assert.equal(F.normalizeBaseUrlInput(123), '');
+});
+
+test('validateBaseUrlInput: HTTPS 与回环 HTTP 表驱动通过，规范化并生成请求端点', () => {
+  const allowed = [
+    ['https://api.deepseek.com', 'https://api.deepseek.com'],
+    ['  https://api.deepseek.com///  ', 'https://api.deepseek.com'],
+    ['https://api.openai.com/v1/', 'https://api.openai.com/v1'],
+    ['HTTPS://API.DEEPSEEK.COM/v1/', 'HTTPS://API.DEEPSEEK.COM/v1'],
+    ['https://api.deepseek.com:443/v1', 'https://api.deepseek.com:443/v1'],
+    ['https://[::1]:8443/v1', 'https://[::1]:8443/v1'],
+    ['http://localhost:11434/v1', 'http://localhost:11434/v1'],
+    ['HTTP://LOCALHOST:11434/v1/', 'HTTP://LOCALHOST:11434/v1'],
+    ['http://127.0.0.1:8080', 'http://127.0.0.1:8080'],
+    ['http://127.1.2.3:9000', 'http://127.1.2.3:9000'],
+    ['http://127.255.255.254', 'http://127.255.255.254'],
+    ['http://[::1]:8000', 'http://[::1]:8000'],
+    ['http://[0:0:0:0:0:0:0:1]:8000', 'http://[0:0:0:0:0:0:0:1]:8000'],
+    ['http://[::ffff:127.0.0.1]:8000', 'http://[::ffff:127.0.0.1]:8000'],
+    ['http://[0:0:0:0:0:ffff:127.0.0.1]:8000', 'http://[0:0:0:0:0:ffff:127.0.0.1]:8000'],
+  ];
+  for (const [input, expected] of allowed) {
+    const res = F.validateBaseUrlInput(input);
+    assert.equal(res.ok, true, `${input} 应通过：${JSON.stringify(res)}`);
+    assert.equal(res.value, expected);
+    assert.equal(res.endpoint, `${expected}/chat/completions`);
+    assert.equal(F.buildEndpointPreview(input), `${expected}/chat/completions`);
+  }
+});
+
+test('validateBaseUrlInput: 非回环 HTTP 被拒绝并提示必须使用 HTTPS（仅回环允许 HTTP）', () => {
+  const httpsMessage = 'Base URL 必须使用 HTTPS（仅本机回环地址允许 HTTP）';
+  const remoteHttp = [
+    'http://api.deepseek.com',
+    'http://api.openai.com/v1',
+    'http://example.com:8080',
+    'http://127.0.0.1.evil.com',
+    'http://localhost.evil.com',
+    'http://0.0.0.0',
+    'http://[2001:db8::1]',
+    'http://[::ffff:8.8.8.8]',
+    'http://[::ffff:7f00:1]',
+    'http://[::2]',
+    'http://127.1',
+    'http://2130706433',
+  ];
+  for (const input of remoteHttp) {
+    const res = F.validateBaseUrlInput(input);
+    assert.deepEqual(res, { ok: false, message: httpsMessage }, input);
+    assert.equal(F.buildEndpointPreview(input), '');
+  }
+  assert.equal(F.isLoopbackHost('localhost'), true);
+  assert.equal(F.isLoopbackHost('LOCALHOST'), true);
+  assert.equal(F.isLoopbackHost('[::1]'), true);
+  assert.equal(F.isLoopbackHost('[::ffff:127.0.0.1]'), true);
+  assert.equal(F.isLoopbackHost('127.9.8.7'), true);
+  assert.equal(F.isLoopbackHost('128.0.0.1'), false);
+  assert.equal(F.isLoopbackHost('localhost.localdomain'), false);
+  assert.equal(F.isLoopbackHost('127.0.0.1.evil.com'), false);
+  assert.equal(F.isLoopbackHost(null), false);
+});
+
+test('validateBaseUrlInput: 非法协议/凭据/查询片段/空白/控制字符/超长被拒绝', () => {
+  const invalidMessage = '请输入合法的 Base URL';
+  const invalid = [
+    '',
+    '   ',
+    null,
+    undefined,
+    123,
+    {},
+    'api.deepseek.com',
+    '//api.deepseek.com',
+    'ftp://api.deepseek.com',
+    'file:///etc/passwd',
+    'javascript:alert(1)',
+    'https://',
+    'https:///v1',
+    'https://user:pass@api.deepseek.com',
+    'https://user@api.deepseek.com',
+    'http://user:pass@127.0.0.1',
+    'https://api.deepseek.com?x=1',
+    'https://api.deepseek.com/v1#frag',
+    'https://api.deepseek.com/a b',
+    'https://api.deepseek.com/\u0000',
+    'https://api.deepseek.com/\tv1',
+    'https://api.deepseek.com/\nv1',
+    'https://exa mple.com',
+    'https:\\api.deepseek.com',
+    'https://api.deepseek.com:abc',
+    'https://api.deepseek.com:0',
+    'https://api.deepseek.com:70000',
+    'http://127.0.0.256',
+    'https://[::1%25eth0]:8000',
+    'https://api.deepseek.com/%ZZ',
+    `https://api.deepseek.com/${'a'.repeat(520)}`,
+  ];
+  for (const input of invalid) {
+    const res = F.validateBaseUrlInput(input);
+    assert.deepEqual(res, { ok: false, message: invalidMessage }, JSON.stringify(input));
+    assert.equal(F.buildEndpointPreview(input), '');
+  }
+});
+
+test('validateModelInput: 去空白、必填、长度上限与不支持的字符', () => {
+  const okCases = [
+    ['deepseek-chat', 'deepseek-chat'],
+    ['  openai/gpt-4o-mini  ', 'openai/gpt-4o-mini'],
+    ['qwen-max', 'qwen-max'],
+    ['google/gemini-2.0-flash-exp:free', 'google/gemini-2.0-flash-exp:free'],
+    ['@cf/meta/llama-3-8b-instruct', '@cf/meta/llama-3-8b-instruct'],
+    // 不做过度严格的白名单：非空白可见字符（含 ; 与中文）与主进程一致放行
+    ['model;v1-beta', 'model;v1-beta'],
+    ['模型-v1', '模型-v1'],
+    ['a'.repeat(128), 'a'.repeat(128)],
+  ];
+  for (const [input, expected] of okCases) {
+    assert.deepEqual(F.validateModelInput(input), { ok: true, value: expected });
+  }
+  const badCases = [
+    ['', '请输入模型名'],
+    ['   ', '请输入模型名'],
+    [null, '请输入模型名'],
+    [undefined, '请输入模型名'],
+    ['bad model', '模型名包含不支持的字符'],
+    ['bad\tmodel', '模型名包含不支持的字符'],
+    ['bad\nmodel', '模型名包含不支持的字符'],
+    ['bad\u0000model', '模型名包含不支持的字符'],
+    ['bad\u007fmodel', '模型名包含不支持的字符'],
+    ['a'.repeat(129), '模型名不能超过 128 个字符'],
+  ];
+  for (const [input, message] of badCases) {
+    assert.deepEqual(F.validateModelInput(input), { ok: false, message }, JSON.stringify(input));
+  }
+});
+
+test('validateTimeoutInput: 空值默认 20000，仅接受 1000–120000 的整数', () => {
+  const defaultValue = { ok: true, value: 20000, defaulted: true };
+  assert.deepEqual(F.validateTimeoutInput(''), defaultValue);
+  assert.deepEqual(F.validateTimeoutInput('   '), defaultValue);
+  assert.deepEqual(F.validateTimeoutInput(null), defaultValue);
+  assert.deepEqual(F.validateTimeoutInput(undefined), defaultValue);
+  assert.deepEqual(F.validateTimeoutInput('1000'), { ok: true, value: 1000, defaulted: false });
+  assert.deepEqual(F.validateTimeoutInput(' 120000 '), { ok: true, value: 120000, defaulted: false });
+  assert.deepEqual(F.validateTimeoutInput(20000), { ok: true, value: 20000, defaulted: false });
+  const invalidMessage = '请求超时需为 1000–120000 之间的整数（毫秒）';
+  for (const input of [
+    '999',
+    '120001',
+    '0',
+    '-1',
+    '12.5',
+    '1e4',
+    '0x10',
+    'abc',
+    '1000ms',
+    '1000 2000',
+    1000.5,
+    -1000,
+    true,
+    {},
+    NaN,
+    Infinity,
+  ]) {
+    assert.deepEqual(F.validateTimeoutInput(input), { ok: false, message: invalidMessage }, String(input));
+  }
+});
+
+test('validateApiKeyInput: 非空白且无内部空白/控制字符，错误文案不回显输入', () => {
+  assert.deepEqual(F.validateApiKeyInput('  sk-test_123.abc-XYZ  '), {
+    ok: true,
+    value: 'sk-test_123.abc-XYZ',
+  });
+  assert.deepEqual(F.validateApiKeyInput('plain-token'), { ok: true, value: 'plain-token' });
+  // 不强制 ASCII 或 sk- 前缀（与主进程一致：仅拒绝空白/控制字符与超长）
+  assert.deepEqual(F.validateApiKeyInput('ak-密钥'), { ok: true, value: 'ak-密钥' });
+  for (const empty of ['', '   ', null, undefined, 123]) {
+    assert.deepEqual(F.validateApiKeyInput(empty), { ok: false, message: '请输入 API Key' });
+  }
+  for (const bad of [
+    'sk-abc def',
+    'sk-\nabc',
+    'sk-\tabc',
+    'secret-key-with-\u0000-null',
+    'sk-\u007fabc',
+    'k'.repeat(513),
+  ]) {
+    const res = F.validateApiKeyInput(bad);
+    assert.deepEqual(res, { ok: false, message: 'API Key 格式无效' });
+    assert.equal(res.message.includes(bad), false);
+    assert.equal(res.message.includes('abc'), false);
+  }
+});
+
+test('formatBytes 与 formatClickStats: 可读大小/条数/最近时间，0 条显示暂无点击记录', () => {
+  assert.equal(F.formatBytes(0), '0 B');
+  assert.equal(F.formatBytes(1), '1 B');
+  assert.equal(F.formatBytes(1023), '1023 B');
+  assert.equal(F.formatBytes(1024), '1 KB');
+  assert.equal(F.formatBytes(1536), '1.5 KB');
+  assert.equal(F.formatBytes(1024 * 1024), '1 MB');
+  assert.equal(F.formatBytes(1024 * 1024 * 1.25), '1.3 MB');
+  assert.equal(F.formatBytes(-1), '—');
+  assert.equal(F.formatBytes('12'), '—');
+  assert.equal(F.formatBytes(NaN), '—');
+
+  const empty = F.formatClickStats({ count: 0, bytes: 0, lastAt: null, exists: false });
+  assert.equal(empty.count, 0);
+  assert.equal(empty.empty, true);
+  assert.equal(empty.text, '暂无点击记录');
+  assert.equal(empty.fullText, '暂无点击记录');
+  assert.equal(empty.detail, '');
+  assert.equal(F.formatClickStats(null).text, '暂无点击记录');
+  assert.equal(F.formatClickStats({ count: -3 }).empty, true);
+
+  const some = F.formatClickStats({
+    count: 3,
+    bytes: 1536,
+    lastAt: '2026-12-30T10:00:00.000Z',
+    exists: true,
+  });
+  assert.equal(some.count, 3);
+  assert.equal(some.empty, false);
+  assert.equal(some.text, '已记录 3 条点击记录');
+  assert.equal(some.bytesText, '1.5 KB');
+  // UTC 时间转换为北京时间（Asia/Shanghai +08:00）展示
+  assert.equal(some.lastText, '最近 2026-12-30 18:00');
+  assert.equal(some.detail, '1.5 KB · 最近 2026-12-30 18:00');
+  assert.equal(some.fullText, '已记录 3 条点击记录 · 1.5 KB · 最近 2026-12-30 18:00');
+
+  const shanghai = F.formatClickStats({ count: 1, bytes: 512, lastAt: '2026-12-30T18:00:00+08:00' });
+  assert.equal(shanghai.fullText, '已记录 1 条点击记录 · 512 B · 最近 2026-12-30 18:00');
+  const noLast = F.formatClickStats({ count: 2, bytes: 100, lastAt: null });
+  assert.equal(noLast.fullText, '已记录 2 条点击记录 · 100 B');
+});
+
+test('formatAiKeyStatus: 未配置/已保存/环境变量/无法解密/待清除/加密不可用状态文案', () => {
+  const none = F.formatAiKeyStatus({
+    source: 'none',
+    keyState: 'none',
+    hasSavedKey: false,
+    encryptionAvailable: true,
+    envKeyName: '',
+    pendingClear: false,
+  });
+  assert.equal(none.text, '未配置');
+  assert.equal(none.tone, 'muted');
+  assert.equal(none.canClear, false);
+  assert.equal(none.hasUsableKey, false);
+  assert.equal(none.placeholder, '未配置');
+  assert.equal(none.showEncryptionWarning, false);
+
+  const saved = F.formatAiKeyStatus({
+    source: 'settings',
+    keyState: 'saved',
+    hasSavedKey: true,
+    encryptionAvailable: true,
+    envKeyName: '',
+    pendingClear: false,
+  });
+  assert.equal(saved.text, '已保存（加密存储），输入新值可替换');
+  assert.equal(saved.tone, 'saved');
+  assert.equal(saved.canClear, true);
+  assert.equal(saved.hasUsableKey, true);
+  assert.equal(saved.placeholder, '已保存（加密存储），输入新值可替换');
+
+  const env = F.formatAiKeyStatus({
+    source: 'env:BRIEFING_LLM_API_KEY',
+    keyState: 'none',
+    hasSavedKey: false,
+    encryptionAvailable: true,
+    envKeyName: '',
+  });
+  assert.equal(env.text, '由环境变量 BRIEFING_LLM_API_KEY 提供覆盖');
+  assert.equal(env.tone, 'env');
+  assert.equal(env.envProvided, true);
+  assert.equal(env.envKeyName, 'BRIEFING_LLM_API_KEY');
+  assert.equal(env.hasUsableKey, true);
+  assert.equal(env.canClear, false);
+  assert.match(env.placeholder, /BRIEFING_LLM_API_KEY/);
+  assert.match(env.detail, /不会影响环境变量 Key/);
+
+  const envDeepSeek = F.formatAiKeyStatus({
+    source: 'env:DEEPSEEK_API_KEY',
+    keyState: 'none',
+    hasSavedKey: false,
+    encryptionAvailable: true,
+  });
+  assert.equal(envDeepSeek.text, '由环境变量 DEEPSEEK_API_KEY 提供覆盖');
+  assert.equal(envDeepSeek.envKeyName, 'DEEPSEEK_API_KEY');
+
+  const envAndSaved = F.formatAiKeyStatus({
+    source: 'env:BRIEFING_LLM_API_KEY',
+    keyState: 'saved',
+    hasSavedKey: true,
+    encryptionAvailable: true,
+    envKeyName: 'BRIEFING_LLM_API_KEY',
+  });
+  assert.equal(envAndSaved.text, '由环境变量 BRIEFING_LLM_API_KEY 提供覆盖');
+  assert.equal(envAndSaved.canClear, true);
+  assert.match(envAndSaved.detail, /清除应用内保存的 Key 不会影响环境变量 Key/);
+
+  const undecryptable = F.formatAiKeyStatus({
+    source: 'none',
+    keyState: 'undecryptable',
+    hasSavedKey: true,
+    encryptionAvailable: true,
+  });
+  assert.equal(undecryptable.text, '已保存的 API Key 无法解密，请重新输入');
+  assert.equal(undecryptable.tone, 'error');
+  assert.equal(undecryptable.canClear, true);
+  assert.equal(undecryptable.hasUsableKey, false);
+
+  const undecryptableWithEnv = F.formatAiKeyStatus({
+    source: 'env:BRIEFING_LLM_API_KEY',
+    keyState: 'undecryptable',
+    hasSavedKey: true,
+    encryptionAvailable: true,
+  });
+  assert.equal(undecryptableWithEnv.text, '由环境变量 BRIEFING_LLM_API_KEY 提供覆盖');
+  assert.match(undecryptableWithEnv.detail, /无法解密/);
+  assert.equal(undecryptableWithEnv.hasUsableKey, true);
+
+  const pendingClear = F.formatAiKeyStatus({
+    source: 'settings',
+    keyState: 'saved',
+    hasSavedKey: true,
+    encryptionAvailable: true,
+    pendingClear: true,
+  });
+  assert.equal(pendingClear.text, '已标记清除，保存后生效');
+  assert.equal(pendingClear.tone, 'warn');
+  assert.equal(pendingClear.canClear, false);
+  assert.match(pendingClear.placeholder, /已标记清除/);
+
+  const pendingClearEnv = F.formatAiKeyStatus({
+    source: 'env:BRIEFING_LLM_API_KEY',
+    keyState: 'saved',
+    hasSavedKey: true,
+    encryptionAvailable: true,
+    pendingClear: true,
+  });
+  assert.equal(pendingClearEnv.text, '已标记清除，保存后生效');
+  assert.match(pendingClearEnv.detail, /仍会提供 Key/);
+
+  const unavailable = F.formatAiKeyStatus({
+    source: 'none',
+    keyState: 'unavailable',
+    hasSavedKey: false,
+    encryptionAvailable: false,
+  });
+  assert.equal(unavailable.text, '当前系统无法安全加密保存 API Key，请配置环境变量或稍后重试');
+  assert.equal(unavailable.tone, 'warn');
+  assert.equal(unavailable.showEncryptionWarning, true);
+  assert.equal(unavailable.hasUsableKey, false);
+  assert.equal(unavailable.canClear, false);
+  assert.match(unavailable.placeholder, /无法加密保存/);
+
+  // 非法输入安全兜底
+  const fallback = F.formatAiKeyStatus(null);
+  assert.equal(fallback.text, '未配置');
+  assert.equal(fallback.tone, 'muted');
+});
+
+test('formatEnvOverrideNotice: 仅被环境变量覆盖的字段返回固定提示', () => {
+  const overrides = { enabled: true, baseUrl: true, model: false, timeoutMs: true };
+  assert.equal(
+    F.formatEnvOverrideNotice(overrides, 'enabled'),
+    '当前由环境变量 BRIEFING_LLM_ENABLED 覆盖，设置页修改在移除该环境变量前不生效',
+  );
+  assert.equal(
+    F.formatEnvOverrideNotice(overrides, 'baseUrl'),
+    '当前由环境变量 BRIEFING_LLM_BASE_URL 覆盖，设置页修改在移除该环境变量前不生效',
+  );
+  assert.equal(F.formatEnvOverrideNotice(overrides, 'model'), '');
+  assert.equal(
+    F.formatEnvOverrideNotice(overrides, 'timeoutMs'),
+    '当前由环境变量 BRIEFING_LLM_TIMEOUT_MS 覆盖，设置页修改在移除该环境变量前不生效',
+  );
+  assert.equal(F.formatEnvOverrideNotice(overrides, 'unknown'), '');
+  assert.equal(F.formatEnvOverrideNotice(null, 'baseUrl'), '');
+  assert.equal(F.formatEnvOverrideNotice({ apiKey: true }, 'baseUrl'), '');
+});

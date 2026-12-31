@@ -1,0 +1,584 @@
+'use strict';
+
+/**
+ * 设置页主进程编排服务（不依赖 Electron，便于 Node 单测）：
+ * - 聚合内容偏好 / 点击统计 / 本地存储信息 / 脱敏后的 AI 配置视图；
+ * - 校验并保存设置（preferences.json、settings.json、secrets/llm-key.dat），
+ *   API Key 只经 AiSettingsStore 加密落盘且永不进入返回值/日志；
+ * - 在线 + 托管后端下保存 AI 配置后重启后端使配置生效（生成任务中不重启）；
+ * - 执行“测试连接”（草稿值 + 环境变量/已保存 Key 回退），支持取消当前测试。
+ */
+
+const crypto = require('node:crypto');
+const { TOPIC_IDS } = require('./preferences');
+const {
+  validateBaseUrl,
+  validateModel,
+  validateTimeoutMs,
+  validateApiKey,
+  resolveEffectiveAiConfig,
+  buildChildLlmEnv,
+} = require('./llm-config');
+const { testAiConnection: defaultTestAiConnection } = require('./llm-connection-tester');
+
+function fail(code, message) {
+  return { ok: false, error: { code, message } };
+}
+
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function hasOnlyKeys(obj, allowed) {
+  for (const key of Object.keys(obj)) {
+    if (!allowed.includes(key)) return false;
+  }
+  return true;
+}
+
+function arraysEqual(a, b) {
+  return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => v === b[i]);
+}
+
+function normalizeTopicsStrict(raw) {
+  if (!Array.isArray(raw)) {
+    return { ok: false, error: { code: 'INVALID_REQUEST', message: '内容偏好请求格式无效' } };
+  }
+  const allowed = new Set(TOPIC_IDS);
+  const result = [];
+  for (const item of raw) {
+    if (typeof item !== 'string' || !allowed.has(item)) {
+      return { ok: false, error: { code: 'INVALID_REQUEST', message: '内容偏好请求格式无效' } };
+    }
+    if (!result.includes(item)) result.push(item);
+  }
+  if (result.length === 0) {
+    return { ok: false, error: { code: 'INVALID_REQUEST', message: '请至少选择一项内容偏好' } };
+  }
+  return { ok: true, value: result };
+}
+
+function validatePreferencesInput(input) {
+  if (!isPlainObject(input) || !hasOnlyKeys(input, ['topics', 'clickPersonalization'])) {
+    return fail('INVALID_REQUEST', '内容偏好请求格式无效');
+  }
+  const topics = normalizeTopicsStrict(input.topics);
+  if (!topics.ok) return topics;
+  if (typeof input.clickPersonalization !== 'boolean') {
+    return fail('INVALID_REQUEST', '内容偏好请求格式无效');
+  }
+  return { ok: true, value: { topics: topics.value, clickPersonalization: input.clickPersonalization } };
+}
+
+function validateAiInput(input) {
+  if (
+    !isPlainObject(input) ||
+    !hasOnlyKeys(input, ['enabled', 'baseUrl', 'model', 'timeoutMs', 'apiKeyAction', 'apiKey'])
+  ) {
+    return fail('INVALID_REQUEST', 'AI 设置请求格式无效');
+  }
+  if (typeof input.enabled !== 'boolean') {
+    return fail('INVALID_REQUEST', 'AI 设置请求格式无效');
+  }
+  const baseCheck = validateBaseUrl(input.baseUrl);
+  if (!baseCheck.ok) return baseCheck;
+  const modelCheck = validateModel(input.model);
+  if (!modelCheck.ok) return modelCheck;
+  const timeoutCheck = validateTimeoutMs(input.timeoutMs);
+  if (!timeoutCheck.ok) return timeoutCheck;
+
+  const action = input.apiKeyAction;
+  if (action !== 'keep' && action !== 'replace' && action !== 'clear') {
+    return fail('INVALID_REQUEST', 'AI 设置请求格式无效');
+  }
+  let apiKey = null;
+  if (action === 'replace') {
+    const keyCheck = validateApiKey(input.apiKey);
+    if (!keyCheck.ok) return keyCheck;
+    apiKey = keyCheck.value;
+  } else if (Object.prototype.hasOwnProperty.call(input, 'apiKey') && input.apiKey !== undefined) {
+    return fail('INVALID_REQUEST', 'AI 设置请求格式无效');
+  }
+  return {
+    ok: true,
+    value: {
+      enabled: input.enabled,
+      baseUrl: baseCheck.value,
+      model: modelCheck.value,
+      timeoutMs: timeoutCheck.value,
+      apiKeyAction: action,
+      apiKey,
+    },
+  };
+}
+
+class SettingsService {
+  /**
+   * @param {object} options
+   * @param {string} options.dataDir
+   * @param {object} options.preferencesStore
+   * @param {object} options.aiSettingsStore
+   * @param {() => object} [options.getPreferencesView] 渲染层只读偏好视图（可包含冒烟跳过引导）
+   * @param {() => Record<string,string|undefined>} [options.getEnv]
+   * @param {() => boolean} [options.isOffline]
+   * @param {() => boolean} [options.isExternal]
+   * @param {() => object|null} [options.getApi]
+   * @param {() => object|null} [options.getBackend]
+   * @param {Function} [options.testAiConnection]
+   * @param {(open: boolean) => void} [options.onPanelOpenChange]
+   * @param {{warn?: Function}|null} [options.logger]
+   */
+  constructor(options = {}) {
+    const opts = options && typeof options === 'object' ? options : {};
+    this.dataDir = typeof opts.dataDir === 'string' ? opts.dataDir : '';
+    this.preferencesStore = opts.preferencesStore;
+    this.aiSettingsStore = opts.aiSettingsStore;
+    this.getPreferencesView =
+      typeof opts.getPreferencesView === 'function' ? opts.getPreferencesView : () => this.preferencesStore.read();
+    this._getEnv = typeof opts.getEnv === 'function' ? opts.getEnv : () => process.env;
+    this._isOffline = typeof opts.isOffline === 'function' ? opts.isOffline : () => true;
+    this._isExternal = typeof opts.isExternal === 'function' ? opts.isExternal : () => false;
+    this._getApi = typeof opts.getApi === 'function' ? opts.getApi : () => null;
+    this._getBackend = typeof opts.getBackend === 'function' ? opts.getBackend : () => null;
+    this._testAiConnection =
+      typeof opts.testAiConnection === 'function' ? opts.testAiConnection : defaultTestAiConnection;
+    this._onPanelOpenChange =
+      typeof opts.onPanelOpenChange === 'function' ? opts.onPanelOpenChange : () => {};
+    this.logger = opts.logger || null;
+    this.panelOpen = false;
+    this._activeTest = null;
+    // 最近一次实际传给 Java 子进程的 LLM 环境指纹（SHA-256，不保留明文 Key）。
+    this._lastAppliedLlmFingerprint = null;
+  }
+
+  _fingerprintChildLlmEnv(childEnv) {
+    try {
+      return crypto.createHash('sha256').update(JSON.stringify(childEnv)).digest('hex');
+    } catch {
+      return null;
+    }
+  }
+
+  _env() {
+    try {
+      const env = this._getEnv();
+      return env && typeof env === 'object' ? env : {};
+    } catch {
+      return {};
+    }
+  }
+
+  _logFixed(message) {
+    try {
+      const logger = this.logger || (typeof console !== 'undefined' ? console : null);
+      if (logger && typeof logger.warn === 'function') logger.warn(message);
+    } catch {
+      /* 日志失败不影响设置流程 */
+    }
+  }
+
+  _safeKeyInfo() {
+    try {
+      const info = this.aiSettingsStore.getKeyInfo();
+      return {
+        encryptionAvailable: Boolean(info && info.encryptionAvailable),
+        hasSavedKey: Boolean(info && info.hasSavedKey),
+        keyState: info && typeof info.keyState === 'string' ? info.keyState : 'unavailable',
+      };
+    } catch {
+      return { encryptionAvailable: false, hasSavedKey: false, keyState: 'unavailable' };
+    }
+  }
+
+  _getSavedKeyIfAny(keyInfo) {
+    const info = keyInfo || this._safeKeyInfo();
+    if (info.keyState !== 'saved') return null;
+    try {
+      const result = this.aiSettingsStore.getSavedKey();
+      return result && typeof result.key === 'string' && result.key.length > 0 ? result.key : null;
+    } catch {
+      return null;
+    }
+  }
+
+  _effectiveForView(env) {
+    const stored = this.aiSettingsStore.readSettings();
+    const keyInfo = this._safeKeyInfo();
+    const savedKey = this._getSavedKeyIfAny(keyInfo);
+    const effective = resolveEffectiveAiConfig({
+      env: env || this._env(),
+      // 尚未保存过 settings.json 时使用内置默认值（来源标记为 default 而非 settings）。
+      stored: stored.exists ? stored.llm : null,
+      storedKey: savedKey,
+      keyState: keyInfo.keyState,
+    });
+    return { stored, keyInfo, effective };
+  }
+
+  /**
+   * 构建返回给渲染进程的脱敏视图（绝不含 API Key/密文）。
+   * @returns {{ok: true, data: object}|{ok: false, error: {code: string, message: string}}}
+   */
+  getView() {
+    try {
+      const view = this._buildView();
+      return { ok: true, data: view };
+    } catch {
+      return fail('SETTINGS_READ_FAILED', '读取设置失败');
+    }
+  }
+
+  _buildView() {
+    const prefs = this.getPreferencesView();
+    const clickStats = this.preferencesStore.getInteractionStats();
+    const { stored, keyInfo, effective } = this._effectiveForView();
+    return {
+      preferences: {
+        onboarded: Boolean(prefs.onboarded),
+        topics: Array.isArray(prefs.topics) ? [...prefs.topics] : [],
+        topicCatalog: Array.isArray(prefs.topicCatalog) ? prefs.topicCatalog.map((t) => ({ ...t })) : [],
+        clickPersonalization: prefs.clickPersonalization !== false,
+      },
+      clickStats: {
+        count: Number.isInteger(clickStats && clickStats.count) ? clickStats.count : 0,
+        bytes: Number.isInteger(clickStats && clickStats.bytes) ? clickStats.bytes : 0,
+        lastAt: clickStats && typeof clickStats.lastAt === 'string' ? clickStats.lastAt : null,
+        exists: Boolean(clickStats && clickStats.exists),
+      },
+      storage: {
+        dataDir: this.dataDir,
+        preferencesFile: 'preferences.json',
+        interactionsFile: 'interactions.jsonl',
+        settingsFile: 'settings.json',
+        keyFile: 'secrets/llm-key.dat',
+      },
+      ai: {
+        stored: {
+          enabled: stored.llm.enabled,
+          baseUrl: stored.llm.baseUrl,
+          model: stored.llm.model,
+          timeoutMs: stored.llm.timeoutMs,
+        },
+        effective: {
+          enabled: effective.enabled,
+          baseUrl: effective.baseUrl,
+          model: effective.model,
+          timeoutMs: effective.timeoutMs,
+        },
+        sources: { ...effective.sources },
+        overrides: { ...effective.overrides },
+        apiKey: {
+          hasSavedKey: keyInfo.hasSavedKey,
+          keyState: keyInfo.keyState,
+          encryptionAvailable: keyInfo.encryptionAvailable,
+          source: effective.sources.apiKey,
+          envKeyName: effective.envKeyName,
+        },
+        offline: Boolean(this._isOffline()),
+        externalBackend: Boolean(this._isExternal()),
+        settingsExists: Boolean(stored.exists),
+        settingsWarning: stored.warning || null,
+      },
+    };
+  }
+
+  /** 供 BackendManager 在每次启动/重启 Java 子进程时调用；Key 仅在此刻按需解密到内存。 */
+  getChildLlmEnv() {
+    try {
+      const { effective } = this._effectiveForView();
+      const childEnv = buildChildLlmEnv(effective);
+      this._lastAppliedLlmFingerprint = this._fingerprintChildLlmEnv(childEnv);
+      return childEnv;
+    } catch {
+      // 读取设置失败时回退为不覆盖继承环境（避免因设置存储异常导致后端无法启动）。
+      return {};
+    }
+  }
+
+  _validateSaveInput(input) {
+    if (!isPlainObject(input) || !hasOnlyKeys(input, ['preferences', 'ai']) || !input.preferences || !input.ai) {
+      return fail('INVALID_REQUEST', '设置请求格式无效');
+    }
+    const prefs = validatePreferencesInput(input.preferences);
+    if (!prefs.ok) return prefs;
+    const ai = validateAiInput(input.ai);
+    if (!ai.ok) return ai;
+    return { ok: true, value: { preferences: prefs.value, ai: ai.value } };
+  }
+
+  async _isGenerating() {
+    const api = this._getApi();
+    if (!api || typeof api.getLatestBriefing !== 'function') return false;
+    try {
+      const res = await api.getLatestBriefing();
+      const status = res && res.ok && res.data && res.data.last_attempt && res.data.last_attempt.status;
+      return status === 'queued' || status === 'running';
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * 聚合保存内容偏好与 AI 配置。
+   * @param {unknown} input
+   * @returns {Promise<object>} 统一包络
+   */
+  async save(input) {
+    try {
+      const validated = this._validateSaveInput(input);
+      if (!validated.ok) return validated;
+      const { preferences, ai } = validated.value;
+
+      const env = this._env();
+      const oldPrefs = this.preferencesStore.read();
+      const oldStored = this.aiSettingsStore.readSettings();
+      const oldKeyInfo = this._safeKeyInfo();
+      const oldSavedKey = this._getSavedKeyIfAny(oldKeyInfo);
+      const oldEffective = resolveEffectiveAiConfig({
+        env,
+        stored: oldStored.llm,
+        storedKey: oldSavedKey,
+        keyState: oldKeyInfo.keyState,
+      });
+      // 基线以实际传给后端子进程的环境指纹为准（若尚未启动过则用当前已保存配置推导）。
+      const oldChildFingerprint =
+        this._lastAppliedLlmFingerprint || this._fingerprintChildLlmEnv(buildChildLlmEnv(oldEffective));
+
+      const newLlm = {
+        enabled: ai.enabled,
+        baseUrl: ai.baseUrl,
+        model: ai.model,
+        timeoutMs: ai.timeoutMs,
+      };
+      let hypotheticalKey = oldSavedKey;
+      let hypotheticalKeyState = oldKeyInfo.keyState;
+      if (ai.apiKeyAction === 'replace') {
+        hypotheticalKey = ai.apiKey;
+        hypotheticalKeyState = 'saved';
+      } else if (ai.apiKeyAction === 'clear') {
+        hypotheticalKey = null;
+        hypotheticalKeyState = oldKeyInfo.encryptionAvailable ? 'none' : 'unavailable';
+      }
+      const hypotheticalEffective = resolveEffectiveAiConfig({
+        env,
+        stored: newLlm,
+        storedKey: hypotheticalKey,
+        keyState: hypotheticalKeyState,
+      });
+      const hypotheticalFingerprint = this._fingerprintChildLlmEnv(buildChildLlmEnv(hypotheticalEffective));
+      const aiWouldChange = oldChildFingerprint !== hypotheticalFingerprint;
+      const preferencesChanged =
+        !arraysEqual(preferences.topics, oldPrefs.topics) ||
+        preferences.clickPersonalization !== oldPrefs.clickPersonalization;
+
+      // 在线 + 托管模式下保存会改变生效 AI 配置前，先检查是否正在生成简报（避免中断在途任务）。
+      let aiBlocked = false;
+      if (aiWouldChange && !this._isOffline() && !this._isExternal()) {
+        aiBlocked = await this._isGenerating();
+      }
+
+      if (preferencesChanged) {
+        const savedPrefs = this.preferencesStore.save({
+          topics: preferences.topics,
+          clickPersonalization: preferences.clickPersonalization,
+        });
+        if (!savedPrefs.ok) return savedPrefs;
+      }
+
+      // 先保存非敏感设置，再写/清密文：即使加密不可用或 Key 保存失败，非敏感字段仍已保存，
+      // 返回错误提示用户 Key 未保存（不会回退明文）。
+      let aiSaved = false;
+      if (!aiBlocked) {
+        const savedSettings = this.aiSettingsStore.saveSettings(newLlm);
+        if (!savedSettings.ok) return savedSettings;
+        aiSaved = true;
+        if (ai.apiKeyAction === 'replace') {
+          const keyResult = this.aiSettingsStore.saveKey(ai.apiKey);
+          if (!keyResult.ok) return keyResult;
+        } else if (ai.apiKeyAction === 'clear') {
+          const keyResult = this.aiSettingsStore.clearKey();
+          if (!keyResult.ok) return keyResult;
+        }
+      }
+
+      const view = this._buildView();
+      const freshStored = this.aiSettingsStore.readSettings();
+      const freshKeyInfo = this._safeKeyInfo();
+      const freshSavedKey = this._getSavedKeyIfAny(freshKeyInfo);
+      const freshEffective = resolveEffectiveAiConfig({
+        env: this._env(),
+        stored: freshStored.llm,
+        storedKey: freshSavedKey,
+        keyState: freshKeyInfo.keyState,
+      });
+      const freshFingerprint = this._fingerprintChildLlmEnv(buildChildLlmEnv(freshEffective));
+      const aiChanged = aiSaved && oldChildFingerprint !== freshFingerprint;
+
+      let apply;
+      if (aiBlocked) {
+        apply = { state: 'blocked-generating', message: '正在生成简报，请稍后再保存 AI 设置' };
+      } else if (!aiChanged) {
+        apply = { state: 'unchanged' };
+      } else if (this._isOffline()) {
+        apply = {
+          state: 'deferred-offline',
+          message:
+            '当前离线模式：AI 摘要仅在在线采集（BRIEFING_OFFLINE=false）时生效；设置会保存，启用在线模式并重启应用后生效',
+        };
+      } else if (this._isExternal()) {
+        apply = {
+          state: 'external-not-applied',
+          message: '已保存；当前为外部后端模式，需自行使用对应环境变量重启外部服务后生效',
+        };
+      } else {
+        const backend = this._getBackend();
+        let status = null;
+        if (backend && typeof backend.retry === 'function') {
+          try {
+            status = await backend.retry();
+          } catch {
+            status = null;
+          }
+        }
+        if (status && status.state === 'ready') {
+          apply = { state: 'restarted', message: '设置已保存并生效' };
+        } else {
+          const reason = status && typeof status.message === 'string' && status.message ? status.message : '未知原因';
+          apply = { state: 'failed', message: `设置已保存，但本地服务重启失败：${reason}` };
+        }
+      }
+
+      this._logFixed(
+        `[settings] saved preferencesChanged=${preferencesChanged} aiChanged=${aiChanged} aiBlocked=${aiBlocked} apply=${apply.state}`,
+      );
+
+      return {
+        ok: true,
+        data: {
+          saved: true,
+          preferencesChanged,
+          aiChanged,
+          aiBlocked,
+          view,
+          apply,
+        },
+      };
+    } catch {
+      return fail('SETTINGS_SAVE_FAILED', '保存设置失败');
+    }
+  }
+
+  /** 清空点击历史（幂等），不影响 preferences.json / onboarding。 */
+  clearClickHistory() {
+    try {
+      const res = this.preferencesStore.clearInteractions();
+      if (!res || res.ok !== true) {
+        return res && res.error ? res : fail('INTERNAL_ERROR', '清空点击历史失败');
+      }
+      const clickStats = this.preferencesStore.getInteractionStats();
+      return { ok: true, data: { clickStats } };
+    } catch {
+      return fail('INTERNAL_ERROR', '清空点击历史失败');
+    }
+  }
+
+  /** 取消进行中的测试连接请求（关闭/隐藏设置面板或退出时调用）。 */
+  cancelActiveTest() {
+    const controller = this._activeTest;
+    this._activeTest = null;
+    if (controller && typeof controller.abort === 'function') {
+      try {
+        controller.abort();
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  /**
+   * 测试 AI 连通性：使用草稿值；Key 输入为空时回退当前有效 Key（环境变量优先，其次已保存 Key）。
+   * @param {unknown} payload
+   */
+  async testAiConnection(payload) {
+    try {
+      if (!isPlainObject(payload) || !hasOnlyKeys(payload, ['baseUrl', 'model', 'apiKey', 'timeoutMs'])) {
+        return fail('INVALID_REQUEST', '测试请求格式无效');
+      }
+      const baseCheck = validateBaseUrl(payload.baseUrl);
+      if (!baseCheck.ok) return fail('TEST_INVALID_URL', baseCheck.error.message);
+      const modelCheck = validateModel(payload.model);
+      if (!modelCheck.ok) return fail('TEST_INVALID_MODEL', modelCheck.error.message);
+
+      const { effective } = this._effectiveForView();
+      let timeoutMs = effective.timeoutMs;
+      if (
+        payload.timeoutMs !== undefined &&
+        payload.timeoutMs !== null &&
+        !(typeof payload.timeoutMs === 'string' && payload.timeoutMs.trim() === '')
+      ) {
+        const timeoutCheck = validateTimeoutMs(payload.timeoutMs);
+        if (!timeoutCheck.ok) return fail('TEST_INVALID_TIMEOUT', timeoutCheck.error.message);
+        timeoutMs = timeoutCheck.value;
+      }
+
+      let apiKey = null;
+      if (Object.prototype.hasOwnProperty.call(payload, 'apiKey') && payload.apiKey !== undefined) {
+        if (typeof payload.apiKey !== 'string') {
+          return fail('INVALID_REQUEST', '测试请求格式无效');
+        }
+        if (payload.apiKey.trim().length > 0) {
+          const keyCheck = validateApiKey(payload.apiKey);
+          if (!keyCheck.ok) return fail('TEST_INVALID_API_KEY', keyCheck.error.message);
+          apiKey = keyCheck.value;
+        }
+      }
+      if (!apiKey) apiKey = effective.apiKey;
+      if (!apiKey) {
+        return fail('TEST_MISSING_KEY', '请先填写 API Key 或配置环境变量');
+      }
+
+      // 同一时间只保留一个测试请求；新请求会取消上一次。
+      this.cancelActiveTest();
+      const controller = new AbortController();
+      this._activeTest = controller;
+      try {
+        return await this._testAiConnection({
+          baseUrl: baseCheck.value,
+          model: modelCheck.value,
+          apiKey,
+          timeoutMs,
+          signal: controller.signal,
+        });
+      } catch {
+        return fail('TEST_NETWORK_ERROR', '无法连接到服务');
+      } finally {
+        if (this._activeTest === controller) this._activeTest = null;
+      }
+    } catch {
+      return fail('TEST_NETWORK_ERROR', '无法连接到服务');
+    }
+  }
+
+  /**
+   * 记录设置面板打开状态；关闭时取消在途测试并通知主进程（用于暂停/恢复失焦隐藏）。
+   * @param {unknown} open
+   */
+  setPanelOpen(open) {
+    if (typeof open !== 'boolean') return fail('INVALID_REQUEST', '设置面板状态无效');
+    this.panelOpen = open;
+    if (!open) this.cancelActiveTest();
+    try {
+      this._onPanelOpenChange(open);
+    } catch {
+      /* 主进程回调异常不影响返回 */
+    }
+    return { ok: true, data: { open } };
+  }
+}
+
+module.exports = {
+  SettingsService,
+  validatePreferencesInput,
+  validateAiInput,
+  normalizeTopicsStrict,
+};

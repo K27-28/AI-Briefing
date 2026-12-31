@@ -16,16 +16,20 @@ const preloadSource = fs.readFileSync(PRELOAD_PATH, 'utf8');
 
 const EXPECTED_API_KEYS = [
   'cancelVoiceInput',
+  'clearClickHistory',
   'createTodo',
   'deleteTodo',
   'getBackendStatus',
   'getJob',
   'getLatestBriefing',
   'getPreferences',
+  'getSettings',
   'hideWindow',
   'listTodos',
   'notifyReady',
   'onBackendStatus',
+  'onCloseSettings',
+  'onOpenSettings',
   'onVoiceState',
   'onWindowShown',
   'openExternal',
@@ -34,7 +38,10 @@ const EXPECTED_API_KEYS = [
   'refresh',
   'retryBackend',
   'savePreferences',
+  'saveSettings',
+  'setSettingsPanelOpen',
   'startVoiceInput',
+  'testAiConnection',
   'updateTodo',
 ];
 
@@ -131,6 +138,11 @@ test('preload: 每个业务方法映射到固定 IPC 通道与参数', async () 
     ['getPreferences', [], [CHANNELS.PREFERENCES_GET]],
     ['savePreferences', [{ topics: ['ai'] }], [CHANNELS.PREFERENCES_SET, { topics: ['ai'] }]],
     ['recordNewsClick', [{ title: '标题' }], [CHANNELS.RECORD_NEWS_CLICK, { title: '标题' }]],
+    ['getSettings', [], [CHANNELS.SETTINGS_GET]],
+    ['saveSettings', [{ preferences: {} }], [CHANNELS.SETTINGS_SAVE, { preferences: {} }]],
+    ['testAiConnection', [{ baseUrl: 'https://api.deepseek.com' }], [CHANNELS.SETTINGS_TEST_AI, { baseUrl: 'https://api.deepseek.com' }]],
+    ['clearClickHistory', [], [CHANNELS.SETTINGS_CLEAR_CLICK_HISTORY]],
+    ['setSettingsPanelOpen', [true], [CHANNELS.SETTINGS_SET_PANEL_OPEN, true]],
   ];
   const seenChannels = new Set();
   for (const [method, args, expected] of cases) {
@@ -144,7 +156,9 @@ test('preload: 每个业务方法映射到固定 IPC 通道与参数', async () 
     (channel) =>
       channel !== CHANNELS.BACKEND_STATUS_EVENT &&
       channel !== CHANNELS.WINDOW_SHOWN_EVENT &&
-      channel !== CHANNELS.VOICE_STATE_EVENT,
+      channel !== CHANNELS.VOICE_STATE_EVENT &&
+      channel !== CHANNELS.SETTINGS_OPEN_EVENT &&
+      channel !== CHANNELS.SETTINGS_CLOSE_EVENT,
   );
   assert.deepEqual([...seenChannels].sort(), [...invokeChannels].sort());
 });
@@ -193,6 +207,22 @@ test('preload: 状态订阅只监听固定事件、支持取消且回调异常�
   assert.deepEqual(voiceStates, [{ state: 'listening' }]);
   offVoice();
   assert.equal(listeners.get(CHANNELS.VOICE_STATE_EVENT).length, 0);
+
+  // onOpenSettings / onCloseSettings 只监听设置推送通道
+  const openEvents = [];
+  const closeEvents = [];
+  const offOpen = api.onOpenSettings((payload) => openEvents.push(payload));
+  const offClose = api.onCloseSettings((payload) => closeEvents.push(payload));
+  assert.equal(listeners.get(CHANNELS.SETTINGS_OPEN_EVENT).length, 1);
+  assert.equal(listeners.get(CHANNELS.SETTINGS_CLOSE_EVENT).length, 1);
+  listeners.get(CHANNELS.SETTINGS_OPEN_EVENT)[0]({}, {});
+  listeners.get(CHANNELS.SETTINGS_CLOSE_EVENT)[0]({}, {});
+  assert.deepEqual(openEvents, [{}]);
+  assert.deepEqual(closeEvents, [{}]);
+  offOpen();
+  offClose();
+  assert.equal(listeners.get(CHANNELS.SETTINGS_OPEN_EVENT).length, 0);
+  assert.equal(listeners.get(CHANNELS.SETTINGS_CLOSE_EVENT).length, 0);
 });
 
 test('preload: 源码不读取令牌/环境变量、不直接联网、不使用 send/sendSync', () => {
@@ -211,6 +241,8 @@ test('preload: 源码不读取令牌/环境变量、不直接联网、不使用 
   assert.ok(usedSubscribe.includes(CHANNELS.BACKEND_STATUS_EVENT));
   assert.ok(usedSubscribe.includes(CHANNELS.WINDOW_SHOWN_EVENT));
   assert.ok(usedSubscribe.includes(CHANNELS.VOICE_STATE_EVENT));
+  assert.ok(usedSubscribe.includes(CHANNELS.SETTINGS_OPEN_EVENT));
+  assert.ok(usedSubscribe.includes(CHANNELS.SETTINGS_CLOSE_EVENT));
 });
 
 test('main.js: 安全与启动配置符合要求（静态检查）', () => {
@@ -249,6 +281,9 @@ test('main.js: 安全与启动配置符合要求（静态检查）', () => {
   expectPattern(/const WINDOW_WIDTH = 420/, '窗口宽度');
   expectPattern(/const WINDOW_HEIGHT = 680/, '窗口高度');
   expectPattern(/label: '显示卡片'/, '托盘菜单-显示卡片');
+  expectPattern(/label: '设置…'/, '托盘菜单-设置');
+  expectPattern(/function openSettingsFromTray\(\)/, '托盘打开设置函数');
+  expectPattern(/sendToRenderer\(CHANNELS\.SETTINGS_OPEN_EVENT/, '托盘推送打开设置事件');
   expectPattern(/label: '开机自启动'/, '托盘菜单-开机自启动');
   expectPattern(/label: '退出'/, '托盘菜单-退出');
   expectPattern(/getAutoStart\(/, '托盘菜单-读取开机自启动状态');
@@ -299,6 +334,27 @@ test('main.js: 安全与启动配置符合要求（静态检查）', () => {
   expectPattern(/mainWindow\.on\('blur'[\s\S]*?cancelVoiceInput\(\)/, '失焦隐藏前取消语音');
   expectPattern(/app\.on\('before-quit'[\s\S]*?cancelVoiceInput\(\)/, '退出前取消语音');
   expectPattern(/app\.on\('will-quit'[\s\S]*?cancelVoiceInput\(\)/, 'will-quit 取消语音');
+
+  // 设置页主进程集成与安全边界
+  expectPattern(/const \{ AiSettingsStore \} = require\('\.\/lib\/ai-settings'\)/, '集成 AiSettingsStore');
+  expectPattern(/const \{ SettingsService \} = require\('\.\/lib\/settings-service'\)/, '集成 SettingsService');
+  expectPattern(/function setupSettings\(\)/, '初始化设置服务');
+  expectPattern(/new AiSettingsStore\(DATA_DIR, \{ safeStorage \}\)/, '使用 safeStorage 加密存储');
+  expectPattern(/new SettingsService\(\{/, '实例化 SettingsService');
+  expectPattern(/llmEnvProvider:/, '后端注入 LLM env provider');
+  expectPattern(/settings:\s*settingsService/, 'IPC 注入 settings 服务');
+  expectPattern(/function closeSettingsForHide\(\)/, '显式隐藏时清理设置草稿/测试');
+  expectPattern(/sendToRenderer\(CHANNELS\.SETTINGS_CLOSE_EVENT/, '隐藏时推送关闭设置事件');
+  expectPattern(/keepOpenOnBlur\(\) \|\| settingsPanelOpen/, '设置面板打开期间暂停失焦隐藏');
+  expectPattern(/settingsService\.cancelActiveTest\(\)/, '退出/隐藏时取消在途测试连接');
+  expectPattern(/function hideMainWindow\(\)[\s\S]*?closeSettingsForHide\(\)/, '隐藏窗口时关闭设置面板');
+  assert.equal(/setUsePlainTextEncryption/.test(mainSource), false, '禁止启用 safeStorage 明文加密降级');
+
+  // 安装器：每次安装/升级都创建桌面快捷方式（即使此前被手动删除）与开始菜单快捷方式。
+  const pkg = JSON.parse(fs.readFileSync(path.join(DESKTOP_DIR, 'package.json'), 'utf8'));
+  assert.equal(pkg.build.nsis.createDesktopShortcut, 'always', 'NSIS 应始终创建桌面快捷方式');
+  assert.equal(pkg.build.nsis.createStartMenuShortcut, true, 'NSIS 应创建开始菜单快捷方式');
+  assert.equal(pkg.build.nsis.shortcutName, 'AI Briefing', '快捷方式名称');
 
   // 主进程不得把令牌写进日志/状态；系统通知配置不包含令牌
   assert.equal(/console\.(log|error|warn)\([^)]*token/i.test(mainSource), false);

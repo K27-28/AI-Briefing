@@ -35,6 +35,44 @@ function parseJsonEnv(name) {
   }
 }
 
+function listFilesRecursive(dir) {
+  const files = [];
+  const walk = (current) => {
+    let entries = [];
+    try {
+      entries = fs.readdirSync(current, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const full = path.join(current, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.isFile()) files.push(full);
+    }
+  };
+  walk(dir);
+  return files;
+}
+
+function scanDirForSecrets(dir, secrets) {
+  const hits = [];
+  const skipped = [];
+  for (const file of listFilesRecursive(dir)) {
+    let content;
+    try {
+      content = fs.readFileSync(file);
+    } catch (err) {
+      // 运行中的 SQLite/日志可能被后端独占；退出后由 run-smoke/run-packaged-smoke 再次全量扫描。
+      skipped.push({ file: path.basename(file), code: err && err.code });
+      continue;
+    }
+    for (const secret of secrets) {
+      if (content.includes(Buffer.from(secret, 'utf8'))) hits.push({ file: path.basename(file) });
+    }
+  }
+  return { hits, skipped };
+}
+
 function postJson(url, body) {
   return new Promise((resolve, reject) => {
     const payload = Buffer.from(JSON.stringify(body || {}), 'utf8');
@@ -140,6 +178,55 @@ const READ_UI_SCRIPT = `(() => {
     voiceStatusHidden: q('voice-status') ? q('voice-status').hidden : true,
     voiceStatusText: text('voice-status'),
     preferencesModalHidden: q('preferences-modal') ? q('preferences-modal').hidden : true,
+    settingsModalHidden: q('settings-modal') ? q('settings-modal').hidden : true,
+    settingsLoaded: Boolean(q('settings-modal') && !q('settings-modal').hidden && q('settings-form') && !q('settings-form').hidden),
+    settingsLoadingHidden: q('settings-loading') ? q('settings-loading').hidden : true,
+    settingsLoadErrorHidden: q('settings-load-error') ? q('settings-load-error').hidden : true,
+    settingsTopicValues: all('#settings-topics input[type="checkbox"]').filter((c) => c.checked).map((c) => c.value),
+    settingsTopicsErrorHidden: q('settings-topics-error') ? q('settings-topics-error').hidden : true,
+    settingsTopicsErrorText: text('settings-topics-error'),
+    settingsResetTopicsConfirmHidden: q('settings-reset-topics-confirm') ? q('settings-reset-topics-confirm').hidden : true,
+    settingsClickPersonalization: q('settings-click-personalization') ? Boolean(q('settings-click-personalization').checked) : null,
+    settingsClickStatsText: text('settings-click-stats'),
+    settingsClearHistoryDisabled: q('settings-clear-history') ? q('settings-clear-history').disabled : null,
+    settingsClearHistoryConfirmHidden: q('settings-clear-history-confirm') ? q('settings-clear-history-confirm').hidden : true,
+    settingsClearHistoryConfirmText: text('settings-clear-history-confirm-text'),
+    settingsClearHistoryErrorHidden: q('settings-clear-history-error') ? q('settings-clear-history-error').hidden : true,
+    settingsDataDirText: text('settings-data-dir'),
+    settingsOfflineNoticeHidden: q('settings-offline-notice') ? q('settings-offline-notice').hidden : true,
+    settingsExternalNoticeHidden: q('settings-external-notice') ? q('settings-external-notice').hidden : true,
+    settingsAiEnabled: q('settings-ai-enabled') ? Boolean(q('settings-ai-enabled').checked) : null,
+    settingsAiBaseUrl: q('settings-ai-base-url') ? q('settings-ai-base-url').value : '',
+    settingsAiEndpointText: text('settings-ai-endpoint'),
+    settingsAiBaseUrlErrorHidden: q('settings-ai-base-url-error') ? q('settings-ai-base-url-error').hidden : true,
+    settingsAiBaseUrlErrorText: text('settings-ai-base-url-error'),
+    settingsAiModel: q('settings-ai-model') ? q('settings-ai-model').value : '',
+    settingsAiModelErrorHidden: q('settings-ai-model-error') ? q('settings-ai-model-error').hidden : true,
+    settingsAiKeyValue: q('settings-ai-key') ? q('settings-ai-key').value : '',
+    settingsAiKeyType: q('settings-ai-key') ? q('settings-ai-key').type : '',
+    settingsAiKeyStatusText: text('settings-ai-key-status'),
+    settingsAiKeyClearDisabled: q('settings-ai-key-clear') ? q('settings-ai-key-clear').disabled : null,
+    settingsAiKeyClearConfirmHidden: q('settings-ai-key-clear-confirm') ? q('settings-ai-key-clear-confirm').hidden : true,
+    settingsAiKeyErrorHidden: q('settings-ai-key-error') ? q('settings-ai-key-error').hidden : true,
+    settingsAiKeyErrorText: text('settings-ai-key-error'),
+    settingsAiTimeout: q('settings-ai-timeout') ? q('settings-ai-timeout').value : '',
+    settingsTestAiDisabled: q('settings-test-ai') ? q('settings-test-ai').disabled : null,
+    settingsTestAiLabel: text('settings-test-ai-label'),
+    settingsAiTestResultText: text('settings-ai-test-result'),
+    settingsSaveDisabled: q('settings-save') ? q('settings-save').disabled : null,
+    settingsSaveLabel: text('settings-save'),
+    settingsSaveErrorHidden: q('settings-save-error') ? q('settings-save-error').hidden : true,
+    settingsSaveErrorText: text('settings-save-error'),
+    settingsApplyErrorHidden: q('settings-apply-error') ? q('settings-apply-error').hidden : true,
+    settingsApplyErrorText: text('settings-apply-error-text'),
+    settingsApplyStatusHidden: q('settings-apply-status') ? q('settings-apply-status').hidden : true,
+    settingsApplyStatusText: text('settings-apply-status-text'),
+    settingsDiscardConfirmHidden: q('settings-discard-confirm') ? q('settings-discard-confirm').hidden : true,
+    settingsPanelOverflow: (() => {
+      const p = document.getElementById('settings-panel');
+      return p ? p.scrollWidth > p.clientWidth : null;
+    })(),
+    appInert: Boolean(document.getElementById('app') && document.getElementById('app').inert),
     todoAddDisabled: q('todo-add').disabled,
     todoCountText: text('todos-count'),
     footer: text('footer-status-text'),
@@ -443,16 +530,20 @@ function attach(context) {
     })()`);
     const expectedKeys = [
       'cancelVoiceInput',
+      'clearClickHistory',
       'createTodo',
       'deleteTodo',
       'getBackendStatus',
       'getJob',
       'getLatestBriefing',
       'getPreferences',
+      'getSettings',
       'hideWindow',
       'listTodos',
       'notifyReady',
       'onBackendStatus',
+      'onCloseSettings',
+      'onOpenSettings',
       'onVoiceState',
       'onWindowShown',
       'openExternal',
@@ -461,7 +552,10 @@ function attach(context) {
       'refresh',
       'retryBackend',
       'savePreferences',
+      'saveSettings',
+      'setSettingsPanelOpen',
       'startVoiceInput',
+      'testAiConnection',
       'updateTodo',
     ].sort();
     assert(JSON.stringify(bridge.keys) === JSON.stringify(expectedKeys), `window.briefing 暴露键不符：${JSON.stringify(bridge.keys)}`);
@@ -565,7 +659,7 @@ function attach(context) {
         input.dispatchEvent(new Event('input', { bubbles: true }));
       })()`);
 
-      // 2.6 聆听中打开偏好弹窗：必须先取消语音，避免结果写入被 inert 的输入框
+      // 2.6 聆听中打开设置面板：必须先取消语音，避免结果写入被 inert 的输入框
       await exec("document.getElementById('todo-voice').click()");
       await waitFor(
         '语音键入再次进入聆听态',
@@ -575,12 +669,12 @@ function attach(context) {
         },
         { timeoutMs: 5000, intervalMs: 50 },
       );
-      await exec("document.getElementById('preferences-button').click()");
+      await exec("document.getElementById('settings-button').click()");
       await waitFor(
-        '偏好弹窗打开并取消在途语音',
+        '设置面板打开并取消在途语音',
         async () => {
           const snap = await readUi();
-          return snap.preferencesModalHidden === false &&
+          return snap.settingsModalHidden === false &&
             snap.todoVoicePressed === 'false' &&
             !snap.voiceStatusHidden &&
             snap.voiceStatusText.includes('已取消')
@@ -590,14 +684,14 @@ function attach(context) {
         { timeoutMs: 5000, intervalMs: 50 },
       );
       const afterModalCancel = await readUi();
-      assert(afterModalCancel.todoInputValue === '', '偏好弹窗取消语音后不应写入输入框');
-      await exec("document.getElementById('preferences-cancel').click()");
+      assert(afterModalCancel.todoInputValue === '', '设置面板取消语音后不应写入输入框');
+      await exec("document.getElementById('settings-cancel').click()");
       await waitFor(
-        '偏好弹窗关闭',
-        async () => ((await readUi()).preferencesModalHidden === true ? true : null),
+        '设置面板关闭',
+        async () => ((await readUi()).settingsModalHidden === true ? true : null),
         { timeoutMs: 5000, intervalMs: 80 },
       );
-      record('语音键入：打开偏好弹窗时取消在途识别且不写入输入框');
+      record('语音键入：打开设置面板时取消在途识别且不写入输入框');
 
       // 2.7 Esc 取消：保留按钮焦点（aria-disabled 而非 disabled），不写入输入框
       await exec(`(() => {
@@ -665,6 +759,379 @@ function attach(context) {
         input.value = '';
         input.dispatchEvent(new Event('input', { bubbles: true }));
       })()`);
+    }
+
+    // 2.9 设置页：内容偏好/点击历史/AI 配置/测试连接/保存与 Key 脱敏
+    const settingsDataDir = process.env.BRIEFING_DATA_DIR || '';
+    if (settingsDataDir) {
+      const clickOne = await exec(
+        "window.briefing.recordNewsClick({ title: '冒烟点击一', summary: '摘要一', source: '来源' })",
+      );
+      const clickTwo = await exec(
+        "window.briefing.recordNewsClick({ title: '冒烟点击二', summary: '摘要二', source: '来源' })",
+      );
+      assert(
+        clickOne && clickOne.ok === true && clickOne.data && clickOne.data.recorded === true,
+        `recordNewsClick 应记录点击：${JSON.stringify(clickOne)}`,
+      );
+      assert(clickTwo && clickTwo.ok === true && clickTwo.data && clickTwo.data.recorded === true, 'recordNewsClick 第二次应记录');
+
+      const llmRequests = [];
+      const smokeKey = 'sk-smoke-secret-key-123456';
+      const badKey = 'sk-smoke-wrong-key-000';
+      const mockLlm = http.createServer((req, res) => {
+        const chunks = [];
+        req.on('data', (chunk) => chunks.push(chunk));
+        req.on('end', () => {
+          const rawBody = Buffer.concat(chunks).toString('utf8');
+          let parsedBody = null;
+          try {
+            parsedBody = JSON.parse(rawBody);
+          } catch {
+            parsedBody = null;
+          }
+          llmRequests.push({
+            method: req.method,
+            url: req.url,
+            authorization: req.headers.authorization || '',
+            body: parsedBody,
+          });
+          res.setHeader('Content-Type', 'application/json');
+          if (req.method !== 'POST' || req.url !== '/v1/chat/completions') {
+            res.statusCode = 404;
+            res.end(JSON.stringify({ error: { message: 'not found' } }));
+            return;
+          }
+          if (req.headers.authorization !== `Bearer ${smokeKey}`) {
+            res.statusCode = 401;
+            res.end(JSON.stringify({ error: { message: 'unauthorized' } }));
+            return;
+          }
+          res.statusCode = 200;
+          res.end(
+            JSON.stringify({
+              id: 'mock-chatcmpl',
+              object: 'chat.completion',
+              choices: [{ index: 0, message: { role: 'assistant', content: 'pong' }, finish_reason: 'stop' }],
+            }),
+          );
+        });
+      });
+      await new Promise((resolve) => mockLlm.listen(0, '127.0.0.1', resolve));
+      const llmPort = mockLlm.address().port;
+      const keyFilePath = path.join(settingsDataDir, 'secrets', 'llm-key.dat');
+      try {
+        await exec("document.getElementById('settings-button').click()");
+        await waitFor(
+          '设置面板打开并加载完成',
+          async () => {
+            const snap = await readUi();
+            return snap.settingsLoaded && snap.settingsTopicValues.length > 0 ? snap : null;
+          },
+          { timeoutMs: 10000, intervalMs: 100 },
+        );
+        let snap = await readUi();
+        assert(snap.appInert === true, '设置面板打开时 #app 应为 inert');
+        assert(snap.settingsPanelOverflow === false, '设置面板在 420x680 下不应横向溢出');
+        assert(snap.settingsDataDirText.includes(settingsDataDir), `设置页应展示只读数据目录：${snap.settingsDataDirText}`);
+        assert(snap.settingsClickStatsText.includes('2'), `点击历史应显示 2 条：${snap.settingsClickStatsText}`);
+        assert(snap.settingsClickPersonalization === true, '默认应开启点击个性化');
+        assert(
+          snap.settingsAiEnabled === true &&
+            snap.settingsAiBaseUrl === 'https://api.deepseek.com' &&
+            snap.settingsAiModel === 'deepseek-chat' &&
+            snap.settingsAiTimeout === '20000',
+          `AI 默认值不符：${JSON.stringify({ enabled: snap.settingsAiEnabled, baseUrl: snap.settingsAiBaseUrl, model: snap.settingsAiModel, timeout: snap.settingsAiTimeout })}`,
+        );
+        assert(snap.settingsAiKeyValue === '' && snap.settingsAiKeyType === 'password', 'Key 输入框应为空密码框');
+        assert(snap.settingsAiKeyStatusText.includes('未配置'), `未保存 Key 时应显示未配置：${snap.settingsAiKeyStatusText}`);
+        await capture('13-settings-panel');
+        record('设置页：打开加载默认配置/数据目录/点击统计且无横向溢出');
+
+        // 清空点击历史：取消不改动 → 确认清空后归零、偏好不变
+        await exec("document.getElementById('settings-clear-history').click()");
+        await waitFor('清空点击历史确认区出现', async () => {
+          const s = await readUi();
+          return !s.settingsClearHistoryConfirmHidden ? s : null;
+        });
+        snap = await readUi();
+        assert(
+          snap.settingsClearHistoryConfirmText.includes('2') &&
+            snap.settingsClearHistoryConfirmText.includes('无法恢复'),
+          `清空确认文案应包含条数与不可恢复：${snap.settingsClearHistoryConfirmText}`,
+        );
+        await exec("document.getElementById('settings-clear-history-cancel').click()");
+        await waitFor('取消清空点击历史', async () => {
+          const s = await readUi();
+          return s.settingsClearHistoryConfirmHidden && s.settingsClickStatsText.includes('2') ? s : null;
+        });
+        await exec("document.getElementById('settings-clear-history').click()");
+        await waitFor('清空点击历史确认区再次出现', async () => {
+          const s = await readUi();
+          return !s.settingsClearHistoryConfirmHidden ? s : null;
+        });
+        await exec("document.getElementById('settings-clear-history-apply').click()");
+        await waitFor(
+          '确认清空后统计归零并提示',
+          async () => {
+            const s = await readUi();
+            if (!s.settingsClearHistoryErrorHidden) return null;
+            const zero = s.settingsClickStatsText.includes('0') || s.settingsClickStatsText.includes('暂无');
+            return zero && s.toasts.some((t) => t.includes('点击历史已清空')) ? s : null;
+          },
+          { timeoutMs: 6000, intervalMs: 100 },
+        );
+        assert(fs.existsSync(path.join(settingsDataDir, 'interactions.jsonl')) === false, '清空后 interactions.jsonl 应删除');
+        record('设置页：清空点击历史需确认、取消不改动、确认后归零');
+
+        // 空选话题保存 → 行内错误不发 IPC；恢复默认话题确认取消不改动
+        await exec(`(() => {
+          document.querySelectorAll('#settings-topics input[type="checkbox"]').forEach((c) => { if (c.checked) c.click(); });
+          document.getElementById('settings-save').click();
+        })()`);
+        await waitFor('空选话题保存显示行内错误', async () => {
+          const s = await readUi();
+          return !s.settingsTopicsErrorHidden && s.settingsTopicsErrorText.includes('请至少选择一项内容偏好') && !s.settingsModalHidden ? s : null;
+        });
+        await exec("document.getElementById('settings-reset-topics').click()");
+        await waitFor('恢复默认话题确认区出现', async () => {
+          const s = await readUi();
+          return !s.settingsResetTopicsConfirmHidden ? s : null;
+        });
+        await exec("document.getElementById('settings-reset-topics-cancel').click()");
+        await waitFor('取消恢复默认话题', async () => {
+          const s = await readUi();
+          return s.settingsResetTopicsConfirmHidden && s.settingsTopicValues.length === 0 ? s : null;
+        });
+        record('设置页：空选话题拒绝保存、恢复默认话题需确认且取消不改动');
+
+        // 保存内容偏好（ai, dev, finance）+ 关闭点击个性化（AI 配置保持默认）
+        await exec(`(() => {
+          for (const id of ['ai', 'dev', 'finance']) {
+            const el = document.querySelector('#settings-topics [data-testid="settings-topic-' + id + '"]');
+            if (el && !el.checked) el.click();
+          }
+          const cp = document.getElementById('settings-click-personalization');
+          if (cp.checked) cp.click();
+          document.getElementById('settings-save').click();
+        })()`);
+        await waitFor(
+          '保存内容偏好后关闭面板并提示下次生成生效',
+          async () => {
+            const s = await readUi();
+            return s.settingsModalHidden === true && s.toasts.some((t) => t.includes('下次生成简报时生效')) ? s : null;
+          },
+          { timeoutMs: 10000, intervalMs: 100 },
+        );
+        const prefsAfterSave = JSON.parse(fs.readFileSync(path.join(settingsDataDir, 'preferences.json'), 'utf8'));
+        assert(
+          JSON.stringify(prefsAfterSave.topics) === JSON.stringify(['ai', 'dev', 'finance']) &&
+            prefsAfterSave.onboarded === true &&
+            prefsAfterSave.click_personalization === false,
+          `保存后的 preferences.json 不符：${JSON.stringify(prefsAfterSave)}`,
+        );
+        const clickDisabledRes = await exec(
+          "window.briefing.recordNewsClick({ title: '关闭后点击', summary: '', source: '' })",
+        );
+        assert(
+          clickDisabledRes && clickDisabledRes.ok === true && clickDisabledRes.data.recorded === false &&
+            fs.existsSync(path.join(settingsDataDir, 'interactions.jsonl')) === false,
+          `关闭点击个性化后不应追加记录：${JSON.stringify(clickDisabledRes)}`,
+        );
+        record('设置页：保存话题与点击个性化开关，关闭后不再记录点击');
+
+        // 重新打开：显示已保存偏好与未保存 Key 状态（绝不回显 Key）
+        await exec("document.getElementById('settings-button').click()");
+        await waitFor('设置面板重新打开并显示已保存偏好', async () => {
+          const s = await readUi();
+          return (
+            s.settingsLoaded &&
+            s.settingsTopicValues.slice().sort().join(',') === 'ai,dev,finance' &&
+            s.settingsClickPersonalization === false &&
+            s.settingsAiKeyValue === '' &&
+            s.settingsAiKeyStatusText.includes('未配置')
+          );
+        });
+
+        // 非法 Base URL：行内校验，不发请求
+        await exec(`(() => {
+          const b = document.getElementById('settings-ai-base-url');
+          b.value = 'http://example.com';
+          b.dispatchEvent(new Event('input', { bubbles: true }));
+          const k = document.getElementById('settings-ai-key');
+          k.value = ${JSON.stringify(smokeKey)};
+          k.dispatchEvent(new Event('input', { bubbles: true }));
+          document.getElementById('settings-test-ai').click();
+        })()`);
+        await waitFor('非法 Base URL 行内报错且不发送请求', async () => {
+          const s = await readUi();
+          return !s.settingsAiBaseUrlErrorHidden && s.settingsAiBaseUrlErrorText.includes('必须使用 HTTPS') ? s : null;
+        });
+        assert(llmRequests.length === 0, '非法 Base URL 不应发起测试请求');
+        record('设置页：非法 Base URL 行内拦截且不发送请求');
+
+        // 合法草稿测试连接成功；请求只含 ping 合成消息
+        await exec(`(() => {
+          const b = document.getElementById('settings-ai-base-url');
+          b.value = 'http://127.0.0.1:${llmPort}/v1';
+          b.dispatchEvent(new Event('input', { bubbles: true }));
+          const m = document.getElementById('settings-ai-model');
+          m.value = 'mock-model';
+          m.dispatchEvent(new Event('input', { bubbles: true }));
+          const k = document.getElementById('settings-ai-key');
+          k.value = ${JSON.stringify(smokeKey)};
+          k.dispatchEvent(new Event('input', { bubbles: true }));
+          document.getElementById('settings-test-ai').click();
+        })()`);
+        await waitFor('测试连接成功并显示模型与耗时', async () => {
+          const s = await readUi();
+          return (
+            s.settingsAiTestResultText.includes('连接成功') &&
+            s.settingsAiTestResultText.includes('mock-model') &&
+            s.settingsAiTestResultText.includes('ms') &&
+            s.settingsTestAiDisabled === false
+          );
+        }, { timeoutMs: 10000, intervalMs: 100 });
+        assert(llmRequests.length === 1, `测试连接应发起 1 次请求：${llmRequests.length}`);
+        const req0 = llmRequests[0];
+        assert(
+          req0.method === 'POST' &&
+            req0.url === '/v1/chat/completions' &&
+            req0.authorization === `Bearer ${smokeKey}` &&
+            req0.body &&
+            req0.body.model === 'mock-model' &&
+            req0.body.stream === false &&
+            req0.body.max_tokens === 1 &&
+            Array.isArray(req0.body.messages) &&
+            req0.body.messages.length === 1 &&
+            req0.body.messages[0].content === 'ping',
+          `测试连接请求体/路径/头不符：${JSON.stringify({ method: req0.method, url: req0.url, body: req0.body, hasAuth: Boolean(req0.authorization) })}`,
+        );
+        const shownKey = await exec(`(() => {
+          document.getElementById('settings-ai-key-toggle').click();
+          const k = document.getElementById('settings-ai-key');
+          const t = document.getElementById('settings-ai-key-toggle');
+          const shown = { type: k.type, pressed: t.getAttribute('aria-pressed') };
+          t.click();
+          return { shown, hidden: { type: k.type, pressed: t.getAttribute('aria-pressed') } };
+        })()`);
+        assert(
+          shownKey.shown.type === 'text' && shownKey.shown.pressed === 'true' &&
+            shownKey.hidden.type === 'password' && shownKey.hidden.pressed === 'false',
+          `Key 显隐切换不符：${JSON.stringify(shownKey)}`,
+        );
+        record('设置页：测试连接仅发送 ping 合成消息，成功显示模型/耗时，Key 可显隐');
+
+        // 错误 Key → 401 固定脱敏文案
+        await exec(`(() => {
+          const k = document.getElementById('settings-ai-key');
+          k.value = ${JSON.stringify(badKey)};
+          k.dispatchEvent(new Event('input', { bubbles: true }));
+          document.getElementById('settings-test-ai').click();
+        })()`);
+        const failedTest = await waitFor('错误 Key 测试连接显示 401 固定文案', async () => {
+          const s = await readUi();
+          return s.settingsAiTestResultText.includes('认证失败（HTTP 401）') && s.settingsTestAiDisabled === false ? s : null;
+        }, { timeoutMs: 10000, intervalMs: 100 });
+        assert(!failedTest.settingsAiTestResultText.includes(badKey), '测试失败结果不应包含 Key');
+        assert(llmRequests.length === 2 && llmRequests[1].authorization === `Bearer ${badKey}`, '错误 Key 应发起第二次请求');
+        record('设置页：测试连接 401 固定脱敏提示，不泄露 Key');
+
+        // 离线模式保存 AI 配置：延迟生效、不重启后端；settings.json/密文写入，明文 Key 零命中
+        await exec(`(() => {
+          const k = document.getElementById('settings-ai-key');
+          k.value = ${JSON.stringify(smokeKey)};
+          k.dispatchEvent(new Event('input', { bubbles: true }));
+          document.getElementById('settings-save').click();
+        })()`);
+        await waitFor('离线模式保存 AI 设置后关闭面板并提示离线生效', async () => {
+          const s = await readUi();
+          return s.settingsModalHidden === true && s.toasts.some((t) => t.includes('当前离线模式')) ? s : null;
+        }, { timeoutMs: 12000, intervalMs: 100 });
+        const settingsFile = JSON.parse(fs.readFileSync(path.join(settingsDataDir, 'settings.json'), 'utf8'));
+        assert(
+          settingsFile.version === 1 &&
+            settingsFile.llm.enabled === true &&
+            settingsFile.llm.baseUrl === `http://127.0.0.1:${llmPort}/v1` &&
+            settingsFile.llm.model === 'mock-model' &&
+            settingsFile.llm.timeoutMs === 20000,
+          `settings.json 不符：${JSON.stringify(settingsFile)}`,
+        );
+        assert(fs.existsSync(keyFilePath), '保存 Key 后应生成密文文件');
+        const keyFileBuf = fs.readFileSync(keyFilePath);
+        assert(!keyFileBuf.includes(Buffer.from(smokeKey, 'utf8')), '密文文件不得含明文 Key');
+        const scanAfterSave = scanDirForSecrets(settingsDataDir, [smokeKey, badKey]);
+        assert(scanAfterSave.hits.length === 0, `数据目录文件不得含明文 Key：${JSON.stringify(scanAfterSave.hits)}`);
+        const viewAfterSave = await exec('window.briefing.getSettings()');
+        assert(
+          viewAfterSave && viewAfterSave.ok === true &&
+            viewAfterSave.data.ai.apiKey.hasSavedKey === true &&
+            viewAfterSave.data.ai.apiKey.keyState === 'saved' &&
+            !JSON.stringify(viewAfterSave).includes(smokeKey) &&
+            !JSON.stringify(viewAfterSave).includes(badKey),
+          `getSettings 返回不应包含 Key 且应标记已保存：${JSON.stringify(viewAfterSave && viewAfterSave.data && viewAfterSave.data.ai && viewAfterSave.data.ai.apiKey)}`,
+        );
+        record('设置页：离线保存 AI 配置写入 settings.json/密文，明文 Key 不落盘不进视图');
+
+        // 重新打开：不回显 Key、仅显示已保存；清除 Key 需确认，保存后密文删除
+        await exec("document.getElementById('settings-button').click()");
+        await waitFor('重新打开设置显示已保存 Key 状态且输入为空', async () => {
+          const s = await readUi();
+          return (
+            s.settingsLoaded &&
+            s.settingsAiKeyValue === '' &&
+            s.settingsAiKeyType === 'password' &&
+            s.settingsAiKeyStatusText.includes('已保存') &&
+            s.settingsAiKeyClearDisabled === false &&
+            s.settingsAiBaseUrl === `http://127.0.0.1:${llmPort}/v1` &&
+            s.settingsAiModel === 'mock-model'
+          );
+        });
+        record('设置页：重新打开不回显已保存 Key，仅显示已保存状态');
+
+        await exec("document.getElementById('settings-ai-key-clear').click()");
+        await waitFor('清除 Key 确认区出现', async () => {
+          const s = await readUi();
+          return !s.settingsAiKeyClearConfirmHidden ? s : null;
+        });
+        await exec("document.getElementById('settings-ai-key-clear-cancel').click()");
+        await waitFor('取消清除 Key 后仍保持已保存', async () => {
+          const s = await readUi();
+          return s.settingsAiKeyClearConfirmHidden && s.settingsAiKeyStatusText.includes('已保存') ? s : null;
+        });
+        await exec("document.getElementById('settings-ai-key-clear').click()");
+        await waitFor('再次打开清除 Key 确认区', async () => {
+          const s = await readUi();
+          return !s.settingsAiKeyClearConfirmHidden ? s : null;
+        });
+        await exec("document.getElementById('settings-ai-key-clear-apply').click()");
+        await waitFor('标记清除后显示保存后生效状态', async () => {
+          const s = await readUi();
+          return s.settingsAiKeyClearConfirmHidden && (s.settingsAiKeyStatusText.includes('已标记清除') || s.settingsAiKeyStatusText.includes('保存后')) ? s : null;
+        });
+        await exec("document.getElementById('settings-save').click()");
+        await waitFor('清除 Key 保存后关闭面板', async () => {
+          const s = await readUi();
+          return s.settingsModalHidden === true ? s : null;
+        }, { timeoutMs: 12000, intervalMs: 100 });
+        assert(!fs.existsSync(keyFilePath), '清除 Key 保存后密文文件应删除');
+        const viewAfterClear = await exec('window.briefing.getSettings()');
+        assert(
+          viewAfterClear && viewAfterClear.ok === true &&
+            viewAfterClear.data.ai.apiKey.hasSavedKey === false &&
+            viewAfterClear.data.ai.apiKey.keyState === 'none',
+          `清除 Key 后 getSettings 状态不符：${JSON.stringify(viewAfterClear && viewAfterClear.data && viewAfterClear.data.ai && viewAfterClear.data.ai.apiKey)}`,
+        );
+        record('设置页：清除已保存 Key 需确认、取消不改动、保存后删除密文');
+
+        // 最终全目录扫描：两个假 Key 明文零命中（运行中被占用的 SQLite/日志由 run-smoke 退出后复扫）
+        const scanFinal = scanDirForSecrets(settingsDataDir, [smokeKey, badKey]);
+        assert(scanFinal.hits.length === 0, `最终扫描发现明文 Key：${JSON.stringify(scanFinal.hits)}`);
+        log(`设置页 Key 扫描：检查数据目录完成，运行中跳过 ${scanFinal.skipped.length} 个占用文件（退出后将复扫）`);
+        record('设置页：全部流程后数据目录可读文件无明文 Key');
+      } finally {
+        await new Promise((resolve) => mockLlm.close(resolve));
+      }
     }
 
     // 3. 待办：空校验 → 新增 → 勾选完成 → 内联编辑

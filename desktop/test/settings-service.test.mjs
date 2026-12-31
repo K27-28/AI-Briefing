@@ -1,0 +1,805 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const { PreferencesStore } = require('../lib/preferences.js');
+const { AiSettingsStore } = require('../lib/ai-settings.js');
+const { SettingsService } = require('../lib/settings-service.js');
+const {
+  DEFAULT_BASE_URL,
+  DEFAULT_MODEL,
+  DEFAULT_TIMEOUT_MS,
+} = require('../lib/llm-config.js');
+
+function makeSafeStorage(options = {}) {
+  const state = { available: options.available !== false, failEncrypt: Boolean(options.failEncrypt) };
+  // 用简单 XOR 模拟 DPAPI 密文：输出不等于明文，也不包含明文或 Base64(明文)。
+  return {
+    state,
+    isEncryptionAvailable: () => state.available,
+    encryptString: (plain) => {
+      if (state.failEncrypt) throw new Error('encrypt failed');
+      const bytes = Buffer.from(plain, 'utf8');
+      const out = Buffer.alloc(3 + bytes.length);
+      out[0] = 0x45;
+      out[1] = 0x4e;
+      out[2] = 0x43;
+      for (let i = 0; i < bytes.length; i += 1) out[3 + i] = bytes[i] ^ 0x5a;
+      return out;
+    },
+    decryptString: (buffer) => {
+      const buf = Buffer.from(buffer);
+      if (buf.length < 4 || buf[0] !== 0x45 || buf[1] !== 0x4e || buf[2] !== 0x43) {
+        throw new Error('bad ciphertext');
+      }
+      const out = Buffer.alloc(buf.length - 3);
+      for (let i = 3; i < buf.length; i += 1) out[i - 3] = buf[i] ^ 0x5a;
+      return out.toString('utf8');
+    },
+  };
+}
+
+function collectFiles(dir) {
+  const out = [];
+  const walk = (current) => {
+    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+      const full = path.join(current, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else out.push(full);
+    }
+  };
+  walk(dir);
+  return out;
+}
+
+function makeHarness(options = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'briefing-settings-service-'));
+  const env = { ...(options.env || {}) };
+  const prefs = new PreferencesStore(dir);
+  const safeStorage = options.safeStorage === undefined ? makeSafeStorage() : options.safeStorage;
+  const ai = new AiSettingsStore(dir, { safeStorage });
+  const calls = { retry: 0, testAi: [], logs: [], panelOpen: [], envAtRetry: null };
+  const backend =
+    options.backend !== undefined
+      ? options.backend
+      : {
+          retry: async () => {
+            calls.retry += 1;
+            return options.retryResult || { state: 'ready', message: '本地服务已就绪' };
+          },
+        };
+  let latestStatus = options.generating ? 'running' : 'succeeded';
+  const api = {
+    getLatestBriefing: async () => ({
+      ok: true,
+      data: { briefing: null, is_stale: false, last_attempt: { status: latestStatus } },
+    }),
+  };
+  let service;
+  const fakeTestAi =
+    options.testAiConnection ||
+    (async (opts) => {
+      calls.testAi.push(opts);
+      return { ok: true, data: { latencyMs: 12, model: opts.model, httpStatus: 200 } };
+    });
+  service = new SettingsService({
+    dataDir: dir,
+    preferencesStore: prefs,
+    aiSettingsStore: ai,
+    getPreferencesView: () => prefs.read(),
+    getEnv: () => env,
+    isOffline: () => (options.offline === undefined ? true : Boolean(options.offline)),
+    isExternal: () => Boolean(options.external),
+    getApi: () => api,
+    getBackend: () => backend,
+    testAiConnection: fakeTestAi,
+    onPanelOpenChange: (open) => calls.panelOpen.push(open),
+    logger: { warn: (msg) => calls.logs.push(String(msg)) },
+  });
+  // 让在线托管测试可观测重启时注入的环境（实际由 BackendManager 在 spawn 前调用 provider）。
+  if (options.backend === undefined && backend && typeof backend.retry === 'function') {
+    const originalRetry = backend.retry;
+    backend.retry = async () => {
+      calls.envAtRetry = service.getChildLlmEnv();
+      return originalRetry();
+    };
+  }
+  return {
+    dir,
+    env,
+    prefs,
+    ai,
+    safeStorage,
+    service,
+    calls,
+    setGenerating: (value) => {
+      latestStatus = value ? 'running' : 'succeeded';
+    },
+    cleanup: () => fs.rmSync(dir, { recursive: true, force: true }),
+  };
+}
+
+function validSaveInput(overrides = {}) {
+  const base = {
+    preferences: { topics: ['ai', 'dev'], clickPersonalization: true },
+    ai: {
+      enabled: true,
+      baseUrl: 'https://api.deepseek.com',
+      model: 'deepseek-chat',
+      timeoutMs: 20000,
+      apiKeyAction: 'keep',
+    },
+  };
+  return { ...base, ...overrides };
+}
+
+test('settings-service: 默认视图脱敏且反映默认值/点击个性化开启', () => {
+  const h = makeHarness();
+  try {
+    const res = h.service.getView();
+    assert.equal(res.ok, true);
+    const view = res.data;
+    assert.equal(view.preferences.onboarded, false);
+    assert.deepEqual(view.preferences.topics, ['ai', 'dev', 'product']);
+    assert.equal(view.preferences.clickPersonalization, true);
+    assert.ok(Array.isArray(view.preferences.topicCatalog));
+    assert.deepEqual(view.clickStats, { count: 0, bytes: 0, lastAt: null, exists: false });
+    assert.equal(view.storage.dataDir, h.dir);
+    assert.equal(view.storage.preferencesFile, 'preferences.json');
+    assert.equal(view.storage.interactionsFile, 'interactions.jsonl');
+    assert.equal(view.storage.settingsFile, 'settings.json');
+    assert.equal(view.storage.keyFile, 'secrets/llm-key.dat');
+    assert.deepEqual(view.ai.stored, {
+      enabled: true,
+      baseUrl: DEFAULT_BASE_URL,
+      model: DEFAULT_MODEL,
+      timeoutMs: DEFAULT_TIMEOUT_MS,
+    });
+    assert.deepEqual(view.ai.effective, view.ai.stored);
+    assert.deepEqual(view.ai.sources, {
+      enabled: 'default',
+      baseUrl: 'default',
+      model: 'default',
+      timeoutMs: 'default',
+      apiKey: 'none',
+    });
+    assert.deepEqual(view.ai.overrides, {
+      enabled: false,
+      baseUrl: false,
+      model: false,
+      timeoutMs: false,
+      apiKey: false,
+    });
+    assert.deepEqual(view.ai.apiKey, {
+      hasSavedKey: false,
+      keyState: 'none',
+      encryptionAvailable: true,
+      source: 'none',
+      envKeyName: null,
+    });
+    assert.equal(view.ai.offline, true);
+    assert.equal(view.ai.externalBackend, false);
+    assert.equal(view.ai.settingsExists, false);
+    assert.equal(view.ai.settingsWarning, null);
+    const serialized = JSON.stringify(res);
+    assert.equal(serialized.includes('sk-'), false);
+    assert.equal(serialized.includes('ciphertext'), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(view.ai, 'apiKeyValue'), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(view.ai.effective, 'apiKey'), false);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('settings-service: 环境变量覆盖优先级（字段/Key）且视图不泄露环境变量 Key', () => {
+  const env = {
+    BRIEFING_LLM_ENABLED: 'false',
+    BRIEFING_LLM_BASE_URL: 'https://env.example.com/v1/',
+    BRIEFING_LLM_MODEL: 'env-model',
+    BRIEFING_LLM_TIMEOUT_MS: '15000',
+    BRIEFING_LLM_API_KEY: 'env-secret-123',
+  };
+  const h = makeHarness({ env });
+  try {
+    const res = h.service.getView();
+    const view = res.data;
+    assert.equal(view.ai.effective.enabled, false);
+    assert.equal(view.ai.effective.baseUrl, 'https://env.example.com/v1');
+    assert.equal(view.ai.effective.model, 'env-model');
+    assert.equal(view.ai.effective.timeoutMs, 15000);
+    assert.deepEqual(view.ai.sources, {
+      enabled: 'env',
+      baseUrl: 'env',
+      model: 'env',
+      timeoutMs: 'env',
+      apiKey: 'env:BRIEFING_LLM_API_KEY',
+    });
+    assert.deepEqual(view.ai.overrides, {
+      enabled: true,
+      baseUrl: true,
+      model: true,
+      timeoutMs: true,
+      apiKey: true,
+    });
+    assert.equal(view.ai.apiKey.source, 'env:BRIEFING_LLM_API_KEY');
+    assert.equal(view.ai.apiKey.envKeyName, 'BRIEFING_LLM_API_KEY');
+    assert.equal(JSON.stringify(res).includes('env-secret-123'), false);
+    const childEnv = h.service.getChildLlmEnv();
+    assert.equal(childEnv.BRIEFING_LLM_API_KEY, 'env-secret-123');
+    assert.equal(childEnv.DEEPSEEK_API_KEY, null);
+    assert.equal(childEnv.BRIEFING_LLM_ENABLED, 'false');
+    assert.equal(childEnv.BRIEFING_LLM_BASE_URL, 'https://env.example.com/v1');
+    assert.equal(childEnv.BRIEFING_LLM_MODEL, 'env-model');
+    assert.equal(childEnv.BRIEFING_LLM_TIMEOUT_MS, '15000');
+
+    // 仅 DEEPSEEK_API_KEY 时回退来源标注
+    delete h.env.BRIEFING_LLM_API_KEY;
+    h.env.DEEPSEEK_API_KEY = 'deepseek-secret-456';
+    const view2 = h.service.getView().data;
+    assert.equal(view2.ai.apiKey.source, 'env:DEEPSEEK_API_KEY');
+    assert.equal(view2.ai.apiKey.envKeyName, 'DEEPSEEK_API_KEY');
+    assert.equal(JSON.stringify(h.service.getView()).includes('deepseek-secret-456'), false);
+    assert.equal(h.service.getChildLlmEnv().BRIEFING_LLM_API_KEY, 'deepseek-secret-456');
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('settings-service: 离线保存写入偏好/settings/密文且明文 Key 不落盘不进返回/日志', async () => {
+  const h = makeHarness({ offline: true });
+  const key = 'sk-test-secret-key-987654';
+  try {
+    const res = await h.service.save({
+      preferences: { topics: ['ai', 'finance'], clickPersonalization: false },
+      ai: {
+        enabled: false,
+        baseUrl: 'https://api.openai.com/v1/',
+        model: 'gpt-4o-mini',
+        timeoutMs: 30000,
+        apiKeyAction: 'replace',
+        apiKey: key,
+      },
+    });
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.equal(res.data.saved, true);
+    assert.equal(res.data.preferencesChanged, true);
+    assert.equal(res.data.aiChanged, true);
+    assert.equal(res.data.aiBlocked, false);
+    assert.equal(res.data.apply.state, 'deferred-offline');
+    assert.match(res.data.apply.message, /BRIEFING_OFFLINE=false/);
+    assert.equal(h.calls.retry, 0, '离线模式不应重启后端');
+    assert.equal(JSON.stringify(res).includes(key), false);
+
+    const prefsFile = JSON.parse(fs.readFileSync(path.join(h.dir, 'preferences.json'), 'utf8'));
+    assert.deepEqual(prefsFile.topics, ['ai', 'finance']);
+    assert.equal(prefsFile.onboarded, true);
+    assert.equal(prefsFile.click_personalization, false);
+    const settingsFile = JSON.parse(fs.readFileSync(path.join(h.dir, 'settings.json'), 'utf8'));
+    assert.equal(settingsFile.version, 1);
+    assert.deepEqual(settingsFile.llm, {
+      enabled: false,
+      baseUrl: 'https://api.openai.com/v1',
+      model: 'gpt-4o-mini',
+      timeoutMs: 30000,
+    });
+    assert.equal(typeof settingsFile.updated_at, 'string');
+
+    const keyPath = path.join(h.dir, 'secrets', 'llm-key.dat');
+    assert.equal(fs.existsSync(keyPath), true);
+    const keyBytes = fs.readFileSync(keyPath);
+    assert.equal(keyBytes.toString('utf8').includes(key), false);
+    assert.equal(keyBytes.toString('utf8').includes(Buffer.from(key).toString('base64')), false);
+    assert.equal(keyBytes.toString('utf8').startsWith('BRIEFING-LLM-KEY-V1\n'), true);
+
+    // 全目录扫描无明文 Key
+    for (const file of collectFiles(h.dir)) {
+      const content = fs.readFileSync(file);
+      assert.equal(content.includes(Buffer.from(key, 'utf8')), false, `${file} 不应含明文 Key`);
+    }
+
+    const view = res.data.view;
+    assert.equal(view.ai.stored.enabled, false);
+    assert.equal(view.ai.stored.baseUrl, 'https://api.openai.com/v1');
+    assert.equal(view.ai.stored.model, 'gpt-4o-mini');
+    assert.equal(view.ai.stored.timeoutMs, 30000);
+    assert.equal(view.ai.apiKey.hasSavedKey, true);
+    assert.equal(view.ai.apiKey.keyState, 'saved');
+    assert.equal(view.ai.apiKey.source, 'settings');
+    assert.equal(view.preferences.clickPersonalization, false);
+    assert.equal(JSON.stringify(view).includes(key), false);
+
+    // 点击个性化关闭：点击不再计数
+    const click = h.prefs.recordClick({ title: '标题', summary: '摘要', source: '来源' });
+    assert.deepEqual(click, { ok: true, data: { recorded: false } });
+    assert.equal(h.prefs.getInteractionStats().count, 0);
+
+    // 日志只含固定安全文案
+    assert.ok(h.calls.logs.length >= 1);
+    for (const line of h.calls.logs) {
+      assert.match(line, /^\[settings\] saved /);
+      assert.equal(line.includes(key), false);
+      assert.equal(line.includes('gpt-4o-mini'), false);
+      assert.equal(line.includes('openai'), false);
+    }
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('settings-service: 在线+托管保存 AI 配置后重启后端并在重启时注入新配置，重复保存不重启', async () => {
+  const h = makeHarness({ offline: false });
+  const key = 'sk-online-secret-111';
+  try {
+    // 模拟启动时注入基线（默认配置）
+    const baseline = h.service.getChildLlmEnv();
+    assert.equal(baseline.BRIEFING_LLM_ENABLED, 'true');
+    assert.equal(baseline.BRIEFING_LLM_API_KEY, null);
+
+    const payload = {
+      preferences: { topics: ['ai', 'dev', 'product'], clickPersonalization: true },
+      ai: {
+        enabled: true,
+        baseUrl: 'http://127.0.0.1:11434/v1',
+        model: 'qwen-max',
+        timeoutMs: 25000,
+        apiKeyAction: 'replace',
+        apiKey: key,
+      },
+    };
+    const res = await h.service.save(payload);
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.equal(res.data.aiChanged, true);
+    assert.equal(res.data.apply.state, 'restarted');
+    assert.equal(res.data.apply.message, '设置已保存并生效');
+    assert.equal(h.calls.retry, 1);
+    assert.equal(h.calls.envAtRetry.BRIEFING_LLM_BASE_URL, 'http://127.0.0.1:11434/v1');
+    assert.equal(h.calls.envAtRetry.BRIEFING_LLM_MODEL, 'qwen-max');
+    assert.equal(h.calls.envAtRetry.BRIEFING_LLM_TIMEOUT_MS, '25000');
+    assert.equal(h.calls.envAtRetry.BRIEFING_LLM_API_KEY, key);
+    assert.equal(h.calls.envAtRetry.DEEPSEEK_API_KEY, null);
+    assert.equal(JSON.stringify(res).includes(key), false);
+
+    // 相同配置再次保存（keep，不带 apiKey 字段）：apply unchanged、不再重启
+    const aiKeep = { ...payload.ai, apiKeyAction: 'keep' };
+    delete aiKeep.apiKey;
+    const res2 = await h.service.save({ ...payload, ai: aiKeep });
+    assert.equal(res2.ok, true, JSON.stringify(res2));
+    assert.equal(res2.data.aiChanged, false);
+    assert.equal(res2.data.apply.state, 'unchanged');
+    assert.equal(h.calls.retry, 1);
+
+    // 仅改模型 → 重启；清空 Key → 重启且新 env 不再含 Key
+    const aiClear = { ...payload.ai, model: 'qwen-plus', apiKeyAction: 'clear' };
+    delete aiClear.apiKey;
+    const res3 = await h.service.save({
+      preferences: payload.preferences,
+      ai: aiClear,
+    });
+    assert.equal(res3.ok, true, JSON.stringify(res3));
+    assert.equal(res3.data.aiChanged, true);
+    assert.equal(res3.data.apply.state, 'restarted');
+    assert.equal(h.calls.retry, 2);
+    assert.equal(h.calls.envAtRetry.BRIEFING_LLM_MODEL, 'qwen-plus');
+    assert.equal(h.calls.envAtRetry.BRIEFING_LLM_API_KEY, null);
+    assert.equal(res3.data.view.ai.apiKey.hasSavedKey, false);
+    assert.equal(res3.data.view.ai.apiKey.keyState, 'none');
+    assert.equal(fs.existsSync(path.join(h.dir, 'secrets', 'llm-key.dat')), false);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('settings-service: 后端重启失败时保留已保存设置并返回明确 failed 提示', async () => {
+  const h = makeHarness({
+    offline: false,
+    retryResult: { state: 'failed', message: '端口 18080 已被占用，请关闭占用该端口的程序' },
+  });
+  try {
+    h.service.getChildLlmEnv();
+    const res = await h.service.save({
+      preferences: { topics: ['ai'], clickPersonalization: true },
+      ai: {
+        enabled: true,
+        baseUrl: 'https://api.deepseek.com',
+        model: 'deepseek-chat',
+        timeoutMs: 20000,
+        apiKeyAction: 'replace',
+        apiKey: 'sk-restart-fail',
+      },
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.data.saved, true);
+    assert.equal(res.data.apply.state, 'failed');
+    assert.equal(res.data.apply.message.includes('设置已保存，但本地服务重启失败：'), true);
+    assert.equal(res.data.apply.message.includes('端口 18080 已被占用'), true);
+    assert.equal(res.data.apply.message.includes('sk-restart-fail'), false);
+    const settingsFile = JSON.parse(fs.readFileSync(path.join(h.dir, 'settings.json'), 'utf8'));
+    assert.equal(settingsFile.llm.model, 'deepseek-chat');
+    assert.equal(fs.existsSync(path.join(h.dir, 'secrets', 'llm-key.dat')), true);
+    // 新视图仍显示已保存有效值
+    assert.equal(res.data.view.ai.apiKey.hasSavedKey, true);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('settings-service: 外部后端模式不重启，离线/外部 apply 状态正确', async () => {
+  const external = makeHarness({ offline: false, external: true });
+  try {
+    external.service.getChildLlmEnv();
+    const res = await external.service.save({
+      preferences: { topics: ['ai', 'dev', 'product'], clickPersonalization: true },
+      ai: {
+        enabled: false,
+        baseUrl: 'https://api.deepseek.com',
+        model: 'deepseek-chat',
+        timeoutMs: 20000,
+        apiKeyAction: 'keep',
+      },
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.data.apply.state, 'external-not-applied');
+    assert.equal(res.data.apply.message.includes('外部后端模式'), true);
+    assert.equal(external.calls.retry, 0);
+    assert.equal(res.data.view.ai.externalBackend, true);
+  } finally {
+    external.cleanup();
+  }
+});
+
+test('settings-service: 生成任务进行中时跳过 AI 保存/重启，但内容偏好仍保存', async () => {
+  const h = makeHarness({ offline: false, generating: true });
+  const key = 'sk-blocked-key-333';
+  try {
+    h.service.getChildLlmEnv();
+    const res = await h.service.save({
+      preferences: { topics: ['science', 'life'], clickPersonalization: true },
+      ai: {
+        enabled: true,
+        baseUrl: 'https://api.deepseek.com',
+        model: 'deepseek-reasoner',
+        timeoutMs: 20000,
+        apiKeyAction: 'replace',
+        apiKey: key,
+      },
+    });
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.equal(res.data.saved, true);
+    assert.equal(res.data.preferencesChanged, true);
+    assert.equal(res.data.aiChanged, false);
+    assert.equal(res.data.aiBlocked, true);
+    assert.equal(res.data.apply.state, 'blocked-generating');
+    assert.equal(res.data.apply.message, '正在生成简报，请稍后再保存 AI 设置');
+    assert.equal(h.calls.retry, 0);
+    assert.deepEqual(h.prefs.read().topics, ['science', 'life']);
+    assert.equal(fs.existsSync(path.join(h.dir, 'settings.json')), false, '被阻止时不应写 AI 设置');
+    assert.equal(fs.existsSync(path.join(h.dir, 'secrets', 'llm-key.dat')), false, '被阻止时不应保存 Key');
+    assert.equal(res.data.view.ai.stored.model, DEFAULT_MODEL);
+    assert.equal(JSON.stringify(res).includes(key), false);
+
+    // 生成结束后重试，正常保存并重启
+    h.setGenerating(false);
+    const res2 = await h.service.save({
+      preferences: { topics: ['science', 'life'], clickPersonalization: true },
+      ai: {
+        enabled: true,
+        baseUrl: 'https://api.deepseek.com',
+        model: 'deepseek-reasoner',
+        timeoutMs: 20000,
+        apiKeyAction: 'replace',
+        apiKey: key,
+      },
+    });
+    assert.equal(res2.ok, true, JSON.stringify(res2));
+    assert.equal(res2.data.aiBlocked, false);
+    assert.equal(res2.data.aiChanged, true);
+    assert.equal(res2.data.apply.state, 'restarted');
+    assert.equal(h.calls.retry, 1);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('settings-service: 保存入参严格校验，失败时不写任何文件', async () => {
+  const h = makeHarness({ offline: true });
+  const baseAi = {
+    enabled: true,
+    baseUrl: 'https://api.deepseek.com',
+    model: 'deepseek-chat',
+    timeoutMs: 20000,
+    apiKeyAction: 'keep',
+  };
+  const basePrefs = { topics: ['ai', 'dev', 'product'], clickPersonalization: true };
+  const cases = [
+    [null, 'INVALID_REQUEST'],
+    [{ preferences: basePrefs }, 'INVALID_REQUEST'],
+    [{ ...validSaveInput(), extra: true }, 'INVALID_REQUEST'],
+    [{ preferences: { ...basePrefs, extra: 1 }, ai: baseAi }, 'INVALID_REQUEST'],
+    [{ preferences: { ...basePrefs, topics: [] }, ai: baseAi }, 'INVALID_REQUEST'],
+    [{ preferences: { ...basePrefs, topics: ['unknown-topic'] }, ai: baseAi }, 'INVALID_REQUEST'],
+    [{ preferences: { ...basePrefs, topics: 'ai' }, ai: baseAi }, 'INVALID_REQUEST'],
+    [{ preferences: { ...basePrefs, clickPersonalization: 'yes' }, ai: baseAi }, 'INVALID_REQUEST'],
+    [{ preferences: basePrefs, ai: { ...baseAi, extra: true } }, 'INVALID_REQUEST'],
+    [{ preferences: basePrefs, ai: { ...baseAi, enabled: 'true' } }, 'INVALID_REQUEST'],
+    [{ preferences: basePrefs, ai: { ...baseAi, baseUrl: 'http://api.deepseek.com' } }, 'INSECURE_BASE_URL'],
+    [{ preferences: basePrefs, ai: { ...baseAi, baseUrl: 'https://user:pass@api.deepseek.com' } }, 'INVALID_BASE_URL'],
+    [{ preferences: basePrefs, ai: { ...baseAi, baseUrl: 'https://api.deepseek.com?x=1' } }, 'INVALID_BASE_URL'],
+    [{ preferences: basePrefs, ai: { ...baseAi, model: '' } }, 'INVALID_MODEL'],
+    [{ preferences: basePrefs, ai: { ...baseAi, model: 'bad model' } }, 'INVALID_MODEL'],
+    [{ preferences: basePrefs, ai: { ...baseAi, timeoutMs: 999 } }, 'INVALID_TIMEOUT'],
+    [{ preferences: basePrefs, ai: { ...baseAi, timeoutMs: 120001 } }, 'INVALID_TIMEOUT'],
+    [{ preferences: basePrefs, ai: { ...baseAi, timeoutMs: 1500.5 } }, 'INVALID_TIMEOUT'],
+    [{ preferences: basePrefs, ai: { ...baseAi, apiKeyAction: 'replace' } }, 'INVALID_API_KEY'],
+    [{ preferences: basePrefs, ai: { ...baseAi, apiKeyAction: 'replace', apiKey: '   ' } }, 'INVALID_API_KEY'],
+    [{ preferences: basePrefs, ai: { ...baseAi, apiKeyAction: 'clear', apiKey: 'sk-should-not-pass' } }, 'INVALID_REQUEST'],
+    [{ preferences: basePrefs, ai: { ...baseAi, apiKeyAction: 'unknown' } }, 'INVALID_REQUEST'],
+  ];
+  try {
+    for (const [input, expectedCode] of cases) {
+      const res = await h.service.save(input);
+      assert.equal(res.ok, false, JSON.stringify(input));
+      assert.equal(res.error.code, expectedCode, JSON.stringify(input));
+      assert.equal(typeof res.error.message, 'string');
+      assert.ok(res.error.message.length > 0);
+      assert.equal(res.error.message.includes('sk-should-not-pass'), false);
+    }
+    const emptyTopics = await h.service.save({ preferences: { ...basePrefs, topics: [] }, ai: baseAi });
+    assert.equal(emptyTopics.error.message, '请至少选择一项内容偏好');
+    assert.equal(fs.existsSync(path.join(h.dir, 'preferences.json')), false);
+    assert.equal(fs.existsSync(path.join(h.dir, 'settings.json')), false);
+    assert.equal(fs.existsSync(path.join(h.dir, 'secrets', 'llm-key.dat')), false);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('settings-service: safeStorage 不可用/加密失败时拒绝保存 Key、不回退明文，非敏感字段仍保存', async () => {
+  {
+    const storage = makeSafeStorage({ available: false });
+    const h = makeHarness({ offline: true, safeStorage: storage });
+    try {
+      const res = await h.service.save({
+        preferences: { topics: ['ai', 'science'], clickPersonalization: true },
+        ai: {
+          enabled: false,
+          baseUrl: 'https://api.openai.com/v1',
+          model: 'gpt-4o-mini',
+          timeoutMs: 20000,
+          apiKeyAction: 'replace',
+          apiKey: 'sk-unavailable-secret',
+        },
+      });
+      assert.equal(res.ok, false);
+      assert.equal(res.error.code, 'ENCRYPTION_UNAVAILABLE');
+      assert.equal(
+        res.error.message,
+        '当前系统无法安全加密保存 API Key，请配置环境变量或稍后重试',
+      );
+      assert.equal(JSON.stringify(res).includes('sk-unavailable-secret'), false);
+      // 非敏感字段已保存
+      const settingsFile = JSON.parse(fs.readFileSync(path.join(h.dir, 'settings.json'), 'utf8'));
+      assert.equal(settingsFile.llm.model, 'gpt-4o-mini');
+      assert.equal(settingsFile.llm.enabled, false);
+      const prefsFile = JSON.parse(fs.readFileSync(path.join(h.dir, 'preferences.json'), 'utf8'));
+      assert.deepEqual(prefsFile.topics, ['ai', 'science']);
+      // 无明文/密文 Key 文件
+      assert.equal(fs.existsSync(path.join(h.dir, 'secrets', 'llm-key.dat')), false);
+      for (const file of collectFiles(h.dir)) {
+        assert.equal(fs.readFileSync(file).includes(Buffer.from('sk-unavailable-secret')), false);
+      }
+      const view = h.service.getView().data;
+      assert.equal(view.ai.apiKey.encryptionAvailable, false);
+      assert.equal(view.ai.apiKey.keyState, 'unavailable');
+      assert.equal(view.ai.apiKey.hasSavedKey, false);
+      assert.equal(view.ai.stored.model, 'gpt-4o-mini');
+    } finally {
+      h.cleanup();
+    }
+  }
+  {
+    const storage = makeSafeStorage({ failEncrypt: true });
+    const h = makeHarness({ offline: true, safeStorage: storage });
+    try {
+      const res = await h.service.save({
+        preferences: { topics: ['ai', 'dev', 'product'], clickPersonalization: true },
+        ai: {
+          enabled: true,
+          baseUrl: 'https://api.deepseek.com',
+          model: 'deepseek-chat',
+          timeoutMs: 20000,
+          apiKeyAction: 'replace',
+          apiKey: 'sk-encrypt-throw-secret',
+        },
+      });
+      assert.equal(res.ok, false);
+      assert.equal(res.error.code, 'ENCRYPTION_UNAVAILABLE');
+      assert.equal(fs.existsSync(path.join(h.dir, 'secrets', 'llm-key.dat')), false);
+      assert.equal(JSON.stringify(res).includes('sk-encrypt-throw-secret'), false);
+    } finally {
+      h.cleanup();
+    }
+  }
+});
+
+test('settings-service: 密文损坏视为 undecryptable，环境变量 Key 仍可兜底，重输可恢复', async () => {
+  const env = { DEEPSEEK_API_KEY: 'env-fallback-key' };
+  const h = makeHarness({ env });
+  try {
+    const keyPath = path.join(h.dir, 'secrets', 'llm-key.dat');
+    fs.mkdirSync(path.dirname(keyPath), { recursive: true });
+    fs.writeFileSync(keyPath, 'BRIEFING-LLM-KEY-V1\ncorrupted-bytes', 'utf8');
+    const view = h.service.getView().data;
+    assert.equal(view.ai.apiKey.hasSavedKey, true);
+    assert.equal(view.ai.apiKey.keyState, 'undecryptable');
+    assert.equal(view.ai.apiKey.source, 'env:DEEPSEEK_API_KEY');
+    assert.equal(h.service.getChildLlmEnv().BRIEFING_LLM_API_KEY, 'env-fallback-key');
+
+    const res = await h.service.save({
+      preferences: { topics: ['ai', 'dev', 'product'], clickPersonalization: true },
+      ai: {
+        enabled: true,
+        baseUrl: 'https://api.deepseek.com',
+        model: 'deepseek-chat',
+        timeoutMs: 20000,
+        apiKeyAction: 'replace',
+        apiKey: 'sk-recovered-key',
+      },
+    });
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.equal(res.data.view.ai.apiKey.keyState, 'saved');
+    // 环境变量 Key 仍优先
+    assert.equal(res.data.view.ai.apiKey.source, 'env:DEEPSEEK_API_KEY');
+    assert.equal(h.service.getChildLlmEnv().BRIEFING_LLM_API_KEY, 'env-fallback-key');
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('settings-service: 清空点击历史幂等且不影响偏好/引导', async () => {
+  const h = makeHarness();
+  try {
+    h.prefs.save({ topics: ['ai', 'finance'], clickPersonalization: true });
+    h.prefs.recordClick({ title: '新闻一', summary: '摘要', source: '来源' });
+    h.prefs.recordClick({ title: '新闻二', summary: '摘要', source: '来源' });
+    assert.equal(h.prefs.getInteractionStats().count, 2);
+
+    const res = h.service.clearClickHistory();
+    assert.equal(res.ok, true);
+    assert.equal(res.data.clickStats.count, 0);
+    assert.equal(res.data.clickStats.exists, false);
+    assert.equal(res.data.clickStats.bytes, 0);
+    assert.equal(fs.existsSync(path.join(h.dir, 'interactions.jsonl')), false);
+    const prefsFile = JSON.parse(fs.readFileSync(path.join(h.dir, 'preferences.json'), 'utf8'));
+    assert.deepEqual(prefsFile.topics, ['ai', 'finance']);
+    assert.equal(prefsFile.onboarded, true);
+    assert.equal(h.prefs.read().onboarded, true);
+
+    // 重复清空幂等成功
+    const again = h.service.clearClickHistory();
+    assert.equal(again.ok, true);
+    assert.equal(again.data.clickStats.count, 0);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('settings-service: 测试连接合并草稿/有效 Key/超时，校验失败不发请求，可取消与单飞', async () => {
+  {
+    const h = makeHarness({
+      env: { BRIEFING_LLM_API_KEY: 'env-key', BRIEFING_LLM_TIMEOUT_MS: '15000' },
+    });
+    try {
+      const ok = await h.service.testAiConnection({
+        baseUrl: 'https://api.openai.com/v1/',
+        model: ' gpt-4o-mini ',
+      });
+      assert.equal(ok.ok, true);
+      assert.equal(h.calls.testAi.length, 1);
+      const opts = h.calls.testAi[0];
+      assert.equal(opts.baseUrl, 'https://api.openai.com/v1');
+      assert.equal(opts.model, 'gpt-4o-mini');
+      assert.equal(opts.apiKey, 'env-key');
+      assert.equal(opts.timeoutMs, 15000);
+      assert.ok(opts.signal instanceof AbortSignal);
+      assert.equal(JSON.stringify(ok).includes('env-key'), false);
+
+      // 草稿 Key 优先
+      await h.service.testAiConnection({
+        baseUrl: 'https://api.openai.com/v1',
+        model: 'gpt-4o-mini',
+        apiKey: 'draft-key',
+        timeoutMs: '8000',
+      });
+      assert.equal(h.calls.testAi[1].apiKey, 'draft-key');
+      assert.equal(h.calls.testAi[1].timeoutMs, 8000);
+      // 空白草稿 Key 回退有效 Key
+      await h.service.testAiConnection({
+        baseUrl: 'https://api.openai.com/v1',
+        model: 'gpt-4o-mini',
+        apiKey: '   ',
+      });
+      assert.equal(h.calls.testAi[2].apiKey, 'env-key');
+
+      const before = h.calls.testAi.length;
+      assert.equal((await h.service.testAiConnection({ baseUrl: 'http://api.openai.com', model: 'm' })).error.code, 'TEST_INVALID_URL');
+      assert.equal((await h.service.testAiConnection({ baseUrl: 'https://api.openai.com', model: '' })).error.code, 'TEST_INVALID_MODEL');
+      assert.equal((await h.service.testAiConnection({ baseUrl: 'https://api.openai.com', model: 'm', timeoutMs: 10 })).error.code, 'TEST_INVALID_TIMEOUT');
+      assert.equal((await h.service.testAiConnection({ baseUrl: 'https://api.openai.com', model: 'm', extra: 1 })).error.code, 'INVALID_REQUEST');
+      assert.equal((await h.service.testAiConnection({ baseUrl: 'https://api.openai.com', model: 'm', apiKey: 'bad key' })).error.code, 'TEST_INVALID_API_KEY');
+      assert.equal(h.calls.testAi.length, before, '校验失败不应发起测试请求');
+    } finally {
+      h.cleanup();
+    }
+  }
+  {
+    // 无 Key 时提示先配置
+    const h = makeHarness();
+    try {
+      const res = await h.service.testAiConnection({ baseUrl: 'https://api.deepseek.com', model: 'deepseek-chat' });
+      assert.equal(res.ok, false);
+      assert.equal(res.error.code, 'TEST_MISSING_KEY');
+      assert.equal(res.error.message, '请先填写 API Key 或配置环境变量');
+      assert.equal(h.calls.testAi.length, 0);
+    } finally {
+      h.cleanup();
+    }
+  }
+  {
+    // 已保存 Key 在未输入草稿时使用（主进程解密后仅内存传递）
+    const h = makeHarness();
+    try {
+      h.ai.saveKey('sk-saved-key-001');
+      const res = await h.service.testAiConnection({ baseUrl: 'https://api.deepseek.com', model: 'deepseek-chat' });
+      assert.equal(res.ok, true);
+      assert.equal(h.calls.testAi[0].apiKey, 'sk-saved-key-001');
+      assert.equal(JSON.stringify(res).includes('sk-saved-key-001'), false);
+    } finally {
+      h.cleanup();
+    }
+  }
+  {
+    // 取消/单飞：关闭面板取消在途请求；新请求取消上一次；setPanelOpen 校验 boolean
+    let captured = [];
+    const h = makeHarness({
+      testAiConnection: (opts) =>
+        new Promise((resolve) => {
+          const item = { opts, resolve };
+          captured.push(item);
+          opts.signal.addEventListener('abort', () =>
+            resolve({ ok: false, error: { code: 'TEST_CANCELLED', message: '已取消测试连接' } }),
+          );
+        }),
+      env: { BRIEFING_LLM_API_KEY: 'env-key' },
+    });
+    try {
+      const first = h.service.testAiConnection({ baseUrl: 'https://api.deepseek.com', model: 'deepseek-chat' });
+      await Promise.resolve();
+      assert.equal(captured.length, 1);
+      const second = h.service.testAiConnection({ baseUrl: 'https://api.deepseek.com', model: 'deepseek-chat' });
+      await Promise.resolve();
+      assert.equal(captured.length, 2);
+      const firstRes = await first;
+      assert.equal(firstRes.ok, false);
+      assert.equal(firstRes.error.code, 'TEST_CANCELLED');
+      assert.equal(captured[0].opts.signal.aborted, true);
+
+      const panelClose = h.service.setPanelOpen(false);
+      assert.equal(panelClose.ok, true);
+      assert.deepEqual(panelClose.data, { open: false });
+      const secondRes = await second;
+      assert.equal(secondRes.error.code, 'TEST_CANCELLED');
+      assert.equal(captured[1].opts.signal.aborted, true);
+      assert.deepEqual(h.calls.panelOpen, [false]);
+      assert.equal(h.service.setPanelOpen(true).ok, true);
+      assert.deepEqual(h.calls.panelOpen, [false, true]);
+      assert.equal(h.service.setPanelOpen('yes').error.code, 'INVALID_REQUEST');
+      assert.equal(h.service.setPanelOpen(true).data.open, true);
+    } finally {
+      h.cleanup();
+    }
+  }
+});
