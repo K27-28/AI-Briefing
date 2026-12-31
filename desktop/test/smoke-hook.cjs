@@ -213,6 +213,10 @@ const READ_UI_SCRIPT = `(() => {
     settingsDataDirText: text('settings-data-dir'),
     settingsOfflineNoticeHidden: q('settings-offline-notice') ? q('settings-offline-notice').hidden : true,
     settingsExternalNoticeHidden: q('settings-external-notice') ? q('settings-external-notice').hidden : true,
+    settingsOnlineModeChecked: q('settings-online-mode') ? Boolean(q('settings-online-mode').checked) : null,
+    settingsModeEffectiveText: text('settings-mode-effective'),
+    settingsModeOverrideText: text('settings-online-mode-override'),
+    settingsModeOverrideHidden: q('settings-online-mode-override') ? q('settings-online-mode-override').hidden : true,
     settingsAiEnabled: q('settings-ai-enabled') ? Boolean(q('settings-ai-enabled').checked) : null,
     settingsAiBaseUrl: q('settings-ai-base-url') ? q('settings-ai-base-url').value : '',
     settingsAiEndpointText: text('settings-ai-endpoint'),
@@ -1827,7 +1831,8 @@ function attach(context) {
     record('状态 generating（无快照 queued）：显示“排队中…”，自动轮询后恢复为最新简报');
   }
 
-  // 在线 + 托管后端集成：设置页保存 AI 配置 → 强制重启 Java → 手动刷新真实使用新配置生成。
+  // 在线 + 托管后端集成：默认离线启动 → 设置页切换在线模式并保存 AI 配置 → 强制重启 Java
+  // → 重新打开设置确认模式生效 → 手动刷新真实使用新配置生成。
   async function runOnlineSettings() {
     const base = process.env.BRIEFING_SMOKE_COLLECT_BASE || '';
     assert(base, 'online-settings 场景需要 BRIEFING_SMOKE_COLLECT_BASE');
@@ -1836,7 +1841,7 @@ function attach(context) {
     const onlineHeadline = '在线设置生效：摘要已更新';
 
     await waitFor(
-      '在线后端就绪且刷新按钮可用',
+      '默认可离线后端就绪且刷新按钮可用',
       async () => {
         const snap = await readUi();
         return snap.bootstrapped && snap.fatalHidden && snap.startupHidden && snap.refreshDisabled === false
@@ -1845,24 +1850,36 @@ function attach(context) {
       },
       { timeoutMs: 60000, intervalMs: 150 },
     );
+    const launchBefore = typeof context.getLastLaunchInfo === 'function' ? context.getLastLaunchInfo() : null;
+    assert(launchBefore && launchBefore.offline === true, `初始应为离线启动：${JSON.stringify(launchBefore)}`);
     const before = await getJson(`${base}/__stats`);
-    assert(before.llm.length === 0, `保存设置前不应已有 LLM 请求：${JSON.stringify(before.llm)}`);
+    assert(
+      before.llm.length === 0 && before.rss === 0 && before.weather === 0,
+      `离线启动不应采集或调用 LLM：${JSON.stringify(before)}`,
+    );
 
     await exec("document.getElementById('settings-button').click()");
     await waitFor(
-      '在线模式设置面板加载完成',
+      '离线模式设置面板加载完成',
       async () => {
         const snap = await readUi();
         return snap.settingsLoaded && snap.settingsTopicValues.length > 0 ? snap : null;
       },
       { timeoutMs: 10000, intervalMs: 100 },
     );
+    const offlinePanel = await readUi();
+    assert(offlinePanel.settingsOfflineNoticeHidden === false, '默认离线模式应显示离线提示');
+    assert(offlinePanel.settingsOnlineModeChecked === false, '默认在线模式开关应为关闭');
     assert(
-      (await readUi()).settingsOfflineNoticeHidden === true,
-      '在线模式（BRIEFING_OFFLINE=false）不应显示离线提示',
+      offlinePanel.settingsModeEffectiveText.includes('离线模式') &&
+        offlinePanel.settingsModeEffectiveText.includes('使用默认值'),
+      `默认模式提示不符：${offlinePanel.settingsModeEffectiveText}`,
     );
 
     await exec(`(() => {
+      const sw = document.getElementById('settings-online-mode');
+      sw.checked = true;
+      sw.dispatchEvent(new Event('change', { bubbles: true }));
       const b = document.getElementById('settings-ai-base-url');
       b.value = ${JSON.stringify(`${base}/v1`)};
       b.dispatchEvent(new Event('input', { bubbles: true }));
@@ -1875,7 +1892,7 @@ function attach(context) {
       document.getElementById('settings-save').click();
     })()`);
     await waitFor(
-      '在线托管模式保存 AI 设置后重启后端并提示已生效',
+      '设置页切换在线模式并保存 AI 配置后重启后端并提示已生效',
       async () => {
         const snap = await readUi();
         return snap.settingsModalHidden === true && snap.toasts.some((t) => t.includes('设置已保存并生效'))
@@ -1886,13 +1903,49 @@ function attach(context) {
     );
     const launch = typeof context.getLastLaunchInfo === 'function' ? context.getLastLaunchInfo() : null;
     assert(launch, '重启后应记录最近一次 Java 启动信息');
+    assert(launch.offline === false, `保存后重启应注入 BRIEFING_OFFLINE=false：${JSON.stringify(launch)}`);
+    const settingsOnDisk = JSON.parse(
+      fs.readFileSync(path.join(process.env.BRIEFING_DATA_DIR || '', 'settings.json'), 'utf8'),
+    );
+    assert(settingsOnDisk.offline === false, 'settings.json 应持久化 offline=false');
     const launchJson = JSON.stringify(launch);
     assert(
       !launchJson.includes(onlineKey) && !launchJson.includes(onlineModel),
       `启动诊断信息不应包含 Key/模型：${launchJson}`,
     );
     const afterSave = await getJson(`${base}/__stats`);
-    assert(afterSave.llm.length === 0, `保存/重启本身不应触发 LLM 请求：${JSON.stringify(afterSave.llm)}`);
+    assert(
+      afterSave.llm.length === 0 && afterSave.rss === 0 && afterSave.weather === 0,
+      `保存/重启本身不应触发采集或 LLM 请求：${JSON.stringify(afterSave)}`,
+    );
+
+    // 重新打开设置：新运行模式已生效且不再提示离线
+    await exec("document.getElementById('settings-button').click()");
+    await waitFor(
+      '重新打开设置检查在线模式状态',
+      async () => {
+        const snap = await readUi();
+        return snap.settingsLoaded && snap.settingsTopicValues.length > 0 ? snap : null;
+      },
+      { timeoutMs: 10000, intervalMs: 100 },
+    );
+    const onlinePanel = await readUi();
+    assert(onlinePanel.settingsOnlineModeChecked === true, '重新打开时在线模式开关应为开启');
+    assert(onlinePanel.settingsOfflineNoticeHidden === true, '在线模式不应显示离线提示');
+    assert(
+      onlinePanel.settingsModeEffectiveText.includes('在线模式') &&
+        onlinePanel.settingsModeEffectiveText.includes('设置页保存值'),
+      `在线模式提示不符：${onlinePanel.settingsModeEffectiveText}`,
+    );
+    await exec("document.getElementById('settings-close').click()");
+    await waitFor(
+      '关闭设置面板',
+      async () => {
+        const snap = await readUi();
+        return snap.settingsModalHidden === true ? snap : null;
+      },
+      { timeoutMs: 5000, intervalMs: 100 },
+    );
 
     await exec("document.getElementById('refresh-button').click()");
     const refreshed = await waitFor(
@@ -1919,8 +1972,8 @@ function attach(context) {
     );
     const liveScan = scanDirForSecrets(process.env.BRIEFING_DATA_DIR || '', [onlineKey]);
     assert(liveScan.hits.length === 0, `数据目录不得含明文 Key：${JSON.stringify(liveScan.hits)}`);
-    record('在线+托管：设置页保存 AI 配置后重启后端，真实刷新使用新 Base URL/模型/Key 生成成功');
-    record('在线+托管：启动诊断与数据目录无明文 Key/模型');
+    record('在线+托管：设置页切换在线模式并保存 AI 配置后重启后端，重新打开设置确认生效');
+    record('在线+托管：真实刷新使用新 Base URL/模型/Key 生成成功，启动诊断与数据目录无明文 Key/模型');
   }
 
   // 打包在线开关检查：只验证已传给子进程的启动环境（不等待在线采集/LLM 完成）。

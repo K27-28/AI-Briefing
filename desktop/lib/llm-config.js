@@ -538,6 +538,25 @@ function buildChildLlmEnv(effective) {
   };
 }
 
+/**
+ * 解析有效运行模式（离线/在线）。优先级：非空环境变量 BRIEFING_OFFLINE > 设置页保存值 > 默认离线。
+ * 环境变量语义与既有 isOfflineMode 保持一致：仅显式 false（忽略大小写/空白）表示在线，其它非空值均为离线。
+ * @param {{env?: Record<string, unknown>, storedOffline?: boolean}} [input]
+ * @returns {{offline: boolean, source: 'env'|'settings'|'default', envOverride: boolean}}
+ */
+function resolveEffectiveOffline(input = {}) {
+  const opts = input && typeof input === 'object' ? input : {};
+  const env = opts.env && typeof opts.env === 'object' ? opts.env : {};
+  const raw = typeof env.BRIEFING_OFFLINE === 'string' ? env.BRIEFING_OFFLINE.trim() : '';
+  if (raw.length > 0) {
+    return { offline: raw.toLowerCase() !== 'false', source: 'env', envOverride: true };
+  }
+  if (typeof opts.storedOffline === 'boolean') {
+    return { offline: opts.storedOffline, source: 'settings', envOverride: false };
+  }
+  return { offline: true, source: 'default', envOverride: false };
+}
+
 module.exports = {
   DEFAULT_BASE_URL,
   DEFAULT_MODEL,
@@ -555,4 +574,5 @@ module.exports = {
   buildEndpoint,
   resolveEffectiveAiConfig,
   buildChildLlmEnv,
+  resolveEffectiveOffline,
 };

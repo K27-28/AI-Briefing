@@ -268,9 +268,13 @@ test('main.js: 安全与启动配置符合要求（静态检查）', () => {
   expectPattern(/getLastLaunchInfo:/, 'smoke hook 读取最近启动诊断');
   expectPattern(/isOfflineMode/, '离线模式解析（默认 true，仅 BRIEFING_OFFLINE=false 启用在线）');
   expectPattern(
-    /offline:\s*isOfflineMode\(process\.env\.BRIEFING_OFFLINE\)/,
-    '读取 BRIEFING_OFFLINE 环境变量',
+    /offline:\s*settingsService \? settingsService\.isOfflineEffective\(\) : isOfflineMode\(process\.env\.BRIEFING_OFFLINE\)/,
+    '有效离线模式（设置页运行模式 + BRIEFING_OFFLINE 环境变量）',
   );
+  expectPattern(/offlineProvider:\s*\(\)\s*=>/, '每次启动/重启后端动态注入运行模式');
+  expectPattern(/isOfflineEffective\(\)/, 'SettingsService 提供有效离线模式解析');
+  expectPattern(/settingsService\.markBackendReady\(/, '后端就绪时记录实际生效运行模式');
+  expectPattern(/launchInfo\.offline === true/, '记录的是实际启动子进程时注入的离线模式而非当前设置目标');
   expectPattern(/contextIsolation:\s*true/, 'contextIsolation');
   expectPattern(/nodeIntegration:\s*false/, 'nodeIntegration');
   expectPattern(/sandbox:\s*true/, 'sandbox');
@@ -412,10 +416,14 @@ test('main.js: 安全与启动配置符合要求（静态检查）', () => {
   ]) {
     assert.ok(backendSource.includes(`${name}:`) || backendSource.includes(name), `backend-manager 应处理环境变量 ${name}`);
   }
-  // backend-manager 对 offline=false 必须向子进程传 'false'，默认传 'true'
+  // backend-manager 对有效离线模式必须向子进程传 'true'/'false'（支持每次启动动态解析 offlineProvider）
   assert.ok(
-    backendSource.includes("BRIEFING_OFFLINE: this.offline ? 'true' : 'false'"),
-    'backend-manager 应按 offline 选项传 BRIEFING_OFFLINE=true/false',
+    backendSource.includes("BRIEFING_OFFLINE: offline ? 'true' : 'false'"),
+    'backend-manager 应按有效运行模式传 BRIEFING_OFFLINE=true/false',
+  );
+  assert.ok(
+    /const offline = this\._resolveOffline\(\);/.test(backendSource),
+    'backend-manager 启动子进程前应通过 _resolveOffline 解析运行模式',
   );
   assert.ok(
     backendSource.includes('const promptPath = this.promptPath || null;'),

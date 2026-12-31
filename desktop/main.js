@@ -478,8 +478,11 @@ function buildBackendOptions() {
     serverJar: runtime.serverJar,
     // 显式 BRIEFING_LLM_PROMPT_PATH > 打包内置 prompts > 开发期 prompts；由 BackendManager 传给 Java 子进程。
     promptPath: runtime.promptPath,
-    // 默认离线（true，使用离线 fixture）；仅显式 BRIEFING_OFFLINE=false 时启用在线采集。
-    offline: isOfflineMode(process.env.BRIEFING_OFFLINE),
+    // 默认离线（true，使用离线 fixture）；有效模式由设置页运行模式与环境变量 BRIEFING_OFFLINE 合并。
+    offline: settingsService ? settingsService.isOfflineEffective() : isOfflineMode(process.env.BRIEFING_OFFLINE),
+    // 每次启动/重启 Java 子进程时按最新运行模式注入 BRIEFING_OFFLINE（设置页切换在线/离线后重启生效）。
+    offlineProvider: () =>
+      settingsService ? settingsService.isOfflineEffective() : isOfflineMode(process.env.BRIEFING_OFFLINE),
     javaPath: runtime.javaPath,
     cwd: runtime.cwd,
     startupTimeoutMs: parsePositiveNumber(
@@ -500,7 +503,6 @@ function setupSettings() {
     aiSettingsStore,
     getPreferencesView: () => getPreferencesForRenderer(),
     getEnv: () => process.env,
-    isOffline: () => isOfflineMode(process.env.BRIEFING_OFFLINE),
     isExternal: () => envFlag('BRIEFING_EXTERNAL_SERVER'),
     getApi: () => apiClient,
     getBackend: () => backendManager,
@@ -519,6 +521,14 @@ function setupBackend() {
     getToken: () => backendManager.getToken(),
   });
   backendManager.on('status', (status) => {
+    if (status && status.state === 'ready' && settingsService) {
+      // 传入实际启动子进程时注入的 offline（不重新读取可能已变更的设置目标），避免启动竞态误记。
+      const launchInfo =
+        typeof backendManager.getLastLaunchInfo === 'function'
+          ? backendManager.getLastLaunchInfo()
+          : null;
+      settingsService.markBackendReady(launchInfo ? launchInfo.offline === true : null);
+    }
     sendToRenderer(CHANNELS.BACKEND_STATUS_EVENT, status);
     syncReminderManager(status);
   });
