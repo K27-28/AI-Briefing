@@ -364,7 +364,7 @@ npm.cmd run package:win
 
 ### 产物与布局
 
-- `dist/AI-Briefing-Setup-0.2.0.exe`：NSIS 安装包（x64，非一键安装、可选安装目录、创建桌面与开始菜单快捷方式；
+- `dist/AI-Briefing-Setup-0.3.0.exe`：NSIS 安装包（x64，非一键安装、可选安装目录、创建桌面与开始菜单快捷方式；
   实测约 233.4 MiB；`dist/win-unpacked` 约 488.3 MiB，其中 `resources/voice` 约 78.8 MiB）。
 - `dist/win-unpacked/AI-Briefing.exe`：免安装目录版（exe 名 `AI-Briefing.exe`，窗口/产品名为 AI Briefing）。
 - 打包后 `resources/` 布局（`app.asar` 仅包含 `main.js`、`preload.js`、`lib/`、`renderer/`、`assets/`、`package.json` 与
@@ -426,7 +426,7 @@ resources/
 - `nsis` 配置：`oneClick: false`、`perMachine: false`、`allowToChangeInstallationDirectory: true`、
   `createDesktopShortcut: "always"`（安装/升级时始终在用户桌面创建 `AI Briefing` 快捷方式，即使旧快捷方式被手动删除也会重建）、
   `createStartMenuShortcut: true`（开始菜单 `AI Briefing` 快捷方式）、`shortcutName: "AI Briefing"`、`runAfterFinish: true`。
-  可用安装包静默安装到临时目录验证（`AI-Briefing-Setup-0.2.0.exe /S /D=<目录>`，卸载执行安装目录下 `Uninstall AI-Briefing.exe /S`），
+  可用安装包静默安装到临时目录验证（`AI-Briefing-Setup-0.3.0.exe /S /D=<目录>`，卸载执行安装目录下 `Uninstall AI-Briefing.exe /S`），
   测试时如需验证桌面快捷方式请在测试后自行清理（或使用独立 Windows 用户/测试机），避免污染真实桌面/开始菜单。
 - 未配置代码签名证书（`CSC_IDENTITY_AUTO_DISCOVERY=false` 跳过签名）；Windows 可能对未签名安装包/程序显示 SmartScreen 提示。
 - 打包后应用内部仍调用 `app.setName('briefing-card')` 与 `app.setAppUserModelId('com.aibriefing.briefingcard')`（与 `build.appId` 一致），

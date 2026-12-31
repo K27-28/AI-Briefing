@@ -135,7 +135,7 @@ npm.cmd run package:win
 npm.cmd run test:smoke:packaged
 ```
 
-- 安装包：`desktop/dist/AI-Briefing-Setup-0.2.0.exe`（NSIS，非一键安装、可选目录；安装/升级时始终创建桌面快捷方式与开始菜单快捷方式，`createDesktopShortcut: "always"` 即使旧快捷方式被删除也会重建）
+- 安装包：`desktop/dist/AI-Briefing-Setup-0.3.0.exe`（NSIS，非一键安装、可选目录；安装/升级时始终创建桌面快捷方式与开始菜单快捷方式，`createDesktopShortcut: "always"` 即使旧快捷方式被删除也会重建）
 - 免安装目录：`desktop/dist/win-unpacked/AI-Briefing.exe`
 - 打包产物内置精简 JRE（约 63 MB）、后端 jar、离线 fixtures、`prompts/morning.txt` 以及本地离线语音识别引擎/中文模型（`resources/voice`，约 78.8 MiB；打包脚本自动下载并按 SHA-256 校验固定版本），目标机器无需预装 Java 或系统语音识别组件
 - 运行期资源位于 `resources/server`、`resources/jre`、`resources/data/fixtures`、`resources/prompts`、`resources/voice`、`resources/third-party`；数据库仍写入 `%APPDATA%\briefing-card\data.db`
