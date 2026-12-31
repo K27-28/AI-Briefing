@@ -350,7 +350,12 @@ test('UI: CSP/脚本约束保持不变，无内联脚本、内联样式或远程
   assert.equal(meta[1], csp, 'CSP 不得放宽');
 
   const scripts = [...html.matchAll(/<script\b([^>]*)>/g)];
-  assert.equal(scripts.length, 2, '只允许 format.js 与 app.js 两个脚本');
+  assert.equal(scripts.length, 3, '只允许 format.js、holiday.js 与 app.js 三个脚本');
+  assert.deepEqual(
+    scripts.map((tag) => (/\bsrc="([^"]+)"/.exec(tag[1]) || [])[1]),
+    ['format.js', 'holiday.js', 'app.js'],
+    '脚本加载顺序应为 format.js → holiday.js → app.js',
+  );
   for (const tag of scripts) {
     assert.match(tag[1], /\bsrc="/, '脚本必须外链本地文件');
     assert.equal(/\bon[a-z]+\s*=/.test(tag[1]), false);
@@ -402,6 +407,12 @@ test('UI: 设置面板样式仅使用 tokens、无渐变、最小字号 >= 11px�
   ]) {
     assert.ok(settingsCss.includes(selector), `缺少样式 ${selector}`);
   }
+
+  // 模态层覆盖 .app-header 的拖拽区：必须排除拖动区，否则真实鼠标点击右上角关闭按钮会被 Windows 当作拖动窗口
+  const modalRule = /\.modal\s*\{([^}]*)\}/.exec(css)?.[1] || '';
+  assert.match(modalRule, /-webkit-app-region:\s*no-drag/);
+  const closeRule = /\.settings-close\s*\{([^}]*)\}/.exec(settingsCss)?.[1] || '';
+  assert.match(closeRule, /-webkit-app-region:\s*no-drag/);
 
   const panelRule = /\.modal-panel\.settings-panel\s*\{([^}]*)\}/.exec(settingsCss)?.[1] || '';
   assert.match(panelRule, /display:\s*flex/);
