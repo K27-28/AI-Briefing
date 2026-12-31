@@ -513,9 +513,14 @@
     const offlineSource = ['env', 'settings', 'default'].includes(offlineSettingRaw.source)
       ? offlineSettingRaw.source
       : 'default';
+    const offlineEffective =
+      typeof offlineSettingRaw.effective === 'boolean' ? offlineSettingRaw.effective : aiRaw.offline !== false;
     const offlineSetting = {
       stored: typeof offlineSettingRaw.stored === 'boolean' ? offlineSettingRaw.stored : aiRaw.offline !== false,
-      effective: typeof offlineSettingRaw.effective === 'boolean' ? offlineSettingRaw.effective : aiRaw.offline !== false,
+      effective: offlineEffective,
+      target:
+        typeof offlineSettingRaw.target === 'boolean' ? offlineSettingRaw.target : offlineEffective,
+      pendingRestart: offlineSettingRaw.pendingRestart === true,
       source: offlineSource,
       envOverride: offlineSettingRaw.envOverride === true || offlineSource === 'env',
     };
@@ -909,14 +914,27 @@
     const setting =
       ai.offlineSetting && typeof ai.offlineSetting === 'object'
         ? ai.offlineSetting
-        : { stored: ai.offline !== false, effective: ai.offline !== false, source: 'default', envOverride: false };
+        : {
+            stored: ai.offline !== false,
+            effective: ai.offline !== false,
+            target: ai.offline !== false,
+            pendingRestart: false,
+            source: 'default',
+            envOverride: false,
+          };
     const effectiveLabel = setting.effective ? '离线模式' : '在线模式';
     const sourceLabel = setting.envOverride
       ? '由环境变量 BRIEFING_OFFLINE 覆盖'
       : setting.source === 'settings'
         ? '来自设置页保存值'
         : '使用默认值';
-    els.settingsModeEffective.textContent = `当前生效：${effectiveLabel}（${sourceLabel}）`;
+    if (setting.pendingRestart) {
+      const targetLabel = setting.target === false ? '在线模式' : '离线模式';
+      els.settingsModeEffective.textContent =
+        `当前生效：${effectiveLabel}；已保存为${targetLabel}，但本地服务尚未切换生效，请重新保存设置并重试重启本地服务`;
+    } else {
+      els.settingsModeEffective.textContent = `当前生效：${effectiveLabel}（${sourceLabel}）`;
+    }
     if (setting.envOverride) {
       els.settingsOnlineModeOverride.textContent =
         `当前由环境变量 BRIEFING_OFFLINE 覆盖（生效值：${effectiveLabel}）；设置页修改在移除该环境变量前不生效`;

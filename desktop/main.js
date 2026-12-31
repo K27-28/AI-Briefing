@@ -495,6 +495,9 @@ function setupBackend() {
     getToken: () => backendManager.getToken(),
   });
   backendManager.on('status', (status) => {
+    if (status && status.state === 'ready' && settingsService) {
+      settingsService.markBackendReady();
+    }
     sendToRenderer(CHANNELS.BACKEND_STATUS_EVENT, status);
     syncReminderManager(status);
   });

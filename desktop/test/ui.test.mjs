@@ -459,4 +459,9 @@ test('设置页：环境变量警告、字段来源/生效值提示、部分保�
   assert.ok(app.includes('由环境变量 BRIEFING_OFFLINE 覆盖'), '缺少运行模式环境变量覆盖提示');
   assert.ok(app.includes('s.baseline.offline = nextBaseline.offline'), 'partial 保存需同步运行模式基线');
   assert.ok(app.includes('settingsOnlineMode.addEventListener'), '缺少在线模式开关监听');
+  assert.ok(app.includes('setting.pendingRestart'), '运行模式应区分已保存待重启与当前实际生效');
+  assert.ok(app.includes('本地服务尚未切换生效'), '待重启状态需要明确提示重新保存重试');
+  const modeCss = fs.readFileSync(path.resolve(__dirname, '..', 'renderer', 'style.css'), 'utf8');
+  assert.match(modeCss, /\.settings-mode-effective\s*\{[^}]*font-weight:\s*var\(--weight-medium\)/s);
+  assert.equal(modeCss.includes('var(--font-weight-medium)'), false, '不得引用不存在的字体权重变量');
 });

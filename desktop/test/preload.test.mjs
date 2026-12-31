@@ -273,6 +273,7 @@ test('main.js: 安全与启动配置符合要求（静态检查）', () => {
   );
   expectPattern(/offlineProvider:\s*\(\)\s*=>/, '每次启动/重启后端动态注入运行模式');
   expectPattern(/isOfflineEffective\(\)/, 'SettingsService 提供有效离线模式解析');
+  expectPattern(/settingsService\.markBackendReady\(\)/, '后端就绪时记录实际生效运行模式');
   expectPattern(/contextIsolation:\s*true/, 'contextIsolation');
   expectPattern(/nodeIntegration:\s*false/, 'nodeIntegration');
   expectPattern(/sandbox:\s*true/, 'sandbox');
