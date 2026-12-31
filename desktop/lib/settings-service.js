@@ -12,6 +12,8 @@
 const crypto = require('node:crypto');
 const { TOPIC_IDS } = require('./preferences');
 const {
+  MIN_TIMEOUT_MS,
+  MAX_TIMEOUT_MS,
   validateBaseUrl,
   validateModel,
   validateTimeoutMs,
@@ -203,8 +205,9 @@ class SettingsService {
 
   _effectiveForView(env) {
     const stored = this.aiSettingsStore.readSettings();
+    // getKeyInfo() 为准确识别 undecryptable 会做一次可解密性校验（不保留明文）；此处不再重复取明文。
     const keyInfo = this._safeKeyInfo();
-    // 视图只需要知道是否存在可用的已保存 Key（来源标记用 hasStoredKey），不解密明文。
+    // 视图只需要知道是否存在可用的已保存 Key（来源标记用 hasStoredKey），不在这里取明文 Key。
     const effective = resolveEffectiveAiConfig({
       env: env || this._env(),
       // 尚未保存过 settings.json 时使用内置默认值（来源标记为 default 而非 settings）。
@@ -608,6 +611,9 @@ class SettingsService {
         storedKey: null,
         keyState: 'undecryptable',
       });
+      // 环境变量超时允许超出设置页范围（任意正整数），测试连接超时按设置页范围安全钳制（与连接测试器上限一致）。
+      const clampTestTimeout = (value) =>
+        Math.min(MAX_TIMEOUT_MS, Math.max(MIN_TIMEOUT_MS, Number.isInteger(value) ? value : 20000));
 
       // 未编辑的字段（值与设置页保存值相同）若被环境变量覆盖，测试连接按合并后的生效值请求，
       // 避免把环境变量 Key 发往设置页里的旧/默认端点；用户显式修改后的草稿优先。
@@ -639,13 +645,13 @@ class SettingsService {
         payload.timeoutMs === null ||
         (typeof payload.timeoutMs === 'string' && payload.timeoutMs.trim() === '')
       ) {
-        timeoutMs = envEffective.timeoutMs;
+        timeoutMs = clampTestTimeout(envEffective.timeoutMs);
       } else {
         const timeoutCheck = validateTimeoutMs(payload.timeoutMs);
         if (!timeoutCheck.ok) return fail('TEST_INVALID_TIMEOUT', timeoutCheck.error.message);
         timeoutMs = timeoutCheck.value;
         if (timeoutMs === storedRec.llm.timeoutMs && envEffective.overrides.timeoutMs) {
-          timeoutMs = envEffective.timeoutMs;
+          timeoutMs = clampTestTimeout(envEffective.timeoutMs);
         }
       }
 

@@ -265,7 +265,7 @@ npm.cmd run test:smoke           # Electron + 真实 Java 后端；jar 不存在
 npm.cmd run test:smoke:packaged  # 打包产物 dist/win-unpacked 端到端冒烟（需先打包）
 ```
 
-- `npm test`（当前 223 项）覆盖：外链白名单（`url-policy`）、API 客户端请求头/无 `Origin`/包络与错误（本地 http 测试 server）、
+- `npm test`（当前 224 项）覆盖：外链白名单（`url-policy`）、API 客户端请求头/无 `Origin`/包络与错误（本地 http 测试 server）、
   `test/autostart.test.mjs`（打包/开发期登录项参数、Windows `launchItems` 状态匹配与错误回退；开发模式 `launchItems.args` 为空时仍能识别并关闭）、
   `test/preferences.test.mjs`（本地偏好文件、话题过滤、点击记录字段与输入校验、版本校验、emoji 安全截断、点击日志轮转、`click_personalization` 默认/保存/非法值、关闭时不记录点击、点击统计/清空幂等/不删除偏好、恢复默认话题）与内容偏好/点击 IPC 通道、
   `test/llm-config.test.mjs`（常量/回环规则表驱动与 Java 一致/URL 协议/userinfo/query/fragment/控制字符/超长/model/timeout/API Key 校验、环境变量 > 设置页 > 默认来源与非法 env 忽略、Key 优先级 `BRIEFING_LLM_API_KEY` > `DEEPSEEK_API_KEY` > 已保存、`buildChildLlmEnv` 删除语义与错误文案不含值）、

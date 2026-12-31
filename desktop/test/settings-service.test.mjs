@@ -293,6 +293,29 @@ test('settings-service: 环境变量覆盖优先级（字段/Key）、测试连�
   }
 });
 
+test('settings-service: 环境变量超时超出设置页范围时测试连接安全钳制到 1000–120000', async () => {
+  for (const [raw, expected] of [
+    ['300000', 120000],
+    ['500', 1000],
+  ]) {
+    const h = makeHarness({
+      env: { BRIEFING_LLM_API_KEY: 'env-key', BRIEFING_LLM_TIMEOUT_MS: raw },
+    });
+    try {
+      const res = await h.service.testAiConnection({
+        baseUrl: DEFAULT_BASE_URL,
+        model: DEFAULT_MODEL,
+        timeoutMs: String(DEFAULT_TIMEOUT_MS),
+      });
+      assert.equal(res.ok, true, `${raw}: ${JSON.stringify(res)}`);
+      assert.equal(h.calls.testAi[0].timeoutMs, expected, raw);
+      assert.equal(h.service.getView().data.ai.effective.timeoutMs, Number(raw));
+    } finally {
+      h.cleanup();
+    }
+  }
+});
+
 test('settings-service: 离线保存写入偏好/settings/密文且明文 Key 不落盘不进返回/日志', async () => {
   const h = makeHarness({ offline: true });
   const key = 'sk-test-secret-key-987654';
