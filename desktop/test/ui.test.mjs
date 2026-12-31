@@ -82,3 +82,362 @@ test('UI: 未使用的 italic 字体声明与文件已清理', () => {
   assert.equal(fs.existsSync(path.join(fontsDir, 'newsreader-latin-standard-italic.woff2')), false);
   assert.equal(fs.existsSync(path.join(fontsDir, 'instrument-sans-latin-wght-italic.woff2')), false);
 });
+
+// ---------------------------------------------------------------------------
+// 设置页面静态与安全断言
+// ---------------------------------------------------------------------------
+
+const HTML_PATH = path.resolve(__dirname, '..', 'renderer', 'index.html');
+const APP_PATH = path.resolve(__dirname, '..', 'renderer', 'app.js');
+const FORMAT_PATH = path.resolve(__dirname, '..', 'renderer', 'format.js');
+const html = fs.readFileSync(HTML_PATH, 'utf8');
+const appJs = fs.readFileSync(APP_PATH, 'utf8');
+const formatJs = fs.readFileSync(FORMAT_PATH, 'utf8');
+
+function assertHasId(source, id, label = id) {
+  assert.match(source, new RegExp(`\\bid="${id}"`), `缺少 #${label}`);
+}
+
+function tagWithId(id) {
+  const match = new RegExp(`<[^>]*\\bid="${id}"[^>]*>`).exec(html);
+  assert.ok(match, `缺少 #${id}`);
+  return match[0];
+}
+
+test('UI: 设置入口替换旧话题按钮，报头仅保留设置与隐藏两个图标按钮', () => {
+  assert.match(html, /\bid="settings-button"/);
+  assert.equal(/preferences-button/.test(html), false, '报头不应再出现旧 #preferences-button');
+  assert.equal(/preferencesButton|preferences-button/.test(appJs), false, 'app.js 不应再引用旧偏好按钮');
+  const settingsTag = tagWithId('settings-button');
+  assert.match(settingsTag, /aria-label="设置"/);
+  assert.match(settingsTag, /title="设置"/);
+  assert.match(settingsTag, /type="button"/);
+
+  const mastheadBlock = /<div class="masthead-actions">([\s\S]*?)<\/div>/.exec(html)?.[1] || '';
+  const buttons = mastheadBlock.match(/<button\b/g) || [];
+  assert.equal(buttons.length, 2, '报头操作区最多两个图标按钮');
+  const settingsIndex = mastheadBlock.indexOf('id="settings-button"');
+  const hideIndex = mastheadBlock.indexOf('id="hide-button"');
+  assert.ok(settingsIndex >= 0 && hideIndex > settingsIndex, '#settings-button 应位于 #hide-button 左侧');
+  assert.match(html, /id="preferences-modal"/, '首次引导弹窗保留');
+  assert.match(appJs, /onboarded/, '首次引导须保留 onboarded 判定');
+});
+
+test('UI: 设置面板具备 dialog 语义、加载/失败/内容/吸底操作区与确认子层', () => {
+  assert.match(html, /<div id="settings-modal"[^>]*class="modal settings-modal"[^>]*hidden>/);
+  const panelTag = tagWithId('settings-panel');
+  assert.match(panelTag, /role="dialog"/);
+  assert.match(panelTag, /aria-modal="true"/);
+  assert.match(panelTag, /aria-labelledby="settings-title"/);
+  assert.match(panelTag, /aria-describedby="settings-desc"/);
+  assert.match(html, /id="settings-title"[^>]*>设置</);
+  assert.match(html, /id="settings-desc"/);
+
+  const requiredIds = [
+    'settings-close',
+    'settings-loading',
+    'settings-load-error',
+    'settings-load-error-text',
+    'settings-retry',
+    'settings-form',
+    'settings-topics',
+    'settings-topics-error',
+    'settings-reset-topics',
+    'settings-reset-topics-confirm',
+    'settings-reset-topics-cancel',
+    'settings-reset-topics-apply',
+    'settings-click-personalization',
+    'settings-click-stats',
+    'settings-clear-history',
+    'settings-clear-history-confirm',
+    'settings-clear-history-confirm-text',
+    'settings-clear-history-cancel',
+    'settings-clear-history-apply',
+    'settings-clear-history-error',
+    'settings-data-dir',
+    'settings-preferences-file',
+    'settings-interactions-file',
+    'settings-ai-settings-file',
+    'settings-key-file',
+    'settings-offline-notice',
+    'settings-external-notice',
+    'settings-ai-settings-warning',
+    'settings-ai-enabled',
+    'settings-ai-enabled-override',
+    'settings-ai-base-url',
+    'settings-ai-base-url-error',
+    'settings-ai-base-url-override',
+    'settings-ai-endpoint',
+    'settings-ai-model',
+    'settings-ai-model-error',
+    'settings-ai-model-override',
+    'settings-ai-key',
+    'settings-ai-key-toggle',
+    'settings-ai-key-status',
+    'settings-ai-encryption-warning',
+    'settings-ai-key-clear',
+    'settings-ai-key-clear-confirm',
+    'settings-ai-key-clear-confirm-text',
+    'settings-ai-key-clear-cancel',
+    'settings-ai-key-clear-apply',
+    'settings-ai-key-error',
+    'settings-ai-advanced',
+    'settings-ai-timeout',
+    'settings-ai-timeout-error',
+    'settings-ai-timeout-override',
+    'settings-test-ai',
+    'settings-ai-test-result',
+    'settings-apply-status',
+    'settings-apply-error',
+    'settings-save-error',
+    'settings-cancel',
+    'settings-save',
+    'settings-discard-confirm',
+    'settings-discard-cancel',
+    'settings-discard-apply',
+  ];
+  for (const id of requiredIds) assertHasId(html, id);
+
+  // 唯一 ID（避免 label/aria 引用错位）
+  const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(ids.filter((id, i) => ids.indexOf(id) !== i), [], 'HTML 中存在重复 id');
+
+  // 设置面板包含两个分区与完整的确认文案
+  assert.match(html, /PREFERENCES <span>\/ 内容偏好<\/span>/);
+  assert.match(html, /AI SUMMARY <span>\/ AI 自动摘要<\/span>/);
+  assert.match(html, /id="settings-reset-topics-confirm"[\s\S]*?将恢复默认话题，当前已选话题会被替换，无法撤销/);
+  assert.match(html, /id="settings-ai-key-clear-confirm"[\s\S]*?清除后需重新输入或配置环境变量才能使用 AI 摘要/);
+  assert.match(html, /id="settings-discard-confirm"[\s\S]*?放弃未保存的修改？/);
+  assert.match(html, /id="settings-discard-cancel"[^>]*>继续编辑</);
+  assert.match(html, /id="settings-discard-apply"[^>]*>放弃修改</);
+  assert.match(html, /id="settings-apply-status"[\s\S]*?正在应用设置并重启本地服务…/);
+  assert.match(html, /id="settings-save"[^>]*>保存设置</);
+  assert.match(html, /id="settings-cancel"[^>]*>取消</);
+
+  // 可滚动主体 + 吸底操作区
+  assert.match(html, /<div class="settings-body">/);
+  assert.match(html, /<footer class="settings-footer">/);
+  assert.match(panelTag, /class="[^"]*settings-panel/);
+
+  // 三个危险操作确认区默认隐藏，且默认焦点由 JS 放到“取消”
+  for (const id of [
+    'settings-reset-topics-confirm',
+    'settings-clear-history-confirm',
+    'settings-ai-key-clear-confirm',
+    'settings-discard-confirm',
+  ]) {
+    assert.match(tagWithId(id), /\bhidden\b/, `#${id} 应默认隐藏`);
+  }
+  assert.match(appJs, /settingsResetTopicsCancel\.focus\(\)/);
+  assert.match(appJs, /settingsClearHistoryCancel\.focus\(\)/);
+  assert.match(appJs, /settingsAiKeyClearCancel\.focus\(\)/);
+  assert.match(appJs, /settingsDiscardCancel\.focus\(\)/);
+});
+
+test('UI: 设置页文案、隐私说明、离线/外部提示与错误语义齐全', () => {
+  assert.match(html, /当前离线模式：AI 摘要仅在在线采集（BRIEFING_OFFLINE=false）时生效；设置会保存，启用在线模式并重启应用后生效/);
+  assert.match(html, /当前为外部后端模式：设置会保存在本机，但需自行使用对应环境变量重启外部服务后生效/);
+  assert.match(html, /关闭后在线生成使用本地摘要策略；开启时接口失败不会自动回退本地摘要/);
+  assert.match(html, /应用会自动追加 \/chat\/completions/);
+  assert.match(html, /interactions\.jsonl/);
+  assert.match(html, /preferences\.json/);
+  assert.match(html, /settings\.json/);
+  assert.match(html, /secrets\/llm-key\.dat/);
+  assert.match(html, /仅保存在本机纯文本文件/);
+  assert.match(html, /不保存结构化 URL 字段/);
+  assert.match(html, /不使用云端推荐或配置服务器/);
+  assert.match(html, /离线 fixture 是固定演示数据，不受个性化影响/);
+  assert.match(html, /不发送偏好或点击的结构化字段/);
+  assert.match(html, /id="settings-topics-error" class="form-error" role="alert"/);
+  assert.match(html, /id="settings-clear-history-error" class="form-error" role="alert"/);
+  assert.match(html, /id="settings-ai-base-url-error" class="form-error" role="alert"/);
+  assert.match(html, /id="settings-ai-model-error" class="form-error" role="alert"/);
+  assert.match(html, /id="settings-ai-key-error" class="form-error" role="alert"/);
+  assert.match(html, /id="settings-ai-timeout-error" class="form-error" role="alert"/);
+  assert.match(html, /id="settings-save-error"[^>]*role="alert"/);
+  assert.match(html, /id="settings-apply-error"[^>]*role="alert"/);
+  const testResult = tagWithId('settings-ai-test-result');
+  assert.match(testResult, /role="status"/);
+  assert.match(testResult, /aria-live="polite"/);
+  assert.match(tagWithId('settings-click-stats'), /aria-live="polite"/);
+  assert.match(tagWithId('settings-apply-status'), /role="status"/);
+  assert.match(tagWithId('settings-ai-key-status'), /role="status"/);
+
+  const formatApp = formatJs + '\n' + appJs + '\n' + html;
+  assert.match(formatApp, /请至少选择一项内容偏好/);
+  assert.match(formatApp, /请输入合法的 Base URL/);
+  assert.match(formatApp, /Base URL 必须使用 HTTPS（仅本机回环地址允许 HTTP）/);
+  assert.match(formatApp, /请输入模型名/);
+  assert.match(formatApp, /模型名包含不支持的字符/);
+  assert.match(formatApp, /模型名不能超过 128 个字符/);
+  assert.match(formatApp, /请求超时需为 1000–120000 之间的整数（毫秒）/);
+  assert.match(formatApp, /请输入 API Key/);
+  assert.match(formatApp, /API Key 格式无效/);
+  assert.match(formatApp, /已标记清除，保存后生效/);
+  assert.match(formatApp, /已保存的 API Key 无法解密，请重新输入/);
+  assert.match(formatApp, /当前系统无法安全加密保存 API Key，请配置环境变量或稍后重试/);
+  assert.match(formatApp, /将永久删除本机全部 \$\{n\} 条点击记录（interactions\.jsonl），删除后无法恢复；已选话题不受影响。/);
+  assert.match(formatApp, /点击历史已清空/);
+  assert.match(formatApp, /设置已保存，内容偏好将在下次生成简报时生效/);
+  assert.match(formatApp, /设置已保存并生效/);
+  assert.match(formatApp, /连接成功（模型：/);
+  assert.match(formatApp, /正在应用设置并重启本地服务…/);
+});
+
+test('UI: API Key 输入为密码框、无回显无持久化，显隐与超时控件属性正确', () => {
+  const keyTag = tagWithId('settings-ai-key');
+  assert.match(keyTag, /type="password"/);
+  assert.match(keyTag, /autocomplete="new-password"/);
+  assert.match(keyTag, /spellcheck="false"/);
+  assert.match(keyTag, /autocapitalize="off"/);
+  assert.match(keyTag, /autocorrect="off"/);
+  assert.equal(/\bvalue=/.test(keyTag), false, 'API Key 输入框不得预填任何值');
+  const toggleTag = tagWithId('settings-ai-key-toggle');
+  assert.match(toggleTag, /aria-pressed="false"/);
+  assert.match(toggleTag, /aria-label="显示新输入的 API Key"/);
+
+  const advancedBlock = /<details id="settings-ai-advanced"[\s\S]*?<\/details>/.exec(html)?.[0] || '';
+  assert.ok(advancedBlock, '缺少高级折叠区域');
+  assert.match(advancedBlock, /<summary[^>]*>高级<\/summary>/);
+  assert.match(advancedBlock, /id="settings-ai-timeout"/);
+  assert.match(advancedBlock, /inputmode="numeric"/);
+  assert.match(advancedBlock, /id="settings-ai-timeout-error"/);
+  assert.match(advancedBlock, /id="settings-ai-timeout-override"/);
+
+  const rendererJs = appJs + '\n' + formatJs;
+  assert.equal(
+    /(?:localStorage|sessionStorage|indexedDB)\s*(?:\.|\[)/.test(rendererJs),
+    false,
+    '渲染进程不得持久化 API Key/草稿',
+  );
+  assert.equal(/\.innerHTML\s*=|insertAdjacentHTML|document\.write\s*\(|eval\s*\(/.test(rendererJs + html), false);
+  assert.equal(/console\.(log|info|warn|error)\([^)]*key/i.test(appJs), false, '不得在日志中输出 Key');
+  assert.ok((appJs.match(/els\.settingsAiKey\.value = ''/g) || []).length >= 3, '关闭/加载/成功保存后应清空 Key 输入');
+  assert.equal(/apiKeyAction/.test(appJs), true);
+  assert.match(appJs, /api\.saveSettings\(payload\)/);
+  assert.match(appJs, /api\.testAiConnection\(payload\)/);
+  assert.match(appJs, /api\.clearClickHistory\(\)/);
+  assert.match(appJs, /api\.getSettings\(\)/);
+  assert.match(appJs, /api\.setSettingsPanelOpen\(Boolean\(open\)\)/);
+  assert.match(appJs, /api\.onOpenSettings\(/);
+  assert.match(appJs, /api\.onCloseSettings\(/);
+  assert.match(appJs, /cancelVoiceIfListening\(\)/);
+  assert.match(appJs, /handleMainCloseSettings/);
+  assert.match(appJs, /els\.app\.inert = true/);
+  assert.match(appJs, /function handleFocusTrap/);
+  assert.match(appJs, /function getFocusableElements/);
+  assert.match(appJs, /typeof error\.message === 'string'/);
+  assert.match(appJs, /\.textContent\s*=/);
+});
+
+test('UI: CSP/脚本约束保持不变，无内联脚本、内联样式或远程资源', () => {
+  const csp =
+    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'";
+  const meta = /<meta\s+http-equiv="Content-Security-Policy"\s+content="([^"]+)"/.exec(html);
+  assert.ok(meta, '缺少 CSP meta');
+  assert.equal(meta[1], csp, 'CSP 不得放宽');
+
+  const scripts = [...html.matchAll(/<script\b([^>]*)>/g)];
+  assert.equal(scripts.length, 2, '只允许 format.js 与 app.js 两个脚本');
+  for (const tag of scripts) {
+    assert.match(tag[1], /\bsrc="/, '脚本必须外链本地文件');
+    assert.equal(/\bon[a-z]+\s*=/.test(tag[1]), false);
+  }
+  // 标签属性中不得出现内联事件处理器或内联 style
+  const htmlWithoutComments = html.replace(/<!--[\s\S]*?-->/g, '');
+  const openTags = [...htmlWithoutComments.matchAll(/<[a-zA-Z][^>]*>/g)].map((m) => m[0]);
+  for (const tag of openTags) {
+    assert.equal(/\son[a-z]+\s*=\s*["']/i.test(tag), false, `内联事件处理器: ${tag.slice(0, 80)}`);
+    assert.equal(/\sstyle\s*=\s*["']/i.test(tag), false, `内联样式: ${tag.slice(0, 80)}`);
+  }
+  // 不允许外部资源引用（placeholder/说明文案中的示例 URL 不属于资源引用）
+  assert.equal(/<(?:script|link|img|iframe|audio|video|source)\b[^>]*(?:src|href)="https?:\/\//i.test(html), false);
+  assert.equal(/@import\s+url|url\(\s*["']?https?:/i.test(css), false);
+  assert.equal(/<iframe\b|<object\b|<embed\b/i.test(html), false);
+});
+
+test('UI: 设置面板样式仅使用 tokens、无渐变、最小字号 >= 11px、420px 无横向溢出', () => {
+  assert.equal(/gradient\s*\(/i.test(css), false, '不得使用渐变');
+  const fontSizes = [...css.matchAll(/font-size:\s*([0-9.]+)px/g)].map((m) => Number(m[1]));
+  assert.ok(fontSizes.every((size) => size >= 11), '所有字号必须 >= 11px');
+  assert.equal(/font-style:\s*italic/.test(css), false);
+
+  const start = css.indexOf('14. 设置面板');
+  const end = css.indexOf('15. 减少动态效果');
+  assert.ok(start > 0 && end > start, '缺少设置面板样式分区');
+  const settingsCss = css.slice(start, end);
+  assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(settingsCss), false, '设置样式不得硬编码颜色');
+  assert.equal(/\brgba?\(/.test(settingsCss), false, '设置样式不得硬编码 rgba 颜色');
+  assert.ok((settingsCss.match(/var\(--color-/g) || []).length >= 20, '设置样式应使用现有颜色 tokens');
+  assert.equal(/box-shadow/.test(settingsCss), false, '设置面板不使用厚重阴影');
+
+  for (const selector of [
+    '.modal-panel.settings-panel',
+    '.settings-header',
+    '.settings-body',
+    '.settings-footer',
+    '.settings-input',
+    '.settings-topics',
+    '.settings-toggle-row',
+    '.switch',
+    '.switch-track',
+    '.settings-confirm',
+    '.settings-discard-layer',
+    '.settings-notice',
+    '.button.danger',
+    '.settings-key-row',
+    '.settings-advanced',
+  ]) {
+    assert.ok(settingsCss.includes(selector), `缺少样式 ${selector}`);
+  }
+
+  const panelRule = /\.modal-panel\.settings-panel\s*\{([^}]*)\}/.exec(settingsCss)?.[1] || '';
+  assert.match(panelRule, /display:\s*flex/);
+  assert.match(panelRule, /flex-direction:\s*column/);
+  assert.match(panelRule, /width:\s*min\(100%,\s*384px\)/);
+  assert.match(panelRule, /max-height:\s*calc\(100vh - 36px\)/);
+  assert.match(panelRule, /overflow:\s*hidden/);
+
+  const bodyRule = /\.settings-body\s*\{([^}]*)\}/.exec(settingsCss)?.[1] || '';
+  assert.match(bodyRule, /min-height:\s*0/);
+  assert.match(bodyRule, /overflow-x:\s*hidden/);
+  assert.match(bodyRule, /overflow-y:\s*auto/);
+
+  const inputRule = /\.settings-input\s*\{([^}]*)\}/.exec(settingsCss)?.[1] || '';
+  assert.match(inputRule, /box-sizing:\s*border-box/);
+  assert.match(inputRule, /width:\s*100%/);
+  assert.match(inputRule, /min-width:\s*0/);
+
+  const topicsRule = /\.settings-topics\s*\{([^}]*)\}/.exec(settingsCss)?.[1] || '';
+  assert.match(topicsRule, /grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/);
+
+  assert.ok((settingsCss.match(/overflow-wrap:\s*anywhere/g) || []).length >= 8, '长 URL/路径/模型名需可换行');
+  assert.match(settingsCss, /\.settings-footer-actions\s*\{[^}]*flex-wrap:\s*wrap/);
+  assert.match(settingsCss, /\.settings-confirm-actions\s*\{[^}]*flex-wrap:\s*wrap/);
+  assert.match(settingsCss, /\.settings-key-row\s*\{[^}]*min-width:\s*0/);
+  assert.match(settingsCss, /\.switch input:focus-visible \+ \.switch-track\s*\{[^}]*outline:\s*2px solid var\(--color-focus\)/);
+
+  // 危险操作按钮禁用态保持中性配色（与基础 .button:disabled 一致，不残留 danger 色）
+  const dangerDisabled = /\.button\.danger:disabled\s*\{([^}]*)\}/.exec(settingsCss)?.[1] || '';
+  assert.match(dangerDisabled, /color:\s*var\(--color-text-muted\)/);
+  assert.match(dangerDisabled, /background:\s*var\(--color-surface-2\)/);
+  assert.match(dangerDisabled, /border-color:\s*var\(--color-border\)/);
+
+  // 减少动态效果规则仍在全局生效
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\)\s*\{[\s\S]*?animation-duration:\s*0\.01ms !important/);
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\)\s*\{[\s\S]*?transition-duration:\s*0\.01ms !important/);
+});
+
+test('设置页：环境变量警告、字段来源/生效值提示、部分保存同步与清除标记保护存在', () => {
+  const html = fs.readFileSync(path.resolve(__dirname, '..', 'renderer', 'index.html'), 'utf8');
+  const app = fs.readFileSync(path.resolve(__dirname, '..', 'renderer', 'app.js'), 'utf8');
+  assert.ok(html.includes('id="settings-ai-env-warning"'), '缺少环境变量警告容器');
+  assert.ok(app.includes('function formatFieldSourceNote'), '缺少字段来源/生效值提示');
+  assert.ok(app.includes('当前生效值来自设置页'), '字段来源提示应显示设置页来源');
+  assert.ok(app.includes('当前使用默认值'), '字段来源提示应显示默认值来源');
+  assert.ok(app.includes('function handlePartialSaveState'), '缺少部分保存结果处理');
+  assert.ok(app.includes('handlePartialSaveState(data)'), '保存流程应处理 partial 结果');
+  assert.ok(app.includes('clearPending'), '清除 Key 标记需在输入清空后保留');
+  assert.ok(app.includes('function formatEnvWarning'), '需要将环境变量 warnings 转为可读提示');
+  assert.equal(/innerHTML\s*=/.test(app), false);
+});

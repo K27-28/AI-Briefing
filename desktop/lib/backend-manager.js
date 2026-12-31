@@ -359,6 +359,7 @@ class BackendManager extends EventEmitter {
    * @param {string} [options.javaPath]
    * @param {string} [options.cwd]
    * @param {string} [options.promptPath]       LLM 提示词绝对路径（唯一来源；直接作为 BRIEFING_LLM_PROMPT_PATH 传给子进程）
+   * @param {Function} [options.llmEnvProvider] 每次启动/重启时返回 LLM 子进程 env 增量（值为 null/undefined 表示删除该键）
    * @param {number} [options.startupTimeoutMs]
    * @param {number} [options.pollIntervalMs]
    * @param {number} [options.healthTimeoutMs]
@@ -399,6 +400,7 @@ class BackendManager extends EventEmitter {
     this._randomBytes = typeof options.randomBytes === 'function' ? options.randomBytes : crypto.randomBytes;
     this._healthCheck = typeof options.healthCheck === 'function' ? options.healthCheck : defaultHealthCheck;
     this._checkPort = typeof options.checkPort === 'function' ? options.checkPort : defaultCheckPort;
+    this._llmEnvProvider = typeof options.llmEnvProvider === 'function' ? options.llmEnvProvider : null;
 
     this._token = this.external ? (options.externalToken || null) : null;
     this._child = null;
@@ -480,9 +482,14 @@ class BackendManager extends EventEmitter {
     return promise;
   }
 
-  /** 停止当前后端（如有）并重新启动。 */
-  async retry() {
-    if (this._state === 'starting' && this._startingPromise) {
+  /**
+   * 停止当前后端（如有）并重新启动。
+   * @param {{force?: boolean}} [options] force=true 时即使正在 starting 也停止旧启动并以最新 env 重新启动
+   *   （设置页保存 AI 配置后使用，避免复用旧配置的启动 Promise）。
+   */
+  async retry(options = {}) {
+    const force = Boolean(options && options.force === true);
+    if (!force && this._state === 'starting' && this._startingPromise) {
       return this._startingPromise;
     }
     await this.stop();
@@ -673,6 +680,33 @@ class BackendManager extends EventEmitter {
     const promptPath = this.promptPath || null;
     if (promptPath) env.BRIEFING_LLM_PROMPT_PATH = promptPath;
     else delete env.BRIEFING_LLM_PROMPT_PATH;
+
+    // 合并后的 LLM 配置（环境变量 > 设置页 > 默认值）由主进程每次启动/重启时按需解析：
+    // 先复制继承环境，再应用 provider 结果；值为 null/undefined 的键从子进程环境删除。
+    // API Key 只在此时短暂存在于内存/子进程 env，绝不写入 launchInfo/状态/日志。
+    if (this._llmEnvProvider) {
+      let llmEnv = null;
+      try {
+        llmEnv = this._llmEnvProvider();
+      } catch {
+        llmEnv = null;
+        try {
+          console.warn('[desktop] llm env provider failed; using inherited environment');
+        } catch {
+          /* 日志失败不影响启动 */
+        }
+      }
+      if (llmEnv && typeof llmEnv === 'object' && !Array.isArray(llmEnv)) {
+        for (const [key, value] of Object.entries(llmEnv)) {
+          if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue;
+          if (value === null || value === undefined) {
+            delete env[key];
+          } else if (typeof value === 'string') {
+            env[key] = value;
+          }
+        }
+      }
+    }
 
     const args = ['-jar', this.serverJar];
     this._lastLaunchInfo = {

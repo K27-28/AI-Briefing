@@ -22,12 +22,15 @@ const {
   Notification,
   nativeImage,
   nativeTheme,
+  safeStorage,
 } = require('electron');
 
 const { ApiClient } = require('./lib/api-client');
 const { BackendManager, DEFAULT_STARTUP_TIMEOUT_MS, isOfflineMode } = require('./lib/backend-manager');
 const { getAutoStart, setAutoStart, isAutoStartSupported } = require('./lib/autostart');
 const { PreferencesStore } = require('./lib/preferences');
+const { AiSettingsStore } = require('./lib/ai-settings');
+const { SettingsService } = require('./lib/settings-service');
 const { CHANNELS, registerIpcHandlers } = require('./lib/ipc-handlers');
 const { resolveRuntimePaths } = require('./lib/runtime-paths');
 const { ReminderManager, DEFAULT_INTERVAL_MS: DEFAULT_REMINDER_POLL_MS } = require('./lib/reminder-manager');
@@ -62,6 +65,11 @@ let apiClient = null;
 let reminderManager = null;
 /** @type {VoiceInputManager | null} */
 let voiceInput = null;
+/** @type {AiSettingsStore | null} */
+let aiSettingsStore = null;
+/** @type {SettingsService | null} */
+let settingsService = null;
+let settingsPanelOpen = false;
 let isQuitting = false;
 let lastBlurHideAt = 0;
 const activeNotifications = new Set();
@@ -186,10 +194,34 @@ function showMainWindow() {
   mainWindow.focus();
 }
 
+/** 显式隐藏/关闭窗口时：取消在途测试连接、通知渲染层强制关闭设置面板并丢弃草稿。 */
+function closeSettingsForHide() {
+  if (settingsService) {
+    try {
+      settingsService.cancelActiveTest();
+    } catch {
+      /* ignore */
+    }
+  }
+  settingsPanelOpen = false;
+  // 无条件通知渲染层强制关闭设置面板并丢弃草稿/未保存 Key（覆盖 setPanelOpen(true) 尚未到达主进程的竞态）。
+  sendToRenderer(CHANNELS.SETTINGS_CLOSE_EVENT, {});
+}
+
 function hideMainWindow() {
   cancelVoiceInput();
   if (!mainWindow || mainWindow.isDestroyed()) return;
+  closeSettingsForHide();
   mainWindow.hide();
+}
+
+function openSettingsFromTray() {
+  showMainWindow();
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const wc = mainWindow.webContents;
+  const notify = () => sendToRenderer(CHANNELS.SETTINGS_OPEN_EVENT, {});
+  if (wc.isLoading()) wc.once('did-finish-load', notify);
+  else notify();
 }
 
 function windowBackgroundColor() {
@@ -244,6 +276,25 @@ function createMainWindow() {
   });
   wc.on('render-process-gone', (_event, details) => {
     console.error('[desktop] renderer process gone:', details && details.reason);
+    // 渲染进程崩溃/重载后设置面板状态丢失：重置失焦隐藏豁免并取消在途测试。
+    settingsPanelOpen = false;
+    if (settingsService) {
+      try {
+        settingsService.cancelActiveTest();
+      } catch {
+        /* ignore */
+      }
+    }
+  });
+  wc.on('did-start-loading', () => {
+    settingsPanelOpen = false;
+    if (settingsService) {
+      try {
+        settingsService.cancelActiveTest();
+      } catch {
+        /* ignore */
+      }
+    }
   });
 
   mainWindow.once('ready-to-show', () => {
@@ -253,10 +304,12 @@ function createMainWindow() {
   });
 
   mainWindow.on('blur', () => {
-    if (isQuitting || keepOpenOnBlur()) return;
+    // 设置面板打开期间暂停失焦自动隐藏，便于切换到密码管理器/浏览器复制 API Key。
+    if (isQuitting || keepOpenOnBlur() || settingsPanelOpen) return;
     if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) {
       lastBlurHideAt = Date.now();
       cancelVoiceInput();
+      closeSettingsForHide();
       mainWindow.hide();
     }
   });
@@ -270,6 +323,7 @@ function createMainWindow() {
     if (!isQuitting) {
       event.preventDefault();
       cancelVoiceInput();
+      closeSettingsForHide();
       mainWindow.hide();
     }
   });
@@ -330,6 +384,7 @@ function buildTrayMenu() {
   const supported = isAutoStartSupported(context.platform);
   return Menu.buildFromTemplate([
     { label: '显示卡片', click: () => showMainWindow() },
+    { label: '设置…', click: () => openSettingsFromTray() },
     { type: 'separator' },
     {
       label: '开机自启动',
@@ -405,7 +460,29 @@ function buildBackendOptions() {
       process.env.BRIEFING_STARTUP_TIMEOUT_MS,
       DEFAULT_STARTUP_TIMEOUT_MS,
     ),
+    // 每次启动/重启 Java 时按“环境变量 > 设置页 > 默认值”解析 LLM 配置并仅注入子进程 env
+    // （API Key 仅此时从安全存储解密到内存，不进入命令行参数、日志或状态快照）。
+    llmEnvProvider: () => (settingsService ? settingsService.getChildLlmEnv() : undefined),
   };
+}
+
+function setupSettings() {
+  aiSettingsStore = new AiSettingsStore(DATA_DIR, { safeStorage });
+  settingsService = new SettingsService({
+    dataDir: DATA_DIR,
+    preferencesStore,
+    aiSettingsStore,
+    getPreferencesView: () => getPreferencesForRenderer(),
+    getEnv: () => process.env,
+    isOffline: () => isOfflineMode(process.env.BRIEFING_OFFLINE),
+    isExternal: () => envFlag('BRIEFING_EXTERNAL_SERVER'),
+    getApi: () => apiClient,
+    getBackend: () => backendManager,
+    onPanelOpenChange: (open) => {
+      settingsPanelOpen = Boolean(open);
+    },
+    logger: console,
+  });
 }
 
 function setupBackend() {
@@ -616,6 +693,7 @@ function setupIpc() {
     getPreferences: () => getPreferencesForRenderer(),
     savePreferences: (input) => preferencesStore.save(input),
     recordNewsClick: (input) => preferencesStore.recordClick(input),
+    settings: settingsService,
     voice: voiceInput,
     // 推送固定状态给渲染进程（仅 'listening'），不包含识别文本、路径或错误详情。
     notifyVoiceState: (next) => {
@@ -632,6 +710,7 @@ function setupIpc() {
 // ---------------------------------------------------------------------------
 
 async function onReady() {
+  setupSettings();
   setupBackend();
   setupReminders();
   setupVoiceInput();
@@ -694,6 +773,7 @@ if (!gotSingleInstanceLock) {
     isQuitting = true;
     stopReminderManager();
     cancelVoiceInput();
+    if (settingsService) settingsService.cancelActiveTest();
     if (backendManager) {
       backendManager.stop().catch(() => {});
     }
@@ -703,6 +783,7 @@ if (!gotSingleInstanceLock) {
   app.on('will-quit', () => {
     stopReminderManager();
     cancelVoiceInput();
+    if (settingsService) settingsService.cancelActiveTest();
     if (tray) {
       try {
         tray.destroy();

@@ -19,7 +19,9 @@ const INVOKE_CHANNELS = Object.values(CHANNELS).filter(
   (channel) =>
     channel !== CHANNELS.BACKEND_STATUS_EVENT &&
     channel !== CHANNELS.WINDOW_SHOWN_EVENT &&
-    channel !== CHANNELS.VOICE_STATE_EVENT,
+    channel !== CHANNELS.VOICE_STATE_EVENT &&
+    channel !== CHANNELS.SETTINGS_OPEN_EVENT &&
+    channel !== CHANNELS.SETTINGS_CLOSE_EVENT,
 );
 
 function setup(overrides = {}) {
@@ -36,6 +38,7 @@ function setup(overrides = {}) {
     voiceListen: 0,
     voiceCancel: 0,
     voiceState: [],
+    settings: [],
   };
   const defaultApi = {
     getLatestBriefing: async (...args) => {
@@ -132,6 +135,32 @@ function setup(overrides = {}) {
       calls.voiceState.push(state);
       if (overrides.notifyVoiceStateThrows) throw new Error('SECRET_VOICE_STATE');
     },
+    settings:
+      'settings' in overrides
+        ? overrides.settings
+        : {
+            getView: async () => {
+              calls.settings.push(['getView']);
+              return { ok: true, data: { preferences: { topics: ['ai'] }, clickStats: { count: 0 }, ai: {} } };
+            },
+            save: async (input) => {
+              calls.settings.push(['save', input]);
+              return { ok: true, data: { saved: true } };
+            },
+            testAiConnection: async (input) => {
+              calls.settings.push(['testAiConnection', input]);
+              return { ok: true, data: { latencyMs: 12, model: 'deepseek-chat', httpStatus: 200 } };
+            },
+            clearClickHistory: async () => {
+              calls.settings.push(['clearClickHistory']);
+              return { ok: true, data: { clickStats: { count: 0, bytes: 0, lastAt: null, exists: false } } };
+            },
+            setPanelOpen: async (open) => {
+              calls.settings.push(['setPanelOpen', open]);
+              if (overrides.setPanelOpenThrows) throw new Error('SECRET_SETTINGS_ERROR');
+              return { ok: true, data: { open } };
+            },
+          },
     isTrusted:
       overrides.isTrusted ||
       ((event) => Boolean(event && event.sender === 'trusted')),
@@ -152,7 +181,7 @@ function setup(overrides = {}) {
 test('ipc: 注册全部业务通道，且不含事件推送通道', () => {
   const { ipcMain } = setup();
   const registered = [...ipcMain.handlers.keys()].sort();
-  assert.equal(registered.length, 18);
+  assert.equal(registered.length, 23);
   assert.deepEqual(registered, [...INVOKE_CHANNELS].sort());
   assert.ok(registered.includes(CHANNELS.OPEN_LOGS));
   assert.equal(CHANNELS.OPEN_LOGS, 'app:openLogs');
@@ -624,6 +653,94 @@ test('ipc: 语音键入通道返回统一包络，取消结果布尔归一化，
     });
     assert.deepEqual(await throwing.invoke(CHANNELS.VOICE_START), { ok: true, data: { text: '买牛奶' } });
     assert.deepEqual(throwing.calls.voiceState, ['listening']);
+  }
+});
+
+test('ipc: 设置页通道透传统一包络，缺失/异常服务安全失败且来源校验生效', async () => {
+  {
+    const { calls, invoke } = setup();
+    assert.equal(CHANNELS.SETTINGS_GET, 'settings:get');
+    assert.equal(CHANNELS.SETTINGS_SAVE, 'settings:save');
+    assert.equal(CHANNELS.SETTINGS_TEST_AI, 'settings:testAiConnection');
+    assert.equal(CHANNELS.SETTINGS_CLEAR_CLICK_HISTORY, 'settings:clearClickHistory');
+    assert.equal(CHANNELS.SETTINGS_SET_PANEL_OPEN, 'settings:setPanelOpen');
+    assert.equal(CHANNELS.SETTINGS_OPEN_EVENT, 'settings:open');
+    assert.equal(CHANNELS.SETTINGS_CLOSE_EVENT, 'settings:close');
+
+    const payload = { preferences: { topics: ['ai'], clickPersonalization: true }, ai: { enabled: true } };
+    assert.deepEqual(await invoke(CHANNELS.SETTINGS_GET), {
+      ok: true,
+      data: { preferences: { topics: ['ai'] }, clickStats: { count: 0 }, ai: {} },
+    });
+    assert.deepEqual(await invoke(CHANNELS.SETTINGS_SAVE, payload), { ok: true, data: { saved: true } });
+    assert.deepEqual(await invoke(CHANNELS.SETTINGS_TEST_AI, { baseUrl: 'https://api.deepseek.com' }), {
+      ok: true,
+      data: { latencyMs: 12, model: 'deepseek-chat', httpStatus: 200 },
+    });
+    assert.deepEqual(await invoke(CHANNELS.SETTINGS_CLEAR_CLICK_HISTORY), {
+      ok: true,
+      data: { clickStats: { count: 0, bytes: 0, lastAt: null, exists: false } },
+    });
+    assert.deepEqual(await invoke(CHANNELS.SETTINGS_SET_PANEL_OPEN, true), { ok: true, data: { open: true } });
+    assert.deepEqual(calls.settings, [
+      ['getView'],
+      ['save', payload],
+      ['testAiConnection', { baseUrl: 'https://api.deepseek.com' }],
+      ['clearClickHistory'],
+      ['setPanelOpen', true],
+    ]);
+  }
+  {
+    // 未经信任的来源被拒绝，不触发服务方法
+    const { calls, invokeRaw } = setup();
+    const forbidden = await invokeRaw(CHANNELS.SETTINGS_SAVE, { sender: 'evil' }, {});
+    assert.equal(forbidden.ok, false);
+    assert.equal(forbidden.error.code, 'FORBIDDEN');
+    assert.deepEqual(calls.settings, []);
+  }
+  {
+    // 未注入或缺少方法时返回固定 SETTINGS_UNAVAILABLE
+    const { invoke } = setup({ settings: null });
+    for (const channel of [
+      CHANNELS.SETTINGS_GET,
+      CHANNELS.SETTINGS_SAVE,
+      CHANNELS.SETTINGS_TEST_AI,
+      CHANNELS.SETTINGS_CLEAR_CLICK_HISTORY,
+      CHANNELS.SETTINGS_SET_PANEL_OPEN,
+    ]) {
+      const res = await invoke(channel, {});
+      assert.deepEqual(res, { ok: false, error: { code: 'SETTINGS_UNAVAILABLE', message: '设置暂不可用' } });
+    }
+    const partial = setup({ settings: { getView: async () => ({ ok: true, data: { ok: 1 } }) } });
+    assert.deepEqual(await partial.invoke(CHANNELS.SETTINGS_SAVE, {}), {
+      ok: false,
+      error: { code: 'SETTINGS_UNAVAILABLE', message: '设置暂不可用' },
+    });
+  }
+  {
+    // 服务抛错/返回非法结构时固定脱敏 INTERNAL_ERROR；合法错误包络原样保留
+    const throwing = setup({
+      setPanelOpenThrows: true,
+      voice: null,
+    });
+    assert.deepEqual(await throwing.invoke(CHANNELS.SETTINGS_SET_PANEL_OPEN, true), {
+      ok: false,
+      error: { code: 'INTERNAL_ERROR', message: '操作失败，请稍后重试' },
+    });
+    const custom = setup({
+      settings: {
+        save: async () => ({ ok: false, error: { code: 'GENERATION_IN_PROGRESS', message: '正在生成简报，请稍后再保存 AI 设置' } }),
+        getView: async () => ({ ok: false, error: { code: '', message: '' } }),
+      },
+    });
+    assert.deepEqual(await custom.invoke(CHANNELS.SETTINGS_SAVE, {}), {
+      ok: false,
+      error: { code: 'GENERATION_IN_PROGRESS', message: '正在生成简报，请稍后再保存 AI 设置' },
+    });
+    assert.deepEqual(await custom.invoke(CHANNELS.SETTINGS_GET), {
+      ok: false,
+      error: { code: 'INTERNAL_ERROR', message: '操作失败，请稍后重试' },
+    });
   }
 });
 

@@ -1060,6 +1060,316 @@ test('backend-manager: exit 不关闭日志，close 前到达的尾部输出仍�
   assert.equal(capture.ended, true);
 });
 
+test('backend-manager: llmEnvProvider 注入 LLM env、null 删除继承变量且不进入 launchInfo/状态', async () => {
+  const previousPrimary = process.env.BRIEFING_LLM_API_KEY;
+  const previousFallback = process.env.DEEPSEEK_API_KEY;
+  const parentSecret = 'sk-parent-inherited-secret-111';
+  const parentFallback = 'sk-parent-deepseek-secret-222';
+  const providerSecret = 'sk-provider-secret-333';
+  try {
+    process.env.BRIEFING_LLM_API_KEY = parentSecret;
+    process.env.DEEPSEEK_API_KEY = parentFallback;
+    const providerCalls = [];
+    const h = createHarness({
+      llmEnvProvider: () => {
+        providerCalls.push(1);
+        return {
+          BRIEFING_LLM_ENABLED: 'true',
+          BRIEFING_LLM_BASE_URL: 'https://api.openai.com/v1',
+          BRIEFING_LLM_MODEL: 'openai/gpt-4o-mini',
+          BRIEFING_LLM_TIMEOUT_MS: '45000',
+          BRIEFING_LLM_API_KEY: providerSecret,
+          DEEPSEEK_API_KEY: null,
+        };
+      },
+    });
+    const statuses = [];
+    h.manager.on('status', (status) => statuses.push(status));
+
+    const result = await h.manager.start();
+    assert.equal(result.state, 'ready');
+    assert.equal(providerCalls.length, 1);
+    assert.equal(h.spawnCalls.length, 1);
+
+    const env = h.spawnCalls[0].opts.env;
+    assert.equal(env.BRIEFING_LLM_ENABLED, 'true');
+    assert.equal(env.BRIEFING_LLM_BASE_URL, 'https://api.openai.com/v1');
+    assert.equal(env.BRIEFING_LLM_MODEL, 'openai/gpt-4o-mini');
+    assert.equal(env.BRIEFING_LLM_TIMEOUT_MS, '45000');
+    assert.equal(env.BRIEFING_LLM_API_KEY, providerSecret);
+    assert.equal('DEEPSEEK_API_KEY' in env, false);
+    // 其它继承环境保持不变
+    assert.equal(env.BRIEFING_LOCAL_TOKEN, 'ab'.repeat(32));
+    assert.equal(env.Path ?? env.PATH, process.env.Path ?? process.env.PATH);
+
+    const launch = h.manager.getLastLaunchInfo();
+    assert.deepEqual(Object.keys(launch).sort(), [
+      'args',
+      'cwd',
+      'dataDir',
+      'fixturesDir',
+      'javaPath',
+      'offline',
+      'port',
+      'promptPath',
+      'serverJar',
+    ]);
+    assert.equal('env' in launch, false);
+    const launchJson = JSON.stringify(launch);
+    assert.equal(launchJson.includes(providerSecret), false);
+    assert.equal(launchJson.includes(parentSecret), false);
+    assert.equal(launchJson.includes(parentFallback), false);
+    assert.equal(JSON.stringify(h.manager.status).includes(providerSecret), false);
+    for (const snapshot of statuses) {
+      assert.equal(JSON.stringify(snapshot).includes(providerSecret), false);
+      assert.equal(JSON.stringify(snapshot).includes(parentSecret), false);
+    }
+    await h.manager.stop();
+    assert.equal(JSON.stringify(h.manager.status).includes(providerSecret), false);
+  } finally {
+    if (previousPrimary === undefined) delete process.env.BRIEFING_LLM_API_KEY;
+    else process.env.BRIEFING_LLM_API_KEY = previousPrimary;
+    if (previousFallback === undefined) delete process.env.DEEPSEEK_API_KEY;
+    else process.env.DEEPSEEK_API_KEY = previousFallback;
+  }
+});
+
+test('backend-manager: provider 返回 null/undefined 删除父环境 Key，非字符串值忽略', async () => {
+  const previousPrimary = process.env.BRIEFING_LLM_API_KEY;
+  const previousFallback = process.env.DEEPSEEK_API_KEY;
+  try {
+    process.env.BRIEFING_LLM_API_KEY = 'sk-parent-delete-me';
+    process.env.DEEPSEEK_API_KEY = 'sk-parent-delete-me-too';
+    const h = createHarness({
+      llmEnvProvider: () => ({
+        BRIEFING_LLM_API_KEY: null,
+        DEEPSEEK_API_KEY: undefined,
+        BRIEFING_LLM_MODEL: 'provider-model',
+        BRIEFING_LLM_ENABLED: true, // 非字符串：忽略，不写入子进程 env
+        'invalid-key-name!': 'ignored',
+      }),
+    });
+    await h.manager.start();
+    const env = h.spawnCalls[0].opts.env;
+    assert.equal('BRIEFING_LLM_API_KEY' in env, false);
+    assert.equal('DEEPSEEK_API_KEY' in env, false);
+    assert.equal(env.BRIEFING_LLM_MODEL, 'provider-model');
+    assert.equal('BRIEFING_LLM_ENABLED' in env, false);
+    assert.equal('invalid-key-name!' in env, false);
+    const launchJson = JSON.stringify(h.manager.getLastLaunchInfo());
+    assert.equal(launchJson.includes('sk-parent-delete-me'), false);
+    assert.equal(launchJson.includes('provider-model'), false);
+    await h.manager.stop();
+  } finally {
+    if (previousPrimary === undefined) delete process.env.BRIEFING_LLM_API_KEY;
+    else process.env.BRIEFING_LLM_API_KEY = previousPrimary;
+    if (previousFallback === undefined) delete process.env.DEEPSEEK_API_KEY;
+    else process.env.DEEPSEEK_API_KEY = previousFallback;
+  }
+});
+
+test('backend-manager: 重启/retry 时再次调用 llmEnvProvider 并使用新值', async () => {
+  const previousPrimary = process.env.BRIEFING_LLM_API_KEY;
+  const previousFallback = process.env.DEEPSEEK_API_KEY;
+  try {
+    delete process.env.BRIEFING_LLM_API_KEY;
+    delete process.env.DEEPSEEK_API_KEY;
+    const calls = [];
+    const h = createHarness({
+      llmEnvProvider: () => {
+        calls.push(calls.length + 1);
+        if (calls.length === 1) {
+          return {
+            BRIEFING_LLM_ENABLED: 'true',
+            BRIEFING_LLM_BASE_URL: 'https://first.example.com/v1',
+            BRIEFING_LLM_MODEL: 'first-model',
+            BRIEFING_LLM_TIMEOUT_MS: '20000',
+            BRIEFING_LLM_API_KEY: 'sk-first-provider-secret',
+            DEEPSEEK_API_KEY: null,
+          };
+        }
+        return {
+          BRIEFING_LLM_ENABLED: 'false',
+          BRIEFING_LLM_BASE_URL: 'https://second.example.com/v1',
+          BRIEFING_LLM_MODEL: 'second-model',
+          BRIEFING_LLM_TIMEOUT_MS: '30000',
+          BRIEFING_LLM_API_KEY: 'sk-second-provider-secret',
+          DEEPSEEK_API_KEY: null,
+        };
+      },
+    });
+
+    const first = await h.manager.start();
+    assert.equal(first.state, 'ready');
+    assert.equal(calls.length, 1);
+    const firstEnv = h.spawnCalls[0].opts.env;
+    assert.equal(firstEnv.BRIEFING_LLM_BASE_URL, 'https://first.example.com/v1');
+    assert.equal(firstEnv.BRIEFING_LLM_MODEL, 'first-model');
+    assert.equal(firstEnv.BRIEFING_LLM_API_KEY, 'sk-first-provider-secret');
+    assert.equal(firstEnv.BRIEFING_LLM_ENABLED, 'true');
+    assert.equal(firstEnv.BRIEFING_LLM_TIMEOUT_MS, '20000');
+
+    const second = await h.manager.retry();
+    assert.equal(second.state, 'ready');
+    assert.equal(calls.length, 2);
+    assert.equal(h.spawnCalls.length, 2);
+    const secondEnv = h.spawnCalls[1].opts.env;
+    assert.equal(secondEnv.BRIEFING_LLM_BASE_URL, 'https://second.example.com/v1');
+    assert.equal(secondEnv.BRIEFING_LLM_MODEL, 'second-model');
+    assert.equal(secondEnv.BRIEFING_LLM_API_KEY, 'sk-second-provider-secret');
+    assert.equal(secondEnv.BRIEFING_LLM_ENABLED, 'false');
+    assert.equal(secondEnv.BRIEFING_LLM_TIMEOUT_MS, '30000');
+    assert.equal(secondEnv.BRIEFING_LOCAL_TOKEN, 'ab'.repeat(32));
+    // 旧子进程 env 不被后续调用修改
+    assert.equal(firstEnv.BRIEFING_LLM_API_KEY, 'sk-first-provider-secret');
+    assert.equal(firstEnv.BRIEFING_LLM_MODEL, 'first-model');
+
+    const launchJson = JSON.stringify(h.manager.getLastLaunchInfo());
+    assert.equal(launchJson.includes('sk-second-provider-secret'), false);
+    assert.equal(launchJson.includes('sk-first-provider-secret'), false);
+    assert.equal(launchJson.includes('second-model'), false);
+    await h.manager.stop();
+  } finally {
+    if (previousPrimary === undefined) delete process.env.BRIEFING_LLM_API_KEY;
+    else process.env.BRIEFING_LLM_API_KEY = previousPrimary;
+    if (previousFallback === undefined) delete process.env.DEEPSEEK_API_KEY;
+    else process.env.DEEPSEEK_API_KEY = previousFallback;
+  }
+});
+
+test('backend-manager: starting 状态调用 retry({force:true}) 会停止旧启动并以最新 provider env 重启', async () => {
+  const providerCalls = [];
+  let releaseFirstHealth;
+  const firstHealthGate = new Promise((resolve) => {
+    releaseFirstHealth = resolve;
+  });
+  let healthCalls = 0;
+  const h = createHarness({
+    llmEnvProvider: () => {
+      providerCalls.push(providerCalls.length + 1);
+      return {
+        BRIEFING_LLM_ENABLED: 'true',
+        BRIEFING_LLM_BASE_URL: `https://provider-${providerCalls.length}.example.com/v1`,
+        BRIEFING_LLM_MODEL: `model-${providerCalls.length}`,
+        BRIEFING_LLM_TIMEOUT_MS: '20000',
+        BRIEFING_LLM_API_KEY: `sk-provider-${providerCalls.length}`,
+        DEEPSEEK_API_KEY: null,
+      };
+    },
+    healthCheck: async () => {
+      healthCalls += 1;
+      if (healthCalls === 1) {
+        await firstHealthGate;
+      }
+      return true;
+    },
+  });
+
+  const firstStart = h.manager.start();
+  // 等第一次启动完成 spawn 并进入健康检查阶段
+  for (let i = 0; i < 50 && !(h.spawnCalls.length === 1 && healthCalls === 1); i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 2));
+  }
+  assert.equal(h.spawnCalls.length, 1);
+  assert.equal(healthCalls, 1);
+  assert.equal(h.manager.status.state, 'starting');
+  assert.equal(h.spawnCalls[0].opts.env.BRIEFING_LLM_MODEL, 'model-1');
+
+  const forced = await h.manager.retry({ force: true });
+  assert.equal(forced.state, 'ready');
+  assert.equal(providerCalls.length, 2, 'force retry 必须重新调用 provider');
+  assert.equal(h.spawnCalls.length, 2, 'force retry 必须用新配置重新 spawn');
+  assert.equal(h.children[0].killed, true, '旧的 starting 子进程应被停止');
+  assert.equal(h.spawnCalls[1].opts.env.BRIEFING_LLM_BASE_URL, 'https://provider-2.example.com/v1');
+  assert.equal(h.spawnCalls[1].opts.env.BRIEFING_LLM_MODEL, 'model-2');
+  assert.equal(h.spawnCalls[1].opts.env.BRIEFING_LLM_API_KEY, 'sk-provider-2');
+
+  // 旧启动的健康检查随后返回也不能把状态改回/覆盖新子进程
+  releaseFirstHealth();
+  const firstResult = await firstStart;
+  assert.equal(firstResult.state, 'ready');
+  assert.equal(h.spawnCalls.length, 2);
+  assert.equal(h.manager.status.state, 'ready');
+  await h.manager.stop();
+});
+
+test('backend-manager: llmEnvProvider 抛错时安全降级为继承环境并输出固定日志', async () => {
+  const previousPrimary = process.env.BRIEFING_LLM_API_KEY;
+  const previousFallback = process.env.DEEPSEEK_API_KEY;
+  const parentSecret = 'sk-parent-inherited-throw-secret';
+  const parentFallback = 'sk-parent-deepseek-throw-secret';
+  const originalWarn = console.warn;
+  const warnings = [];
+  try {
+    process.env.BRIEFING_LLM_API_KEY = parentSecret;
+    process.env.DEEPSEEK_API_KEY = parentFallback;
+    console.warn = (...args) => {
+      warnings.push(args.map((value) => String(value)).join(' '));
+    };
+    const h = createHarness({
+      llmEnvProvider: () => {
+        throw new Error(`provider exploded with ${parentSecret}`);
+      },
+    });
+    const result = await h.manager.start();
+    assert.equal(result.state, 'ready');
+    assert.equal(h.spawnCalls.length, 1);
+    const env = h.spawnCalls[0].opts.env;
+    assert.equal(env.BRIEFING_LLM_API_KEY, parentSecret);
+    assert.equal(env.DEEPSEEK_API_KEY, parentFallback);
+
+    assert.deepEqual(warnings, [
+      '[desktop] llm env provider failed; using inherited environment',
+    ]);
+    assert.equal(warnings[0].includes(parentSecret), false);
+    assert.equal(warnings[0].includes('provider exploded'), false);
+    assert.equal(JSON.stringify(h.manager.getLastLaunchInfo()).includes(parentSecret), false);
+    assert.equal(JSON.stringify(result).includes(parentSecret), false);
+    await h.manager.stop();
+  } finally {
+    console.warn = originalWarn;
+    if (previousPrimary === undefined) delete process.env.BRIEFING_LLM_API_KEY;
+    else process.env.BRIEFING_LLM_API_KEY = previousPrimary;
+    if (previousFallback === undefined) delete process.env.DEEPSEEK_API_KEY;
+    else process.env.DEEPSEEK_API_KEY = previousFallback;
+  }
+});
+
+test('backend-manager: 无 llmEnvProvider 时保持继承 LLM 环境变量，外部模式不调用 provider', async () => {
+  const previousPrimary = process.env.BRIEFING_LLM_API_KEY;
+  const previousFallback = process.env.DEEPSEEK_API_KEY;
+  try {
+    process.env.BRIEFING_LLM_API_KEY = 'sk-legacy-inherited';
+    process.env.DEEPSEEK_API_KEY = 'sk-legacy-deepseek';
+    const h = createHarness();
+    await h.manager.start();
+    const env = h.spawnCalls[0].opts.env;
+    assert.equal(env.BRIEFING_LLM_API_KEY, 'sk-legacy-inherited');
+    assert.equal(env.DEEPSEEK_API_KEY, 'sk-legacy-deepseek');
+    await h.manager.stop();
+
+    let providerCalls = 0;
+    const external = createHarness({
+      external: true,
+      externalToken: 'c'.repeat(64),
+      llmEnvProvider: () => {
+        providerCalls += 1;
+        return { BRIEFING_LLM_API_KEY: 'sk-never-used' };
+      },
+    });
+    const result = await external.manager.start();
+    assert.equal(result.state, 'ready');
+    assert.equal(providerCalls, 0);
+    assert.equal(external.spawnCalls.length, 0);
+    await external.manager.stop();
+  } finally {
+    if (previousPrimary === undefined) delete process.env.BRIEFING_LLM_API_KEY;
+    else process.env.BRIEFING_LLM_API_KEY = previousPrimary;
+    if (previousFallback === undefined) delete process.env.DEEPSEEK_API_KEY;
+    else process.env.DEEPSEEK_API_KEY = previousFallback;
+  }
+});
+
 test('backend-manager: 启动超时后 close 事件清理日志流与诊断缓存', async () => {
   const capture = createCaptureStream();
   const fakeFs = {

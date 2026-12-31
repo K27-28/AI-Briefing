@@ -105,10 +105,12 @@ class PreferencesStore {
     }
     const topics = raw ? normalizeTopics(raw.topics) : [];
     const onboarded = Boolean(raw && raw.onboarded === true && topics.length > 0);
+    const clickPersonalization = !(raw && raw.click_personalization === false);
     return {
       onboarded,
       topics: topics.length > 0 ? topics : [...DEFAULT_TOPICS],
       topicCatalog: TOPIC_CATALOG.map((topic) => ({ ...topic })),
+      clickPersonalization,
     };
   }
 
@@ -116,14 +118,22 @@ class PreferencesStore {
     if (!input || typeof input !== 'object' || Array.isArray(input)) {
       return fail('INVALID_REQUEST', '内容偏好请求格式无效');
     }
+    if (input.clickPersonalization !== undefined && typeof input.clickPersonalization !== 'boolean') {
+      return fail('INVALID_REQUEST', '内容偏好请求格式无效');
+    }
     const topics = normalizeTopics(input.topics);
     if (topics.length === 0) {
       return fail('INVALID_REQUEST', '请至少选择一项内容偏好');
     }
+    const clickPersonalization =
+      typeof input.clickPersonalization === 'boolean'
+        ? input.clickPersonalization
+        : this.read().clickPersonalization;
     const record = {
       version: PREFERENCES_VERSION,
       onboarded: true,
       topics,
+      click_personalization: clickPersonalization,
       updated_at: this.now().toISOString(),
     };
     try {
@@ -143,6 +153,9 @@ class PreferencesStore {
     if (!title) {
       return fail('INVALID_REQUEST', '点击记录缺少新闻标题');
     }
+    if (this.read().clickPersonalization === false) {
+      return { ok: true, data: { recorded: false } };
+    }
     const record = {
       at: this.now().toISOString(),
       title,
@@ -157,6 +170,62 @@ class PreferencesStore {
       return fail('INTERNAL_ERROR', '记录点击失败');
     }
     return { ok: true, data: { recorded: true } };
+  }
+
+  /**
+   * 点击日志只读统计：非空行数、文件字节数、最后一条非空行的 at 时间（解析失败 null）、文件是否存在。
+   * 不返回任何点击内容；缺失/读取失败回退 0/false。
+   */
+  getInteractionStats() {
+    const empty = { count: 0, bytes: 0, lastAt: null, exists: false };
+    let buffer;
+    try {
+      buffer = fs.readFileSync(this.interactionsPath);
+    } catch {
+      return empty;
+    }
+    let count = 0;
+    let lastAt = null;
+    let lastNonEmptyLine = null;
+    const text = buffer.toString('utf8');
+    for (const rawLine of text.split('\n')) {
+      const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+      if (line.trim().length === 0) continue;
+      count += 1;
+      lastNonEmptyLine = line;
+    }
+    if (lastNonEmptyLine !== null) {
+      try {
+        const parsed = JSON.parse(lastNonEmptyLine);
+        if (parsed && typeof parsed === 'object' && typeof parsed.at === 'string') {
+          lastAt = parsed.at;
+        }
+      } catch {
+        lastAt = null;
+      }
+    }
+    return { count, bytes: buffer.length, lastAt, exists: true };
+  }
+
+  /** 幂等清空点击历史（删除文件）；不影响 preferences.json / onboarded。 */
+  clearInteractions() {
+    try {
+      fs.unlinkSync(this.interactionsPath);
+    } catch (err) {
+      if (!err || err.code !== 'ENOENT') {
+        return fail('INTERNAL_ERROR', '清空点击历史失败');
+      }
+    }
+    return { ok: true, data: { stats: this.getInteractionStats() } };
+  }
+
+  /** 恢复默认话题（onboarded=true，保留当前 clickPersonalization）。 */
+  resetTopics() {
+    const current = this.read();
+    return this.save({
+      topics: [...DEFAULT_TOPICS],
+      clickPersonalization: current.clickPersonalization,
+    });
   }
 
   /**

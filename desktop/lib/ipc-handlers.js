@@ -29,10 +29,17 @@ const CHANNELS = Object.freeze({
   PREFERENCES_GET: 'app:getPreferences',
   PREFERENCES_SET: 'app:savePreferences',
   RECORD_NEWS_CLICK: 'app:recordNewsClick',
+  SETTINGS_GET: 'settings:get',
+  SETTINGS_SAVE: 'settings:save',
+  SETTINGS_TEST_AI: 'settings:testAiConnection',
+  SETTINGS_CLEAR_CLICK_HISTORY: 'settings:clearClickHistory',
+  SETTINGS_SET_PANEL_OPEN: 'settings:setPanelOpen',
   // 主进程 -> 渲染进程的推送通道
   BACKEND_STATUS_EVENT: 'backend:status',
   WINDOW_SHOWN_EVENT: 'app:shown',
   VOICE_STATE_EVENT: 'voice:state',
+  SETTINGS_OPEN_EVENT: 'settings:open',
+  SETTINGS_CLOSE_EVENT: 'settings:close',
 });
 
 const NOTIFICATION_TITLE = '简报已更新';
@@ -190,6 +197,7 @@ function buildReadyNotification(payload) {
  * @param {(input: unknown) => object} deps.recordNewsClick 追加本地新闻点击记录
  * @param {{listen: (options?: {onReady?: () => void}) => Promise<object>, cancel: () => boolean}} [deps.voice] 语音键入管理器（返回统一包络）
  * @param {(state: 'listening') => void} [deps.notifyVoiceState] 语音状态推送（仅固定字符串）
+ * @param {{getView: Function, save: Function, testAiConnection: Function, clearClickHistory: Function, setPanelOpen: Function}} [deps.settings] 设置页主进程服务
  */
 function createIpcHandlers(deps) {
   const {
@@ -205,7 +213,34 @@ function createIpcHandlers(deps) {
     recordNewsClick,
     voice,
     notifyVoiceState,
+    settings,
   } = deps;
+
+  async function callSettings(method, ...args) {
+    if (!settings || typeof settings[method] !== 'function') {
+      return fail('SETTINGS_UNAVAILABLE', '设置暂不可用');
+    }
+    try {
+      const result = await settings[method](...args);
+      if (result && typeof result === 'object' && typeof result.ok === 'boolean') {
+        if (result.ok) {
+          return { ok: true, data: result.data === undefined ? null : result.data };
+        }
+        if (
+          result.error &&
+          typeof result.error.code === 'string' &&
+          result.error.code.length > 0 &&
+          typeof result.error.message === 'string' &&
+          result.error.message.length > 0
+        ) {
+          return result;
+        }
+      }
+    } catch {
+      /* 兜底为固定错误，不泄露异常详情 */
+    }
+    return fail('INTERNAL_ERROR', '操作失败，请稍后重试');
+  }
 
   return {
     [CHANNELS.LATEST]: () => api.getLatestBriefing(),
@@ -326,6 +361,16 @@ function createIpcHandlers(deps) {
         return fail('INTERNAL_ERROR', '记录点击失败');
       }
     },
+
+    [CHANNELS.SETTINGS_GET]: () => callSettings('getView'),
+
+    [CHANNELS.SETTINGS_SAVE]: (input) => callSettings('save', input),
+
+    [CHANNELS.SETTINGS_TEST_AI]: (input) => callSettings('testAiConnection', input),
+
+    [CHANNELS.SETTINGS_CLEAR_CLICK_HISTORY]: () => callSettings('clearClickHistory'),
+
+    [CHANNELS.SETTINGS_SET_PANEL_OPEN]: (open) => callSettings('setPanelOpen', open),
 
     [CHANNELS.OPEN_LOGS]: async () => {
       try {

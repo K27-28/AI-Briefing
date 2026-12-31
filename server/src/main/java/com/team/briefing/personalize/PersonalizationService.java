@@ -28,7 +28,9 @@ import org.springframework.stereotype.Service;
  *
  * <p>Reads the same {@code preferences.json} and {@code interactions.jsonl} files that the
  * Electron main process maintains in the data directory. Selected topics get a preference
- * weight; recent click frequency for a topic or source adds a smaller bonus. No preference
+ * weight; recent click frequency for a topic or source adds a smaller bonus unless
+ * {@code click_personalization} is explicitly {@code false} in {@code preferences.json}
+ * (missing, non-boolean, or unreadable values keep the default of enabled). No preference
  * or click data is sent to an external recommendation service, and the LLM (when enabled)
  * only sees the already-ordered candidate list.</p>
  */
@@ -80,36 +82,51 @@ public class PersonalizationService {
     }
 
     private Profile loadProfile() {
-        Set<String> selectedTopics = readSelectedTopics();
-        ClickStats clicks = readClickStats();
-        return new Profile(selectedTopics, clicks.topicClicks(), clicks.sourceClicks());
+        Preferences preferences = readPreferences();
+        ClickStats clicks = preferences.clickPersonalizationEnabled() ? readClickStats() : ClickStats.empty();
+        return new Profile(preferences.selectedTopics(), clicks.topicClicks(), clicks.sourceClicks());
     }
 
-    private Set<String> readSelectedTopics() {
-        Path history = properties.resolveDataDir().resolve("preferences.json");
-        if (!Files.isRegularFile(history)) {
-            return Set.of();
+    private Preferences readPreferences() {
+        Path preferencesPath = properties.resolveDataDir().resolve("preferences.json");
+        if (!Files.isRegularFile(preferencesPath)) {
+            return Preferences.defaults();
         }
         try {
-            JsonNode root = objectMapper.readTree(Files.readString(history, StandardCharsets.UTF_8));
-            if (root == null || !root.path("onboarded").asBoolean(false)) {
-                return Set.of();
+            JsonNode root = objectMapper.readTree(
+                    Files.readString(preferencesPath, StandardCharsets.UTF_8));
+            if (root == null || !root.isObject()) {
+                return Preferences.defaults();
             }
-            JsonNode topics = root.get("topics");
-            if (topics == null || !topics.isArray()) {
-                return Set.of();
+            boolean clickPersonalizationEnabled = true;
+            JsonNode clickPersonalization = root.get("click_personalization");
+            if (clickPersonalization != null && clickPersonalization.isBoolean()
+                    && !clickPersonalization.asBoolean()) {
+                clickPersonalizationEnabled = false;
             }
-            Set<String> valid = new HashSet<>(classifier.topicIds());
-            Set<String> selected = new LinkedHashSet<>();
-            for (JsonNode topic : topics) {
-                if (topic != null && topic.isTextual() && valid.contains(topic.asText())) {
-                    selected.add(topic.asText());
-                }
-            }
-            return Collections.unmodifiableSet(selected);
+            Set<String> selectedTopics = readSelectedTopics(root);
+            return new Preferences(selectedTopics, clickPersonalizationEnabled);
         } catch (IOException | RuntimeException e) {
+            return Preferences.defaults();
+        }
+    }
+
+    private Set<String> readSelectedTopics(JsonNode root) {
+        if (!root.path("onboarded").asBoolean(false)) {
             return Set.of();
         }
+        JsonNode topics = root.get("topics");
+        if (topics == null || !topics.isArray()) {
+            return Set.of();
+        }
+        Set<String> valid = new HashSet<>(classifier.topicIds());
+        Set<String> selected = new LinkedHashSet<>();
+        for (JsonNode topic : topics) {
+            if (topic != null && topic.isTextual() && valid.contains(topic.asText())) {
+                selected.add(topic.asText());
+            }
+        }
+        return Collections.unmodifiableSet(selected);
     }
 
     private ClickStats readClickStats() {
@@ -188,6 +205,12 @@ public class PersonalizationService {
     }
 
     private record Scored(PipelineCandidate candidate, double score, int index) {
+    }
+
+    private record Preferences(Set<String> selectedTopics, boolean clickPersonalizationEnabled) {
+        static Preferences defaults() {
+            return new Preferences(Set.of(), true);
+        }
     }
 
     private record ClickStats(Map<String, Integer> topicClicks, Map<String, Integer> sourceClicks) {

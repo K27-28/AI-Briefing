@@ -89,6 +89,20 @@
         <path d="M15 17h5" />
         <circle cx="13" cy="17" r="2" />
       </symbol>
+      <symbol id="i-close" viewBox="0 0 24 24">
+        <path d="M6 6l12 12" />
+        <path d="M18 6L6 18" />
+      </symbol>
+      <symbol id="i-eye" viewBox="0 0 24 24">
+        <path d="M2.5 12s3.5-6.5 9.5-6.5S21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z" />
+        <circle cx="12" cy="12" r="2.8" />
+      </symbol>
+      <symbol id="i-eye-off" viewBox="0 0 24 24">
+        <path d="M4 4l16 16" />
+        <path d="M9.5 5.8A9.6 9.6 0 0 1 12 5.5c6 0 9.5 6.5 9.5 6.5a16.4 16.4 0 0 1-3 3.8" />
+        <path d="M6.1 7.6A16.7 16.7 0 0 0 2.5 12s3.5 6.5 9.5 6.5c1.4 0 2.7-.3 3.9-.8" />
+        <path d="M10 10a2.8 2.8 0 0 0 4 4" />
+      </symbol>
     </svg>
 
     <div id="app" class="app">
@@ -97,11 +111,11 @@
           <p class="masthead-kicker">AI BRIEFING <span class="masthead-sep">/</span> 每日简报</p>
           <div class="masthead-actions">
             <button
-              id="preferences-button"
-              class="hide-button preferences-button"
+              id="settings-button"
+              class="hide-button settings-button"
               type="button"
-              title="内容偏好"
-              aria-label="内容偏好"
+              title="设置"
+              aria-label="设置"
             >
               <svg class="icon" aria-hidden="true"><use href="#i-sliders"></use></svg>
             </button>
@@ -365,14 +379,405 @@
         aria-modal="true"
         aria-labelledby="preferences-title"
         aria-describedby="preferences-desc"
+        tabindex="-1"
       >
         <h2 id="preferences-title" class="modal-title">选择你关心的话题</h2>
         <p id="preferences-desc" class="modal-text">简报会优先推送这些内容；偏好和点击记录只保存在本机。</p>
         <div id="preferences-options" class="preferences-options" role="group" aria-labelledby="preferences-title"></div>
         <p id="preferences-error" class="form-error" role="alert" hidden></p>
         <div class="modal-actions">
-          <button id="preferences-cancel" class="button" type="button">取消</button>
+          <button id="preferences-cancel" class="button" type="button" hidden>取消</button>
           <button id="preferences-save" class="button primary" type="button">保存并开始</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="settings-modal" class="modal settings-modal" hidden>
+      <div
+        id="settings-panel"
+        class="modal-panel settings-panel"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="settings-title"
+        aria-describedby="settings-desc"
+        tabindex="-1"
+      >
+        <header class="settings-header">
+          <div class="settings-header-top">
+            <div class="settings-heading">
+              <p class="eyebrow">SETTINGS <span>/ 本地设置</span></p>
+              <h2 id="settings-title" class="modal-title settings-title">设置</h2>
+            </div>
+            <button
+              id="settings-close"
+              class="icon-button settings-close"
+              type="button"
+              aria-label="关闭设置"
+              title="关闭设置"
+            >
+              <svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg>
+            </button>
+          </div>
+          <p id="settings-desc" class="modal-text settings-desc">
+            管理内容偏好、本地点击记录与 AI 自动摘要；偏好与密钥仅保存在本机。
+          </p>
+        </header>
+
+        <div class="settings-body">
+          <div id="settings-loading" class="settings-loading" role="status" aria-live="polite">
+            <span class="spinner" aria-hidden="true"></span>
+            <span>正在读取设置…</span>
+          </div>
+
+          <div id="settings-load-error" class="inline-error settings-load-error" role="alert" hidden>
+            <svg class="icon" aria-hidden="true"><use href="#i-alert"></use></svg>
+            <span id="settings-load-error-text" class="inline-error-text"></span>
+            <button id="settings-retry" class="link-button" type="button">重试</button>
+          </div>
+
+          <form id="settings-form" class="settings-form" novalidate autocomplete="off" hidden>
+            <!-- 内容偏好 -->
+            <section class="settings-section" aria-labelledby="settings-pref-heading">
+              <h3 id="settings-pref-heading" class="eyebrow settings-section-eyebrow">
+                PREFERENCES <span>/ 内容偏好</span>
+              </h3>
+
+              <div class="settings-field">
+                <div class="settings-field-head">
+                  <h4 id="settings-topics-label" class="settings-label">关注话题</h4>
+                  <button id="settings-reset-topics" class="link-button settings-inline-action" type="button">
+                    恢复默认话题
+                  </button>
+                </div>
+                <p id="settings-topics-desc" class="settings-help">
+                  至少选择一项；简报会优先推送这些内容，保存后在下次生成简报时生效。
+                </p>
+                <div
+                  id="settings-topics"
+                  class="preferences-options settings-topics"
+                  role="group"
+                  aria-labelledby="settings-topics-label"
+                  aria-describedby="settings-topics-desc settings-topics-error"
+                  tabindex="-1"
+                ></div>
+                <p id="settings-topics-error" class="form-error" role="alert" hidden></p>
+
+                <div
+                  id="settings-reset-topics-confirm"
+                  class="settings-confirm"
+                  role="group"
+                  aria-labelledby="settings-reset-topics-confirm-text"
+                  hidden
+                >
+                  <p id="settings-reset-topics-confirm-text" class="settings-confirm-text">
+                    将恢复默认话题，当前已选话题会被替换，无法撤销。
+                  </p>
+                  <div class="settings-confirm-actions">
+                    <button id="settings-reset-topics-cancel" class="button compact" type="button">取消</button>
+                    <button id="settings-reset-topics-apply" class="button danger compact" type="button">确认恢复</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="settings-toggle-row">
+                <div class="settings-toggle-text">
+                  <span id="settings-click-personalization-label" class="settings-label">
+                    记录点击以个性化排序
+                  </span>
+                  <p id="settings-click-personalization-help" class="settings-help">
+                    开启后会记录你点击的新闻标题、摘要与来源，用于调整后续排序；关闭后不再记录，排序也不再使用已有记录（话题加权仍然生效）。
+                  </p>
+                </div>
+                <label class="switch">
+                  <input
+                    id="settings-click-personalization"
+                    type="checkbox"
+                    role="switch"
+                    aria-labelledby="settings-click-personalization-label"
+                    aria-describedby="settings-click-personalization-help"
+                  />
+                  <span class="switch-track" aria-hidden="true"></span>
+                </label>
+              </div>
+
+              <div class="settings-field">
+                <div class="settings-field-head">
+                  <h4 id="settings-click-history-label" class="settings-label">点击历史</h4>
+                  <button id="settings-clear-history" class="link-button settings-inline-action" type="button">
+                    清空点击历史
+                  </button>
+                </div>
+                <p id="settings-click-stats" class="settings-stats" role="status" aria-live="polite" tabindex="-1">
+                  暂无点击记录
+                </p>
+                <p class="settings-help">仅保存点击记录的标题、摘要与来源；清空不会影响已选话题或首次引导状态。</p>
+
+                <div
+                  id="settings-clear-history-confirm"
+                  class="settings-confirm"
+                  role="group"
+                  aria-labelledby="settings-clear-history-confirm-text"
+                  hidden
+                >
+                  <p id="settings-clear-history-confirm-text" class="settings-confirm-text">
+                    将永久删除本机全部点击记录（interactions.jsonl），删除后无法恢复；已选话题不受影响。
+                  </p>
+                  <div class="settings-confirm-actions">
+                    <button id="settings-clear-history-cancel" class="button compact" type="button">取消</button>
+                    <button id="settings-clear-history-apply" class="button danger compact" type="button">确认清空</button>
+                  </div>
+                </div>
+                <p id="settings-clear-history-error" class="form-error" role="alert" hidden></p>
+              </div>
+
+              <div class="settings-field settings-storage">
+                <h4 id="settings-storage-label" class="settings-label">本地存储与隐私</h4>
+                <dl class="settings-kv" aria-labelledby="settings-storage-label">
+                  <div class="settings-kv-row">
+                    <dt>数据目录</dt>
+                    <dd id="settings-data-dir" class="settings-kv-value">—</dd>
+                  </div>
+                  <div class="settings-kv-row">
+                    <dt>偏好文件</dt>
+                    <dd id="settings-preferences-file" class="settings-kv-value">preferences.json</dd>
+                  </div>
+                  <div class="settings-kv-row">
+                    <dt>点击记录</dt>
+                    <dd id="settings-interactions-file" class="settings-kv-value">interactions.jsonl</dd>
+                  </div>
+                  <div class="settings-kv-row">
+                    <dt>AI 设置</dt>
+                    <dd id="settings-ai-settings-file" class="settings-kv-value">settings.json</dd>
+                  </div>
+                  <div class="settings-kv-row">
+                    <dt>密钥文件</dt>
+                    <dd id="settings-key-file" class="settings-kv-value">secrets/llm-key.dat</dd>
+                  </div>
+                </dl>
+                <p class="settings-privacy-note">
+                  偏好与点击记录仅保存在本机纯文本文件；点击记录只含标题、摘要与来源，不保存结构化 URL 字段（摘要原文中的链接文本会按原样保留）。不使用云端推荐或配置服务器。
+                </p>
+                <p class="settings-privacy-note">
+                  在线采集生成时，仅把按偏好排序后的候选列表交给所配置的 LLM（不发送偏好或点击的结构化字段，候选顺序可能体现个性化）；离线 fixture 是固定演示数据，不受个性化影响。
+                </p>
+              </div>
+            </section>
+
+            <!-- AI 自动摘要 -->
+            <section class="settings-section" aria-labelledby="settings-ai-heading">
+              <h3 id="settings-ai-heading" class="eyebrow settings-section-eyebrow">
+                AI SUMMARY <span>/ AI 自动摘要</span>
+              </h3>
+
+              <div id="settings-offline-notice" class="settings-notice" hidden>
+                <svg class="icon" aria-hidden="true"><use href="#i-cloud"></use></svg>
+                <p>
+                  当前离线模式：AI 摘要仅在在线采集（BRIEFING_OFFLINE=false）时生效；设置会保存，启用在线模式并重启应用后生效。
+                </p>
+              </div>
+              <div id="settings-external-notice" class="settings-notice" hidden>
+                <svg class="icon" aria-hidden="true"><use href="#i-plug"></use></svg>
+                <p>当前为外部后端模式：设置会保存在本机，但需自行使用对应环境变量重启外部服务后生效。</p>
+              </div>
+              <div id="settings-ai-settings-warning" class="settings-notice warn" role="status" hidden>
+                <svg class="icon" aria-hidden="true"><use href="#i-alert"></use></svg>
+                <p id="settings-ai-settings-warning-text"></p>
+              </div>
+              <div id="settings-ai-env-warning" class="settings-notice warn" role="status" hidden>
+                <svg class="icon" aria-hidden="true"><use href="#i-alert"></use></svg>
+                <p id="settings-ai-env-warning-text"></p>
+              </div>
+
+              <div class="settings-toggle-row">
+                <div class="settings-toggle-text">
+                  <span id="settings-ai-enabled-label" class="settings-label">启用 AI 摘要</span>
+                  <p id="settings-ai-enabled-help" class="settings-help">
+                    开启后在线生成会调用下方配置的 OpenAI 兼容接口；关闭后在线生成使用本地摘要策略；开启时接口失败不会自动回退本地摘要。
+                  </p>
+                  <p id="settings-ai-enabled-override" class="settings-override-note" hidden></p>
+                </div>
+                <label class="switch">
+                  <input
+                    id="settings-ai-enabled"
+                    type="checkbox"
+                    role="switch"
+                    aria-labelledby="settings-ai-enabled-label"
+                    aria-describedby="settings-ai-enabled-help"
+                  />
+                  <span class="switch-track" aria-hidden="true"></span>
+                </label>
+              </div>
+
+              <div class="settings-field">
+                <label class="settings-label" for="settings-ai-base-url">Base URL</label>
+                <p id="settings-ai-base-url-help" class="settings-help">
+                  OpenAI 兼容接口根地址，只需填写 API 根地址；应用会自动追加 /chat/completions（可填写 https://api.openai.com/v1
+                  这类带路径前缀的根地址）。
+                </p>
+                <input
+                  id="settings-ai-base-url"
+                  class="settings-input"
+                  type="text"
+                  inputmode="url"
+                  autocomplete="off"
+                  spellcheck="false"
+                  autocapitalize="off"
+                  autocorrect="off"
+                  placeholder="https://api.deepseek.com"
+                  aria-describedby="settings-ai-base-url-help settings-ai-endpoint-line settings-ai-base-url-error settings-ai-base-url-override"
+                />
+                <p id="settings-ai-endpoint-line" class="settings-endpoint">
+                  请求端点：<code id="settings-ai-endpoint" class="settings-code">—</code>
+                </p>
+                <p id="settings-ai-base-url-error" class="form-error" role="alert" hidden></p>
+                <p id="settings-ai-base-url-override" class="settings-override-note" hidden></p>
+              </div>
+
+              <div class="settings-field">
+                <label class="settings-label" for="settings-ai-model">模型名</label>
+                <input
+                  id="settings-ai-model"
+                  class="settings-input"
+                  type="text"
+                  autocomplete="off"
+                  spellcheck="false"
+                  autocapitalize="off"
+                  autocorrect="off"
+                  placeholder="deepseek-chat"
+                  aria-describedby="settings-ai-model-help settings-ai-model-error settings-ai-model-override"
+                />
+                <p id="settings-ai-model-help" class="settings-help">
+                  例如 deepseek-chat、openai/gpt-4o-mini；必填，最多 128 个字符。
+                </p>
+                <p id="settings-ai-model-error" class="form-error" role="alert" hidden></p>
+                <p id="settings-ai-model-override" class="settings-override-note" hidden></p>
+              </div>
+
+              <div class="settings-field">
+                <label class="settings-label" for="settings-ai-key">API Key</label>
+                <div class="settings-key-row">
+                  <input
+                    id="settings-ai-key"
+                    class="settings-input settings-key-input"
+                    type="password"
+                    autocomplete="new-password"
+                    spellcheck="false"
+                    autocapitalize="off"
+                    autocorrect="off"
+                    placeholder="未配置"
+                    aria-describedby="settings-ai-key-help settings-ai-key-status settings-ai-key-error"
+                  />
+                  <button
+                    id="settings-ai-key-toggle"
+                    class="button compact settings-key-toggle"
+                    type="button"
+                    aria-pressed="false"
+                    aria-label="显示新输入的 API Key"
+                    title="显示或隐藏当前新输入的 API Key"
+                  >
+                    <svg class="icon" aria-hidden="true"><use id="settings-ai-key-toggle-icon" href="#i-eye"></use></svg>
+                    <span id="settings-ai-key-toggle-label">显示</span>
+                  </button>
+                </div>
+                <p id="settings-ai-key-status" class="settings-key-status" role="status" aria-live="polite">未配置</p>
+                <p id="settings-ai-key-note" class="settings-help" hidden></p>
+                <p id="settings-ai-encryption-warning" class="settings-notice warn" hidden>
+                  <svg class="icon" aria-hidden="true"><use href="#i-alert"></use></svg>
+                  <span>
+                    当前系统无法安全加密保存 API Key，请配置环境变量或稍后重试；新输入的 Key 仅可用于本次测试连接，不会保存到本机。
+                  </span>
+                </p>
+                <p id="settings-ai-key-help" class="settings-help">
+                  已保存的 Key 永远不会回显；输入新值并保存即可替换，留空保持不变。显隐按钮仅作用于当前新输入，输入值只保留在本面板内存中。
+                </p>
+                <div class="settings-key-actions">
+                  <button id="settings-ai-key-clear" class="link-button settings-inline-action" type="button" disabled>
+                    清除已保存的 Key
+                  </button>
+                </div>
+                <div
+                  id="settings-ai-key-clear-confirm"
+                  class="settings-confirm"
+                  role="group"
+                  aria-labelledby="settings-ai-key-clear-confirm-text"
+                  hidden
+                >
+                  <p id="settings-ai-key-clear-confirm-text" class="settings-confirm-text">
+                    清除后需重新输入或配置环境变量才能使用 AI 摘要。
+                  </p>
+                  <div class="settings-confirm-actions">
+                    <button id="settings-ai-key-clear-cancel" class="button compact" type="button">取消</button>
+                    <button id="settings-ai-key-clear-apply" class="button danger compact" type="button">确认清除</button>
+                  </div>
+                </div>
+                <p id="settings-ai-key-error" class="form-error" role="alert" hidden></p>
+              </div>
+
+              <details id="settings-ai-advanced" class="settings-advanced">
+                <summary class="settings-advanced-summary">高级</summary>
+                <div class="settings-field settings-advanced-body">
+                  <label class="settings-label" for="settings-ai-timeout">请求超时（毫秒）</label>
+                  <input
+                    id="settings-ai-timeout"
+                    class="settings-input settings-timeout-input"
+                    type="text"
+                    inputmode="numeric"
+                    autocomplete="off"
+                    spellcheck="false"
+                    placeholder="20000"
+                    aria-describedby="settings-ai-timeout-help settings-ai-timeout-error settings-ai-timeout-override"
+                  />
+                  <p id="settings-ai-timeout-help" class="settings-help">1000–120000 之间的整数，留空恢复默认 20000。</p>
+                  <p id="settings-ai-timeout-error" class="form-error" role="alert" hidden></p>
+                  <p id="settings-ai-timeout-override" class="settings-override-note" hidden></p>
+                </div>
+              </details>
+
+              <div class="settings-test">
+                <button id="settings-test-ai" class="button" type="button">
+                  <svg class="icon" aria-hidden="true"><use href="#i-plug"></use></svg>
+                  <span id="settings-test-ai-label">测试连接</span>
+                </button>
+                <p id="settings-ai-test-result" class="settings-test-result" role="status" aria-live="polite"></p>
+              </div>
+            </section>
+          </form>
+        </div>
+
+        <footer class="settings-footer">
+          <p id="settings-save-error" class="form-error settings-footer-error" role="alert" hidden></p>
+          <div id="settings-apply-error" class="inline-error settings-footer-error" role="alert" hidden>
+            <svg class="icon" aria-hidden="true"><use href="#i-alert"></use></svg>
+            <span id="settings-apply-error-text" class="inline-error-text"></span>
+          </div>
+          <div id="settings-apply-status" class="settings-apply-status" role="status" aria-live="polite" hidden>
+            <span class="spinner" aria-hidden="true"></span>
+            <span id="settings-apply-status-text">正在应用设置并重启本地服务…</span>
+          </div>
+          <div class="settings-footer-actions">
+            <button id="settings-cancel" class="button" type="button">取消</button>
+            <button id="settings-save" class="button primary" type="button">保存设置</button>
+          </div>
+        </footer>
+
+        <div id="settings-discard-confirm" class="settings-discard-layer" hidden>
+          <div
+            class="settings-discard-box"
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="settings-discard-title"
+            aria-describedby="settings-discard-text"
+          >
+            <p class="eyebrow">UNSAVED CHANGES <span>/ 未保存</span></p>
+            <h3 id="settings-discard-title" class="settings-confirm-title">放弃未保存的修改？</h3>
+            <p id="settings-discard-text" class="settings-confirm-text">
+              关闭后，本次修改（包括新输入的 API Key）将被丢弃且无法恢复。
+            </p>
+            <div class="settings-confirm-actions">
+              <button id="settings-discard-cancel" class="button compact" type="button">继续编辑</button>
+              <button id="settings-discard-apply" class="button danger compact" type="button">放弃修改</button>
+            </div>
+          </div>
         </div>
       </div>
     </div>
