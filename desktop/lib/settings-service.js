@@ -20,6 +20,7 @@ const {
   validateApiKey,
   resolveEffectiveAiConfig,
   buildChildLlmEnv,
+  resolveEffectiveOffline,
 } = require('./llm-config');
 const { testAiConnection: defaultTestAiConnection } = require('./llm-connection-tester');
 
@@ -72,6 +73,17 @@ function validatePreferencesInput(input) {
   return { ok: true, value: { topics: topics.value, clickPersonalization: input.clickPersonalization } };
 }
 
+function validateModeInput(input) {
+  if (
+    !isPlainObject(input) ||
+    !hasOnlyKeys(input, ['offline']) ||
+    typeof input.offline !== 'boolean'
+  ) {
+    return fail('INVALID_REQUEST', '运行模式请求格式无效');
+  }
+  return { ok: true, value: { offline: input.offline } };
+}
+
 function validateAiInput(input) {
   if (
     !isPlainObject(input) ||
@@ -121,8 +133,7 @@ class SettingsService {
    * @param {object} options.preferencesStore
    * @param {object} options.aiSettingsStore
    * @param {() => object} [options.getPreferencesView] 渲染层只读偏好视图（可包含冒烟跳过引导）
-   * @param {() => Record<string,string|undefined>} [options.getEnv]
-   * @param {() => boolean} [options.isOffline]
+   * @param {() => Record<string,string|undefined>} [options.getEnv] 环境变量（运行模式由 BRIEFING_OFFLINE 与设置页 offline 合并解析）
    * @param {() => boolean} [options.isExternal]
    * @param {() => object|null} [options.getApi]
    * @param {() => object|null} [options.getBackend]
@@ -138,7 +149,6 @@ class SettingsService {
     this.getPreferencesView =
       typeof opts.getPreferencesView === 'function' ? opts.getPreferencesView : () => this.preferencesStore.read();
     this._getEnv = typeof opts.getEnv === 'function' ? opts.getEnv : () => process.env;
-    this._isOffline = typeof opts.isOffline === 'function' ? opts.isOffline : () => true;
     this._isExternal = typeof opts.isExternal === 'function' ? opts.isExternal : () => false;
     this._getApi = typeof opts.getApi === 'function' ? opts.getApi : () => null;
     this._getBackend = typeof opts.getBackend === 'function' ? opts.getBackend : () => null;
@@ -149,8 +159,12 @@ class SettingsService {
     this.logger = opts.logger || null;
     this.panelOpen = false;
     this._activeTest = null;
-    // 最近一次实际传给 Java 子进程的 LLM 环境指纹（SHA-256，不保留明文 Key）。
+    // 最近一次实际生效（Java 后端就绪确认）的 LLM 环境指纹（SHA-256，不保留明文 Key）。
     this._lastAppliedLlmFingerprint = null;
+    // 最近一次 spawn 前生成的 LLM 环境指纹；仅在子进程就绪后提升为 applied，启动失败/超时不会误记。
+    this._lastSpawnLlmFingerprint = null;
+    // 最近一次 Java 后端就绪时实际生效的离线模式（null 表示尚未观测到就绪，视图回退到解析值）。
+    this._appliedOffline = null;
   }
 
   _fingerprintChildLlmEnv(childEnv) {
@@ -176,6 +190,63 @@ class SettingsService {
       if (logger && typeof logger.warn === 'function') logger.warn(message);
     } catch {
       /* 日志失败不影响设置流程 */
+    }
+  }
+
+  _offlineState(env, storedOverride) {
+    const stored = storedOverride || this.aiSettingsStore.readSettings();
+    return resolveEffectiveOffline({
+      env: env || this._env(),
+      storedOffline: stored.exists ? stored.offline : undefined,
+    });
+  }
+
+  /** 供主进程 BackendManager 每次启动/重启 Java 时解析有效离线/在线模式。 */
+  isOfflineEffective() {
+    try {
+      return this._offlineState().offline;
+    } catch {
+      return true;
+    }
+  }
+
+  /**
+   * 主进程在 Java 子进程就绪时调用：记录实际启动成功的离线模式与 LLM 环境指纹，
+   * 用于区分“已保存但因重启失败/生成中尚未生效”的目标配置。
+   * 托管后端由主进程传入 BackendManager 的 launchInfo.offline（实际注入子进程的值）；
+   * 外部后端不纳入实际生效/待重启跟踪；缺省参数时回退读取当前解析值（便于测试）。
+   * @param {boolean|null} [actualOffline]
+   */
+  markBackendReady(actualOffline) {
+    try {
+      if (this._isExternal()) {
+        this._appliedOffline = null;
+        this._lastSpawnLlmFingerprint = null;
+        return;
+      }
+      if (typeof actualOffline === 'boolean') {
+        this._appliedOffline = actualOffline;
+      } else {
+        this._appliedOffline = this._offlineState().offline;
+      }
+      this._promoteSpawnLlmFingerprint();
+    } catch {
+      /* 读取失败时保留上一次已知生效值 */
+    }
+  }
+
+  _promoteSpawnLlmFingerprint() {
+    if (this._lastSpawnLlmFingerprint !== null) {
+      this._lastAppliedLlmFingerprint = this._lastSpawnLlmFingerprint;
+      this._lastSpawnLlmFingerprint = null;
+      return;
+    }
+    // 兜底（测试/未经过 provider 的就绪）：按当前解析配置推导实际环境指纹。
+    try {
+      const { effective } = this._effectiveForLaunch();
+      this._lastAppliedLlmFingerprint = this._fingerprintChildLlmEnv(buildChildLlmEnv(effective));
+    } catch {
+      /* 保持上一次已生效指纹 */
     }
   }
 
@@ -263,6 +334,17 @@ class SettingsService {
     const prefs = this.getPreferencesView();
     const clickStats = this.preferencesStore.getInteractionStats();
     const { stored, keyInfo, effective } = this._effectiveForView();
+    const offlineState = this._offlineState(this._env(), stored);
+    // 外部后端由用户自行管理运行模式，不纳入实际生效/待重启跟踪（否则外部模式切换会永不清除 pending）。
+    const externalBackend = this._isExternal();
+    const actualOffline =
+      !externalBackend && this._appliedOffline !== null
+        ? this._appliedOffline
+        : offlineState.offline;
+    const pendingRestart =
+      !externalBackend &&
+      this._appliedOffline !== null &&
+      actualOffline !== offlineState.offline;
     return {
       preferences: {
         onboarded: Boolean(prefs.onboarded),
@@ -305,8 +387,16 @@ class SettingsService {
           source: effective.sources.apiKey,
           envKeyName: effective.envKeyName,
         },
-        offline: Boolean(this._isOffline()),
-        externalBackend: Boolean(this._isExternal()),
+        offline: Boolean(actualOffline),
+        offlineSetting: {
+          stored: stored.offline === true,
+          effective: Boolean(actualOffline),
+          target: Boolean(offlineState.offline),
+          pendingRestart: Boolean(pendingRestart),
+          source: offlineState.source,
+          envOverride: Boolean(offlineState.envOverride),
+        },
+        externalBackend: Boolean(externalBackend),
         settingsExists: Boolean(stored.exists),
         settingsWarning: stored.warning || null,
         warnings: Array.isArray(effective.warnings) ? effective.warnings.slice() : [],
@@ -314,12 +404,16 @@ class SettingsService {
     };
   }
 
-  /** 供 BackendManager 在每次启动/重启 Java 子进程时调用；Key 仅在此刻按需解密到内存。 */
+  /**
+   * 供 BackendManager 在每次启动/重启 Java 子进程时调用；Key 仅在此刻按需解密到内存。
+   * 此处只记录本次 spawn 的环境指纹（_lastSpawnLlmFingerprint），待后端真正就绪后才提升为已生效，
+   * 避免 spawn 失败或启动超时后误判“配置已生效”而不再重试。
+   */
   getChildLlmEnv() {
     try {
       const { effective } = this._effectiveForLaunch();
       const childEnv = buildChildLlmEnv(effective);
-      this._lastAppliedLlmFingerprint = this._fingerprintChildLlmEnv(childEnv);
+      this._lastSpawnLlmFingerprint = this._fingerprintChildLlmEnv(childEnv);
       return childEnv;
     } catch {
       // 读取设置失败时回退为不覆盖继承环境（避免因设置存储异常导致后端无法启动）。
@@ -328,14 +422,25 @@ class SettingsService {
   }
 
   _validateSaveInput(input) {
-    if (!isPlainObject(input) || !hasOnlyKeys(input, ['preferences', 'ai']) || !input.preferences || !input.ai) {
+    if (
+      !isPlainObject(input) ||
+      !hasOnlyKeys(input, ['preferences', 'ai', 'mode']) ||
+      !input.preferences ||
+      !input.ai
+    ) {
       return fail('INVALID_REQUEST', '设置请求格式无效');
     }
     const prefs = validatePreferencesInput(input.preferences);
     if (!prefs.ok) return prefs;
     const ai = validateAiInput(input.ai);
     if (!ai.ok) return ai;
-    return { ok: true, value: { preferences: prefs.value, ai: ai.value } };
+    let mode = null;
+    if (input.mode !== undefined) {
+      const checkedMode = validateModeInput(input.mode);
+      if (!checkedMode.ok) return checkedMode;
+      mode = checkedMode.value;
+    }
+    return { ok: true, value: { preferences: prefs.value, ai: ai.value, mode } };
   }
 
   async _isGenerating() {
@@ -351,16 +456,26 @@ class SettingsService {
   }
 
   /**
-   * 根据生效配置是否变化决定应用方式：离线/外部仅提示；在线+托管强制重启后端；
-   * 重启前再次检查生成任务（竞态复核），生成中不中断在途任务，返回明确 failed 提示。
+   * 根据生效配置/运行模式是否变化决定应用方式：
+   * - 运行模式（离线/在线）变化：外部后端仅提示；托管后端强制重启本地服务使 BRIEFING_OFFLINE 生效（升/降级都重启）；
+   * - 仅 AI 配置变化：离线模式仅保存（deferred-offline）；外部后端提示；在线+托管强制重启；
+   * - 重启前再次检查生成任务（竞态复核），生成中不中断在途任务，返回明确 failed 提示。
    */
-  async _applyAiChange(aiChanged) {
-    if (!aiChanged) return { state: 'unchanged' };
-    if (this._isOffline()) {
+  async _applyAiChange(aiChanged, modeChanged, offlineEffective, offlineState) {
+    if (!aiChanged && !modeChanged) return { state: 'unchanged' };
+    if (modeChanged && this._isExternal()) {
+      return {
+        state: 'external-not-applied',
+        message: '已保存；当前为外部后端模式，需自行使用对应环境变量重启外部服务后生效',
+      };
+    }
+    if (!modeChanged && offlineEffective) {
+      const envOverride = Boolean(offlineState && offlineState.envOverride);
       return {
         state: 'deferred-offline',
-        message:
-          '当前离线模式：AI 摘要仅在在线采集（BRIEFING_OFFLINE=false）时生效；设置会保存，启用在线模式并重启应用后生效',
+        message: envOverride
+          ? '当前由环境变量 BRIEFING_OFFLINE 强制离线：AI 摘要仅在线采集时调用；设置已保存，移除或调整该环境变量并重启应用后生效'
+          : '当前离线模式：AI 摘要仅在线采集时调用；设置已保存，在设置页开启在线模式并保存后生效',
       };
     }
     if (this._isExternal()) {
@@ -372,7 +487,7 @@ class SettingsService {
     if (await this._isGenerating()) {
       return {
         state: 'failed',
-        message: '设置已保存，但正在生成简报，未重启本地服务；请在生成完成后重试或重启应用',
+        message: '设置已保存，但正在生成简报，未重启本地服务；请在生成完成后重新保存设置重试重启，或重启应用',
       };
     }
     const backend = this._getBackend();
@@ -386,10 +501,16 @@ class SettingsService {
       }
     }
     if (status && status.state === 'ready') {
+      // 重启成功：记录实际生效模式与 LLM 环境指纹，后续重复保存不再触发重启；失败/竞态则保持旧值以便重试。
+      this._appliedOffline = Boolean(offlineEffective);
+      this._promoteSpawnLlmFingerprint();
       return { state: 'restarted', message: '设置已保存并生效' };
     }
     const reason = status && typeof status.message === 'string' && status.message ? status.message : '未知原因';
-    return { state: 'failed', message: `设置已保存，但本地服务重启失败：${reason}` };
+    return {
+      state: 'failed',
+      message: `设置已保存，但本地服务重启失败：${reason}；可重新保存设置重试重启本地服务`,
+    };
   }
 
   /**
@@ -403,11 +524,27 @@ class SettingsService {
     try {
       const validated = this._validateSaveInput(input);
       if (!validated.ok) return validated;
-      const { preferences, ai } = validated.value;
+      const { preferences, ai, mode } = validated.value;
 
       const env = this._env();
       const oldPrefs = this.preferencesStore.read();
       const oldStored = this.aiSettingsStore.readSettings();
+      const oldOfflineState = resolveEffectiveOffline({
+        env,
+        storedOffline: oldStored.exists ? oldStored.offline : undefined,
+      });
+      const desiredStoredOffline = mode ? mode.offline : oldStored.offline === true;
+      const hypotheticalOfflineState = resolveEffectiveOffline({
+        env,
+        storedOffline: desiredStoredOffline,
+      });
+      // 与“实际运行中的模式”比较：保存成功但重启失败/生成中竞态时，再次保存相同模式应重试重启。
+      // 外部后端不跟踪实际生效（由外部服务自行重启），按已保存的解析值比较即可。
+      const oldAppliedOffline =
+        !this._isExternal() && this._appliedOffline !== null
+          ? this._appliedOffline
+          : oldOfflineState.offline;
+      const modeWouldChange = oldAppliedOffline !== hypotheticalOfflineState.offline;
       const oldKeyInfo = this._safeKeyInfo();
       const oldSavedKey = this._getSavedKeyIfAny(oldKeyInfo);
       const oldEffective = resolveEffectiveAiConfig({
@@ -447,9 +584,13 @@ class SettingsService {
         !arraysEqual(preferences.topics, oldPrefs.topics) ||
         preferences.clickPersonalization !== oldPrefs.clickPersonalization;
 
-      // 在线 + 托管模式下保存会改变生效 AI 配置前，先检查是否正在生成简报（避免中断在途任务）。
+      // 保存会重启本地服务（运行模式变化，或在线生效下 AI 配置变化）前，先检查是否正在生成简报（避免中断在途任务）。
+      // 离线模式下仅保存 AI 配置不会重启，不应被在途任务阻止。
+      const wouldRestart =
+        !this._isExternal() &&
+        (modeWouldChange || (aiWouldChange && !hypotheticalOfflineState.offline));
       let aiBlocked = false;
-      if (aiWouldChange && !this._isOffline() && !this._isExternal()) {
+      if (wouldRestart) {
         aiBlocked = await this._isGenerating();
       }
 
@@ -469,7 +610,7 @@ class SettingsService {
       let aiSaved = false;
       let keyError = null;
       if (!aiBlocked) {
-        const savedSettings = this.aiSettingsStore.saveSettings(newLlm);
+        const savedSettings = this.aiSettingsStore.saveSettings(newLlm, { offline: desiredStoredOffline });
         if (!savedSettings.ok) {
           if (!preferencesChanged) return savedSettings;
           const view = this._buildView();
@@ -504,13 +645,23 @@ class SettingsService {
 
       const freshState = this._effectiveForLaunch();
       const freshFingerprint = this._fingerprintChildLlmEnv(buildChildLlmEnv(freshState.effective));
+      const freshOfflineState = resolveEffectiveOffline({
+        env: this._env(),
+        storedOffline: freshState.stored.exists ? freshState.stored.offline : undefined,
+      });
       const aiChanged = aiSaved && oldChildFingerprint !== freshFingerprint;
+      const modeChanged = aiSaved && oldAppliedOffline !== freshOfflineState.offline;
 
       let apply;
       if (aiBlocked) {
-        apply = { state: 'blocked-generating', message: '正在生成简报，请稍后再保存 AI 设置' };
+        apply = { state: 'blocked-generating', message: '正在生成简报，请稍后再保存需重启本地服务的设置' };
       } else {
-        apply = await this._applyAiChange(aiChanged);
+        apply = await this._applyAiChange(
+          aiChanged,
+          modeChanged,
+          freshOfflineState.offline,
+          freshOfflineState,
+        );
       }
 
       let view = this._buildView();
@@ -527,7 +678,7 @@ class SettingsService {
         apply = { state: 'failed', message };
         view = this._buildView();
         this._logFixed(
-          `[settings] saved partial preferencesChanged=${preferencesChanged} aiChanged=${aiChanged} keyError=${keyError.code}`,
+          `[settings] saved partial preferencesChanged=${preferencesChanged} aiChanged=${aiChanged} modeChanged=${modeChanged} keyError=${keyError.code}`,
         );
         return {
           ok: true,
@@ -536,6 +687,7 @@ class SettingsService {
             partial: true,
             preferencesChanged,
             aiChanged,
+            modeChanged,
             aiBlocked: false,
             savedParts,
             keyError,
@@ -546,7 +698,7 @@ class SettingsService {
       }
 
       this._logFixed(
-        `[settings] saved preferencesChanged=${preferencesChanged} aiChanged=${aiChanged} aiBlocked=${aiBlocked} apply=${apply.state}`,
+        `[settings] saved preferencesChanged=${preferencesChanged} aiChanged=${aiChanged} modeChanged=${modeChanged} aiBlocked=${aiBlocked} apply=${apply.state}`,
       );
 
       return {
@@ -555,6 +707,7 @@ class SettingsService {
           saved: true,
           preferencesChanged,
           aiChanged,
+          modeChanged,
           aiBlocked,
           savedParts,
           view,

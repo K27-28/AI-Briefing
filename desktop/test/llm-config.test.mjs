@@ -20,6 +20,7 @@ const {
   buildEndpoint,
   resolveEffectiveAiConfig,
   buildChildLlmEnv,
+  resolveEffectiveOffline,
 } = require('../lib/llm-config.js');
 
 const INVALID_BASE_URL_MSG = '请输入合法的 Base URL';
@@ -647,6 +648,41 @@ test('llm-config: 空环境变量视为未设置且不产生 warning；超时 en
     assert.equal(result.timeoutMs, 20000);
     assert.equal(result.sources.timeoutMs, 'settings');
     assert.deepEqual(result.warnings, ['IGNORED_ENV:BRIEFING_LLM_TIMEOUT_MS']);
+  }
+});
+
+test('llm-config: resolveEffectiveOffline 优先级（非空 env > 设置页 > 默认离线）与 env 语义', () => {
+  assert.deepEqual(resolveEffectiveOffline(), { offline: true, source: 'default', envOverride: false });
+  assert.deepEqual(resolveEffectiveOffline({}), { offline: true, source: 'default', envOverride: false });
+  assert.deepEqual(
+    resolveEffectiveOffline({ storedOffline: false }),
+    { offline: false, source: 'settings', envOverride: false },
+  );
+  assert.deepEqual(
+    resolveEffectiveOffline({ storedOffline: true }),
+    { offline: true, source: 'settings', envOverride: false },
+  );
+  // 环境变量：仅显式 false（忽略大小写/空白）= 在线；其它非空值 = 离线；空/空白视为未设置
+  for (const raw of ['false', ' FALSE ', 'False']) {
+    assert.deepEqual(
+      resolveEffectiveOffline({ env: { BRIEFING_OFFLINE: raw }, storedOffline: true }),
+      { offline: false, source: 'env', envOverride: true },
+      raw,
+    );
+  }
+  for (const raw of ['true', '1', '0', 'offline', 'yes', '   x  ']) {
+    assert.deepEqual(
+      resolveEffectiveOffline({ env: { BRIEFING_OFFLINE: raw }, storedOffline: false }),
+      { offline: true, source: 'env', envOverride: true },
+      raw,
+    );
+  }
+  for (const raw of ['', '   ', null, undefined, 123]) {
+    assert.deepEqual(
+      resolveEffectiveOffline({ env: { BRIEFING_OFFLINE: raw }, storedOffline: false }),
+      { offline: false, source: 'settings', envOverride: false },
+      String(raw),
+    );
   }
 });
 

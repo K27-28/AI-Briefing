@@ -106,6 +106,7 @@ test('ai-settings: 无设置文件时 readSettings 返回默认值且不抛错',
         model: DEFAULT_MODEL,
         timeoutMs: DEFAULT_TIMEOUT_MS,
       },
+      offline: true,
       updated_at: null,
       exists: false,
       warning: null,
@@ -137,6 +138,7 @@ test('ai-settings: saveSettings 校验、规范化并原子写入 settings.json'
         model: 'openai/gpt-4o-mini',
         timeoutMs: DEFAULT_TIMEOUT_MS,
       },
+      offline: true,
       updated_at: FIXED_NOW.toISOString(),
       exists: true,
       warning: null,
@@ -151,6 +153,7 @@ test('ai-settings: saveSettings 校验、规范化并原子写入 settings.json'
         model: 'openai/gpt-4o-mini',
         timeoutMs: DEFAULT_TIMEOUT_MS,
       },
+      offline: true,
       updated_at: FIXED_NOW.toISOString(),
     });
     assert.equal(JSON.stringify(onDisk).toLowerCase().includes('apikey'), false);
@@ -170,6 +173,30 @@ test('ai-settings: saveSettings 校验、规范化并原子写入 settings.json'
     assert.equal(savedWithNumber.ok, true);
     assert.equal(savedWithNumber.data.llm.baseUrl, 'http://127.0.0.1:8000/v1');
     assert.equal(savedWithNumber.data.llm.timeoutMs, 45000);
+    assert.equal(savedWithNumber.data.offline, true, '省略 offline 时保留当前已保存模式');
+
+    // 运行模式持久化：显式 offline=false；后续省略 offline 时保留 false
+    const online = store.saveSettings(
+      {
+        enabled: true,
+        baseUrl: 'http://127.0.0.1:8000/v1',
+        model: 'deepseek-chat',
+        timeoutMs: 45000,
+      },
+      { offline: false },
+    );
+    assert.equal(online.ok, true);
+    assert.equal(online.data.offline, false);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'settings.json'), 'utf8')).offline, false);
+    const stillOnline = store.saveSettings({
+      enabled: true,
+      baseUrl: 'http://127.0.0.1:8000/v1',
+      model: 'deepseek-chat',
+      timeoutMs: 20000,
+    });
+    assert.equal(stillOnline.ok, true);
+    assert.equal(stillOnline.data.offline, false);
+    assert.equal(store.readSettings().offline, false);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -210,6 +237,16 @@ test('ai-settings: saveSettings 拒绝非纯对象/未知字段/非法字段且�
     for (const input of invalidRequestInputs) {
       const result = store.saveSettings(input);
       assert.equal(result.ok, false, `应拒绝 ${String(input)}`);
+      assert.deepEqual(result.error, { code: 'INVALID_REQUEST', message: 'AI 设置请求格式无效' });
+    }
+
+    for (const options of [null, 'x', [], { offline: 'false' }, { offline: false, extra: 1 }]) {
+      if (options === null || typeof options !== 'object' || Array.isArray(options)) {
+        // 非对象 options 由 saveSettings 归一化为空对象（保留现有模式），不是非法请求
+        continue;
+      }
+      const result = store.saveSettings(valid, options);
+      assert.equal(result.ok, false, `应拒绝 options=${JSON.stringify(options)}`);
       assert.deepEqual(result.error, { code: 'INVALID_REQUEST', message: 'AI 设置请求格式无效' });
     }
 
@@ -315,12 +352,37 @@ test('ai-settings: readSettings 对损坏/未知版本/单字段非法回退并�
     assert.equal(data.warning, null);
     assert.equal(data.exists, true);
     assert.equal(data.updated_at, '2026-01-02T00:00:00.000Z');
+    assert.equal(data.offline, true, '旧版 setting 无 offline 字段时回退默认离线');
     assert.deepEqual(data.llm, {
       enabled: true,
       baseUrl: DEFAULT_BASE_URL,
       model: 'good-model',
       timeoutMs: DEFAULT_TIMEOUT_MS,
     });
+
+    // 非法 offline 字段回退默认离线；显式 false 保留
+    fs.writeFileSync(
+      settingsPath,
+      JSON.stringify({
+        version: 1,
+        llm: { enabled: true, baseUrl: DEFAULT_BASE_URL, model: DEFAULT_MODEL, timeoutMs: 20000 },
+        offline: 'false',
+        updated_at: '2026-01-03T00:00:00.000Z',
+      }),
+      'utf8',
+    );
+    assert.equal(store.readSettings().offline, true);
+    fs.writeFileSync(
+      settingsPath,
+      JSON.stringify({
+        version: 1,
+        llm: { enabled: true, baseUrl: DEFAULT_BASE_URL, model: DEFAULT_MODEL, timeoutMs: 20000 },
+        offline: false,
+        updated_at: '2026-01-03T00:00:00.000Z',
+      }),
+      'utf8',
+    );
+    assert.equal(store.readSettings().offline, false);
 
     // llm 缺失/非对象视为整体损坏
     for (const raw of [

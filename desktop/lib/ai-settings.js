@@ -97,6 +97,7 @@ class AiSettingsStore {
     return {
       version: SETTINGS_VERSION,
       llm: { ...DEFAULT_LLM },
+      offline: true,
       updated_at: null,
       exists,
       warning,
@@ -105,7 +106,7 @@ class AiSettingsStore {
 
   /**
    * 读取并归一化设置；文件缺失/损坏/未知版本时回退默认值并标记 warning，绝不抛错。
-   * @returns {{version: number, llm: {enabled: boolean, baseUrl: string, model: string, timeoutMs: number}, updated_at: string|null, exists: boolean, warning: 'corrupt'|'unsupported-version'|null}}
+   * @returns {{version: number, llm: {enabled: boolean, baseUrl: string, model: string, timeoutMs: number}, offline: boolean, updated_at: string|null, exists: boolean, warning: 'corrupt'|'unsupported-version'|null}}
    */
   readSettings() {
     let exists = false;
@@ -141,10 +142,13 @@ class AiSettingsStore {
     const timeoutChecked = validateTimeoutMs(llmRaw.timeoutMs);
     const timeoutMs = timeoutChecked.ok ? timeoutChecked.value : DEFAULT_LLM.timeoutMs;
     const updatedAt = typeof raw.updated_at === 'string' ? raw.updated_at : null;
+    // 运行模式：缺省/非布尔回退默认离线（兼容旧 settings.json）。
+    const offline = typeof raw.offline === 'boolean' ? raw.offline : true;
 
     return {
       version: SETTINGS_VERSION,
       llm: { enabled, baseUrl, model, timeoutMs },
+      offline,
       updated_at: updatedAt,
       exists: true,
       warning: null,
@@ -152,16 +156,22 @@ class AiSettingsStore {
   }
 
   /**
-   * 校验并原子保存非敏感 AI 设置。
+   * 校验并原子保存非敏感 AI 设置与运行模式。
    * @param {{enabled: boolean, baseUrl: string, model: string, timeoutMs?: number|string|null}} llm
+   * @param {{offline?: boolean}} [options] offline 省略时保留当前已保存模式（缺省离线 true）
    */
-  saveSettings(llm) {
+  saveSettings(llm, options = {}) {
     const invalidRequest = () => fail('INVALID_REQUEST', 'AI 设置请求格式无效');
     if (!isPlainObject(llm)) return invalidRequest();
     for (const key of Object.keys(llm)) {
       if (!SETTINGS_KEYS.includes(key)) return invalidRequest();
     }
     if (typeof llm.enabled !== 'boolean') return invalidRequest();
+    const opts = options && typeof options === 'object' && !Array.isArray(options) ? options : {};
+    for (const key of Object.keys(opts)) {
+      if (key !== 'offline') return invalidRequest();
+    }
+    if (opts.offline !== undefined && typeof opts.offline !== 'boolean') return invalidRequest();
 
     const base = validateBaseUrl(llm.baseUrl);
     if (!base.ok) return fail(base.error.code, base.error.message);
@@ -169,6 +179,9 @@ class AiSettingsStore {
     if (!model.ok) return fail(model.error.code, model.error.message);
     const timeout = validateTimeoutMs(llm.timeoutMs);
     if (!timeout.ok) return fail(timeout.error.code, timeout.error.message);
+
+    const offline =
+      typeof opts.offline === 'boolean' ? opts.offline : this.readSettings().offline === true;
 
     try {
       const record = {
@@ -179,6 +192,7 @@ class AiSettingsStore {
           model: model.value,
           timeoutMs: timeout.value,
         },
+        offline,
         updated_at: this.now().toISOString(),
       };
       fs.mkdirSync(this.dataDir, { recursive: true });

@@ -30,7 +30,7 @@ node node_modules/electron/install.js
 
 ## 内容偏好与点击记录
 
-首次启动会显示话题选择弹窗，默认勾选 AI/编程/产品；之后可点击卡片右上角的“设置”按钮或托盘“设置…”在设置页面统一调整内容偏好与 AI 摘要配置。
+首次启动会显示话题选择弹窗，默认勾选 AI/编程/产品；之后可点击卡片右上角的“设置”按钮或托盘“设置…”在设置页面统一调整内容偏好、运行模式（离线/在线）与 AI 摘要配置。
 偏好保存到 `<BRIEFING_DATA_DIR>/preferences.json`，新闻点击记录追加到同目录的 `interactions.jsonl`。
 
 在线采集生成简报时，本地 Java 后端会按已选话题和近期点击频率对候选新闻排序，再交给本地摘要或 LLM；
@@ -50,10 +50,13 @@ node node_modules/electron/install.js
   `#settings-modal`（`role="dialog"`、`aria-modal`、`aria-labelledby`/`aria-describedby`）为单列滚动 + 吸底操作栏，打开时 `#app` 设为 `inert`、
   焦点陷阱、Esc 按“内联确认 > 放弃修改确认 > 关闭面板”顺序处理且不触发隐藏窗口。面板打开期间主进程暂停失焦自动隐藏（便于切换到密码管理器复制 Key）；
   显式隐藏/关闭窗口时主进程推送 `settings:close` 强制关闭面板并丢弃草稿/新输入 Key、取消在途测试连接。打开设置时先取消在途语音识别。
+- **生效方式提示**：三个分区顶部以 `.settings-effect-hint` 明确标出生效方式——内容偏好“立即生效”（下次生成简报时读取）；运行模式“保存后如模式变化自动重启本地服务”；AI 摘要“在线模式保存后自动重启本地服务，离线模式仅保存”。运行模式分区底部与文档同时说明端口、数据目录、代理等启动期参数仍由环境变量控制、修改后需重启整个应用。
 - **内容偏好**：话题复选（复用同一 `topicCatalog`/校验；空选保存不发 IPC、行内提示“请至少选择一项内容偏好”并聚焦）、恢复默认话题（确认，默认焦点在取消）、
   点击个性化开关、点击记录条数/字节数/最近时间（主进程只返回统计，不回传明细）、清空点击历史（确认文案含条数与不可恢复提示、默认焦点在取消；
   幂等删除 `interactions.jsonl`，不影响 `preferences.json`/`onboarded`，成功后 toast“点击历史已清空”）、只读数据目录与文件名、隐私说明。
   保存内容偏好不重启后端，toast 提示“将在下次生成简报时生效”。
+- **运行模式（离线/在线）**：`RUNTIME` 分区提供“在线模式”开关（`#settings-online-mode`），默认离线（fixture 演示数据）。开关状态对应 `settings.json` 的 `offline`（`true`=离线）。保存时如**有效运行模式**发生变化（在线↔离线），主进程写入 `settings.json` 并调用 `backendManager.retry({ force: true })` 重启本地 Java 服务，`BackendManager` 每次启动/重启通过 `offlineProvider` 动态解析并注入 `BRIEFING_OFFLINE=true/false`（切换回离线同样重启以回到 fixture）；仅保存模式偏好但有效模式未变化时不重启。
+  分区显示“当前生效：离线/在线模式（使用默认值/来自设置页保存值/由环境变量 BRIEFING_OFFLINE 覆盖）”；**实际生效模式以最近一次 Java 后端就绪时的模式为准**（主进程在后端 `ready` 时把 `BackendManager` 的 `launchInfo.offline` 传给 `SettingsService.markBackendReady`，不重新读取可能已变更的设置目标），保存成功但因生成竞态/重启失败未切换时显示“当前生效：离线模式；已保存为在线模式，但本地服务尚未切换生效，请重新保存设置并重试重启本地服务”，再次保存相同模式会重新触发重启而不会误判 unchanged。外部后端不跟踪实际生效/待重启（`pendingRestart` 恒为 false）。环境变量 `BRIEFING_OFFLINE` 非空时优先于设置页并显示覆盖提示，此时开关修改仍写入 `settings.json` 但不生效也不触发重启，移除环境变量后生效。外部后端模式不重启并返回 `external-not-applied`，提示自行重启外部服务。生成任务进行中且切换会重启本地服务时阻止模式/AI 保存（内容偏好仍保存），写入后重启前再次复核。
 - **AI 自动摘要**：启用开关、Base URL（默认 `https://api.deepseek.com`，自动追加 `/chat/completions`；仅 HTTPS，回环 HTTP 例外与 Java
   `OpenAiCompatibleClient` 规则一致；拒绝 userinfo/查询串/片段/控制字符/超长）、模型名（默认 `deepseek-chat`，≤128 字符）、
   API Key（`type=password`、`autocomplete=new-password`、永不回显/预填；显隐切换只作用于当前新输入；可清除已保存 Key，需确认，保存后生效）、
@@ -64,15 +67,16 @@ node node_modules/electron/install.js
   不跟随重定向、TLS 校验证书、总超时与 256 KiB 响应上限、单飞并可通过 `settings:setPanelOpen(false)`/关闭/隐藏取消；
   成功显示“连接成功（模型：X，耗时 N ms）”，401/403/404/429/5xx/超时/TLS/网络/非法响应均映射为固定文案（可含 HTTP 状态码/耗时），
   绝不返回 Key、Authorization、上游响应体或原始异常。结果不写日志/设置。
-- **保存与生效**：非敏感设置原子写入 `<DATA_DIR>/settings.json`（`{version:1, llm:{enabled,baseUrl,model,timeoutMs}, updated_at}`）；
+- **保存与生效**：非敏感设置与运行模式原子写入 `<DATA_DIR>/settings.json`（`{version:1, llm:{enabled,baseUrl,model,timeoutMs}, offline: boolean, updated_at}`；旧版缺少 `offline` 时按默认离线 `true` 兼容读取，非法值忽略）；
   API Key 经 Electron `safeStorage.encryptString`（Windows DPAPI）加密后写入独立密文文件 `<DATA_DIR>/secrets/llm-key.dat`（带版本头，二进制原子替换，
   临时文件只含密文；禁止 `setUsePlainTextEncryption`）。主进程不长期缓存明文 Key：启动/重启 Java 子进程与测试连接回退已保存 Key 时各解密一次；打开设置读取视图时为判定密文是否可解密（`undecryptable` 提示）会做一次校验但不保留明文；不写日志/状态快照/SQLite/HTTP 请求体。
-  - 在线模式 + 托管后端保存 AI 配置（含替换/清除 Key）且生效配置变化时，主进程调用 `backendManager.retry({ force: true })` 停止旧启动/旧进程并重启后端，注入合并后的
-    `BRIEFING_LLM_*` 子进程环境变量（`BRIEFING_LLM_API_KEY` 统一承载有效 Key、`DEEPSEEK_API_KEY` 显式删除）；即使后端处于 `starting` 也以最新配置重新启动。
-    重启成功界面关闭并 toast“设置已保存并生效”；重启失败保持已保存设置并显示“设置已保存，但本地服务重启失败：<原因>”，不提示保存失败。
-  - 生成任务进行中（`last_attempt.status` 为 `queued`/`running`）保存：写入前检查一次并在停止/重启后端前再次复核；生成中跳过 AI 设置/Key 写入与重启，但内容偏好仍保存，返回 `apply.state='blocked-generating'` 并提示“正在生成简报，请稍后再保存 AI 设置”；若竞态发生在写入后，返回 `failed` 提示“设置已保存，但正在生成简报，未重启本地服务…”。
-  - 离线模式（默认）：允许编辑/测试/保存，AI 配置生效变化返回 `deferred-offline` 并提示需 `BRIEFING_OFFLINE=false` 启动后生效，不重启后端；
-    外部后端模式返回 `external-not-applied` 并提示自行用对应环境变量重启外部服务。
+  - 在线模式 + 托管后端保存 AI 配置（含替换/清除 Key）且生效配置变化时，或**运行模式发生变化**（在线↔离线）时，主进程调用 `backendManager.retry({ force: true })` 停止旧启动/旧进程并重启后端，注入合并后的
+    `BRIEFING_LLM_*` 子进程环境变量（`BRIEFING_LLM_API_KEY` 统一承载有效 Key、`DEEPSEEK_API_KEY` 显式删除），并由 `offlineProvider` 在启动瞬间解析最新 `BRIEFING_OFFLINE`；即使后端处于 `starting` 也以最新配置重新启动。
+    重启成功界面关闭并 toast“设置已保存并生效”；重启失败保持已保存设置并显示“设置已保存，但本地服务重启失败：<原因>；可重新保存设置重试重启本地服务”，不提示保存失败，**且不锁定保存按钮/表单**，用户可在同一面板直接再次点击保存重试重启。重复保存相同模式/配置（已生效）不重启。
+    LLM 环境指纹同样区分“本次 spawn”与“实际生效”：`getChildLlmEnv()` 只记录 spawn 指纹，只有后端 `ready`（或 `retry` 成功）后才提升为已生效指纹；spawn 失败/启动超时/生成竞态不会误记已生效，因此重新保存相同 AI 配置仍会触发重启（不再出现“报已保存但永不重试”）。
+  - 生成任务进行中（`last_attempt.status` 为 `queued`/`running`）保存：仅当保存会重启本地服务（运行模式变化，或在线生效下 AI 配置变化；外部后端除外）时，在写入前检查一次并在停止/重启后端前再次复核；命中时跳过 AI 设置/运行模式/Key 写入与重启，但内容偏好仍保存，返回 `apply.state='blocked-generating'` 并提示“正在生成简报，请稍后再保存需重启本地服务的设置”；离线模式下仅保存 AI 配置不重启、不被生成任务阻止。若竞态发生在写入后，返回 `failed` 提示“设置已保存，但正在生成简报，未重启本地服务；请在生成完成后重新保存设置重试重启，或重启应用”，面板保持可编辑可重试。
+  - 离线模式（默认）：允许编辑/测试/保存，AI 配置生效变化返回 `deferred-offline` 并提示“当前离线模式：AI 摘要仅在线采集时调用；设置已保存，在设置页开启在线模式并保存后生效”，不重启后端；在设置页开启在线模式并保存会按上一条重启本地服务生效；若离线来自环境变量 `BRIEFING_OFFLINE` 覆盖，提示改为“当前由环境变量 BRIEFING_OFFLINE 强制离线…移除或调整该环境变量并重启应用后生效”。设置页离线提示（`#settings-offline-notice-text`）由纯函数 `formatOfflineNoticeText(ai)` 按状态动态渲染：环境变量强制离线、外部后端（含两者叠加）、已保存在线但待重启（实际仍离线）、默认离线四种文案，不再固定提示“开启在线模式并保存”导致矛盾；
+    外部后端模式：运行模式变化返回 `external-not-applied`；AI 配置变化在离线时返回 `deferred-offline`（离线优先，提示开启在线模式/移除环境变量），在线时返回 `external-not-applied`。两种 `external-not-applied` 均提示需自行用对应环境变量重启外部服务；外部后端不跟踪实际生效模式/待重启状态（`pendingRestart` 恒为 false），模式偏好保存后重复保存视为 unchanged。
   - `safeStorage` 不可用或加密失败/清除失败：拒绝保存/清除 Key、不回退明文；非敏感字段照常保存，主进程返回 `{ok:true, data:{partial:true, savedParts:{preferences,settings,key}, keyError, view, apply:{state:'failed', message}}}`（如“设置已保存，但 API Key 未保存：当前系统无法安全加密保存 API Key…”）；面板保持打开、同步已保存的非敏感字段到基线、保留 Key 输入/清除标记与错误提示以便稍后重试。AI 设置保存失败但偏好已保存时同样返回 `partial:true` 并同步偏好。仍可用会话内输入 Key 测试连接。
     密文损坏/跨用户复制无法解密时视为无应用内 Key（`keyState='undecryptable'`）并提示重新输入，不自动删除密文；重新输入保存可覆盖修复。
     已确认“清除已保存 Key”后在 Key 输入框输入又清空，仍恢复为待清除标记（不会静默取消清除）。
@@ -85,7 +89,7 @@ node node_modules/electron/install.js
   | 模型名 | `BRIEFING_LLM_MODEL`（合法模型名覆盖；非法但非空的值保持显式覆盖并警告，测试连接会拒绝） | `settings.json` | `deepseek-chat` |
   | API Key | `BRIEFING_LLM_API_KEY` > `DEEPSEEK_API_KEY`（非空） | `secrets/llm-key.dat`（可解密时） | 未配置 |
   | 超时 | `BRIEFING_LLM_TIMEOUT_MS`（正整数） | `settings.json`（1000–120000） | `20000` |
-  | 离线/在线 | `BRIEFING_OFFLINE`（默认离线） | 只读展示（本期不提供切换） | 离线 |
+  | 离线/在线 | `BRIEFING_OFFLINE`（非空即覆盖：仅显式 `false` 忽略大小写/空白表示在线，其它非空值均离线） | `settings.json` 的 `offline`（设置页“在线模式”开关，默认 `true` 离线） | 离线 |
 
   设置页返回 `sources`/`overrides`/`warnings`，UI 每字段展示生效值来源与当前生效值，环境变量非法时显示可读警告；测试连接与子进程启动都以合并后的有效配置为准（测试连接对未编辑字段使用生效值，已编辑草稿优先）。环境变量 Key 不会被复制到密文文件，
   清除已保存 Key 不影响环境变量 Key。
@@ -93,10 +97,10 @@ node node_modules/electron/install.js
   与主进程推送 `settings:open`/`settings:close`；`window.briefing` 仅新增 `getSettings`/`saveSettings`/`testAiConnection`/`clearClickHistory`/
   `setSettingsPanelOpen`/`onOpenSettings`/`onCloseSettings`，仍为冻结白名单对象；主进程严格校验纯对象/允许字段/类型/长度/枚举，来源仍仅信任主窗口。
   `settings:get`/`save` 返回值绝不包含 Key 或密文（仅 `hasSavedKey`/`keyState`/`source`/`envKeyName`）。
-- **主要模块**：`lib/llm-config.js`（URL/模型/超时/Key 校验、回环判断、环境变量合并、子进程 env 生成）、`lib/ai-settings.js`（`settings.json` 与
-  `safeStorage` 密文存储/降级）、`lib/llm-connection-tester.js`（测试连接）、`lib/settings-service.js`（聚合视图、保存编排、生成中保护、重启、测试单飞/取消）、
-  `lib/preferences.js`（点击统计/清空/点击个性化/恢复默认）、`lib/backend-manager.js`（`llmEnvProvider` 注入，不记录/不外泄）、
-  `renderer/format.js`（与主进程一致的校验/展示纯函数）、`renderer/app.js`（设置状态机/焦点/确认/Key 生命周期，Key 只存在输入框与局部变量）。
+- **主要模块**：`lib/llm-config.js`（URL/模型/超时/Key 校验、回环判断、环境变量合并、子进程 env 生成、`resolveEffectiveOffline` 离线/在线模式合并）、`lib/ai-settings.js`（`settings.json`（含 `offline`）与
+  `safeStorage` 密文存储/降级）、`lib/llm-connection-tester.js`（测试连接）、`lib/settings-service.js`（聚合视图、运行模式解析 `isOfflineEffective`、保存编排、生成中保护、重启、测试单飞/取消）、
+  `lib/preferences.js`（点击统计/清空/点击个性化/恢复默认）、`lib/backend-manager.js`（`llmEnvProvider`/`offlineProvider` 每次启动注入，不记录/不外泄）、
+  `renderer/format.js`（与主进程一致的校验/展示纯函数）、`renderer/app.js`（设置状态机/焦点/确认/运行模式/Key 生命周期，Key 只存在输入框与局部变量）。
 
 ## 界面设计（Anthropic editorial）
 
@@ -200,7 +204,7 @@ npm.cmd run test:smoke        # Electron + 真实 Java 后端，同样支持首�
 | `BRIEFING_VOICE_ENGINE_DIR` | 开发期 `desktop\build\voice`；打包期 `resources\voice` | 本地语音识别引擎目录（含 `bin\sherpa-onnx-offline.exe`、`onnxruntime*.dll` 与 `model\model.int8.onnx`、`model\tokens.txt`）；仅未打包的开发/冒烟环境可覆盖，打包产物忽略该变量；主进程只以参数数组传给脚本 |
 | `BRIEFING_DISABLE_VOICE=1` | 未设置 | 禁用语音键入（`voice:start` 返回 `VOICE_DISABLED`；冒烟测试默认设置，happy/real 场景改用测试脚本） |
 | `BRIEFING_PORT` | `18080` | 本地后端端口；托管模式下启动前会预检占用，被占用时提示改用其它端口 |
-| `BRIEFING_OFFLINE` | `true` | 传给 Java 后端的离线开关：默认 `true` 使用离线 fixture；设为 `false` 时以在线模式启动（启用在线采集 8.3+ 与 LLM 摘要生成 8.4） |
+| `BRIEFING_OFFLINE` | `true`（离线；设置页“在线模式”开关默认关闭） | 传给 Java 后端的离线开关：默认 `true` 使用离线 fixture；非空时显式覆盖设置页运行模式（仅 `false` 忽略大小写/空白表示在线，其它非空值均离线）；设置页切换在线模式后保存会自动重启后端并注入 `BRIEFING_OFFLINE=false`（启用在线采集 8.3+ 与 LLM 摘要生成 8.4） |
 | `BRIEFING_LLM_API_KEY` / `DEEPSEEK_API_KEY` | 未设置 | 在线模式下 LLM 密钥；非空时显式覆盖设置页已保存 Key（`BRIEFING_LLM_API_KEY` 优先）；主进程只在合并配置/启动子进程/测试连接时按需使用，不打印、不写日志、不传给渲染进程；子进程统一通过 `BRIEFING_LLM_API_KEY` 接收并删除 `DEEPSEEK_API_KEY` |
 | `BRIEFING_LLM_BASE_URL` | `https://api.deepseek.com`（设置页/默认） | LLM 服务根地址（OpenAI 兼容，自动追加 `/chat/completions`）；非空且合法时覆盖设置页 |
 | `BRIEFING_LLM_MODEL` | `deepseek-chat`（设置页/默认） | 模型名；非空且合法时覆盖设置页 |
@@ -219,8 +223,9 @@ npm.cmd run test:smoke        # Electron + 真实 Java 后端，同样支持首�
 `BRIEFING_DATA_DIR`、`BRIEFING_FIXTURES_DIR`、`BRIEFING_PORT`、`BRIEFING_OFFLINE`、`BRIEFING_LLM_PROMPT_PATH`，
 以及由 `SettingsService.getChildLlmEnv()` 合并生成的 `BRIEFING_LLM_ENABLED`、`BRIEFING_LLM_BASE_URL`、`BRIEFING_LLM_MODEL`、
 `BRIEFING_LLM_TIMEOUT_MS`、`BRIEFING_LLM_API_KEY`（无 Key 时为删除，同时删除 `DEEPSEEK_API_KEY`，避免子进程误读已清除的 Key）。
-其中 `BRIEFING_OFFLINE` 未设置或不是 `false` 时固定向子进程传 `true`（默认离线 fixture）；
-只有桌面端自身环境变量 `BRIEFING_OFFLINE=false`（忽略大小写与首尾空白）时才向子进程传 `false` 启用在线采集。
+其中 `BRIEFING_OFFLINE` 每次启动/重启 Java 子进程时由 `BackendManager.offlineProvider` 调用 `SettingsService.isOfflineEffective()` 动态解析：
+优先级为显式非空环境变量 `BRIEFING_OFFLINE` > 设置页保存的 `settings.json` 的 `offline` > 默认离线 `true`；环境变量仅显式 `false`（忽略大小写/首尾空白）表示在线，其它非空值均表示离线。
+设置页切换运行模式并保存后，主进程重启后端即注入新的 `BRIEFING_OFFLINE=true/false`；端口、数据目录、代理等启动期参数仍需重启整个应用（渲染层同时提示各分区生效方式）。
 令牌只存在于主进程/子进程环境变量与请求头中，不进入日志、IPC 返回值或页面；在线/离线模式不改变请求的 token/无 Origin 安全边界。
 
 **8.4 在线模式与 LLM**：`BRIEFING_OFFLINE=false` 时，日报摘要由 Java 后端调用 LLM 生成（失败时按后端规则回退到旧快照并标记 `is_stale`）。
@@ -268,15 +273,15 @@ npm.cmd run test:smoke           # Electron + 真实 Java 后端；jar 不存在
 npm.cmd run test:smoke:packaged  # 打包产物 dist/win-unpacked 端到端冒烟（需先打包）
 ```
 
-- `npm test`（当前 233 项）覆盖：外链白名单（`url-policy`）、API 客户端请求头/无 `Origin`/包络与错误（本地 http 测试 server）、
+- `npm test`（当前 240 项）覆盖：外链白名单（`url-policy`）、API 客户端请求头/无 `Origin`/包络与错误（本地 http 测试 server）、
   `test/autostart.test.mjs`（打包/开发期登录项参数、Windows `launchItems` 状态匹配与错误回退；开发模式 `launchItems.args` 为空时仍能识别并关闭）、
   `test/preferences.test.mjs`（本地偏好文件、话题过滤、点击记录字段与输入校验、版本校验、emoji 安全截断、点击日志轮转、`click_personalization` 默认/保存/非法值、关闭时不记录点击、点击统计/清空幂等/不删除偏好、恢复默认话题）与内容偏好/点击 IPC 通道、
-  `test/llm-config.test.mjs`（常量/回环规则表驱动与 Java 一致/URL 协议/userinfo/query/fragment/控制字符/超长/model/timeout/API Key 校验、环境变量 > 设置页 > 默认来源与非法 env 忽略、Key 优先级 `BRIEFING_LLM_API_KEY` > `DEEPSEEK_API_KEY` > 已保存、`buildChildLlmEnv` 删除语义与错误文案不含值）、
-  `test/ai-settings.test.mjs`（`settings.json` 默认/读写/原子写/损坏与未知版本回退/未知字段拒绝；假 `safeStorage` 加密保存/替换/清除/不可用/加密抛错/损坏密文无法解密/密钥文件头与临时文件仅密文/错误与日志不含明文 Key）、
+  `test/llm-config.test.mjs`（常量/回环规则表驱动与 Java 一致/URL 协议/userinfo/query/fragment/控制字符/超长/model/timeout/API Key 校验、环境变量 > 设置页 > 默认来源与非法 env 忽略、Key 优先级 `BRIEFING_LLM_API_KEY` > `DEEPSEEK_API_KEY` > 已保存、`buildChildLlmEnv` 删除语义与错误文案不含值、`resolveEffectiveOffline` 优先级与环境变量语义）、
+  `test/ai-settings.test.mjs`（`settings.json` 默认/读写/原子写/损坏与未知版本回退/未知字段拒绝、`offline` 运行模式持久化与旧文件缺省兼容；假 `safeStorage` 加密保存/替换/清除/不可用/加密抛错/损坏密文无法解密/密钥文件头与临时文件仅密文/错误与日志不含明文 Key）、
   `test/llm-connection-tester.test.mjs`（本机 mock HTTP：请求方法/路径/Authorization/合成 ping 体/`stream:false`、200 兼容结构、401/403/404/429/5xx、其它非 2xx、超时、连接拒绝、TLS 失败、非法 JSON/结构、3xx 不跟随、响应超限、Abort 取消、错误/结果不泄露 Key/响应体/异常原文）、
-  `test/settings-service.test.mjs`（聚合视图脱敏与默认/环境变量覆盖来源、`BRIEFING_LLM_ENABLED` Spring 布尔别名与非法 env 警告、环境变量覆盖时测试连接按生效 Base URL/模型/超时请求、离线保存写入偏好/settings/密文且全目录无明文 Key、在线托管保存后强制重启（`retry({force:true})`）并在重启时注入新配置/重复保存不重启、重启失败保留设置并提示、外部/离线 apply 状态、生成中阻止 AI 保存但内容偏好仍保存、重启前二次生成检查、严格入参校验失败不写文件、safeStorage 不可用/加密失败/设置保存失败返回结构化 partial 结果且非敏感字段仍保存、损坏密文+环境变量兜底/重输恢复、查看视图/草稿 Key 测试连接/回退已保存 Key 的解密次数、清空点击历史幂等、测试连接超时/校验拦截/单飞取消/面板状态校验）、
-  `test/format.test.mjs` 新增设置页纯函数（Base URL 回环规则表驱动与主进程一致、模型/超时/Key 校验文案、端点预览、点击统计/字节/Key 状态/覆盖提示文案）、
-  `test/ui.test.mjs` 新增设置面板入口/模态无障碍/去重确认/样式 tokens/对比度/最小字号/`prefers-reduced-motion`/无 `innerHTML` 静态检查、`test/backend-manager.test.mjs` 新增 `llmEnvProvider` 注入/删除 Key/launchInfo 不含 Key/provider 异常降级、`test/ipc-handlers.test.mjs`/`preload.test.mjs` 新增设置通道包络/来源校验/缺失服务/异常脱敏/键白名单/订阅/主进程静态检查（含托盘“设置…”、失焦隐藏暂停、safeStorage、禁止明文降级、NSIS 桌面快捷方式）、
+  `test/settings-service.test.mjs`（聚合视图脱敏与默认/环境变量覆盖来源、`BRIEFING_LLM_ENABLED` Spring 布尔别名与非法 env 警告、环境变量覆盖时测试连接按生效 Base URL/模型/超时请求、离线保存写入偏好/settings/密文且全目录无明文 Key、在线托管保存后强制重启（`retry({force:true})`）并在重启时注入新配置/重复保存不重启、运行模式切换强制重启且重复保存不重启、环境变量 `BRIEFING_OFFLINE` 优先于设置页模式且不触发重启、模式切换生成中阻止/竞态不重启/外部后端提示/严格入参、实际生效模式与待重启视图（`pendingRestart`，按 `launchInfo.offline` 记录实际启动模式）/竞态或重启失败后再次保存重试重启/LLM 已生效指纹仅在就绪后提升（spawn 失败或生成竞态后再次保存相同 AI 配置仍重试）/外部后端不跟踪 pending 且模式切换后重复保存为 unchanged、离线生成中仅保存 AI 不被阻止、环境变量强制离线提示/外部后端+离线保持离线优先提示、重启失败保留设置并提示、外部/离线 apply 状态、生成中阻止 AI 保存但内容偏好仍保存、重启前二次生成检查、严格入参校验失败不写文件、safeStorage 不可用/加密失败/设置保存失败返回结构化 partial 结果且非敏感字段仍保存、损坏密文+环境变量兜底/重输恢复、查看视图/草稿 Key 测试连接/回退已保存 Key 的解密次数、清空点击历史幂等、测试连接超时/校验拦截/单飞取消/面板状态校验）、
+  `test/format.test.mjs` 新增设置页纯函数（Base URL 回环规则表驱动与主进程一致、模型/超时/Key 校验文案、端点预览、点击统计/字节/Key 状态/覆盖提示文案、离线提示按默认/环境变量/外部后端/待重启状态区分）、
+  `test/ui.test.mjs` 新增设置面板入口/模态无障碍/去重确认/运行模式分区与生效方式提示/保存载荷含 `mode`/来源与覆盖提示/样式 tokens/对比度/最小字号/`prefers-reduced-motion`/无 `innerHTML` 静态检查、`test/backend-manager.test.mjs` 新增 `llmEnvProvider` 注入/删除 Key/launchInfo 不含 Key/provider 异常降级、`offlineProvider` 每次启动/重试动态解析 `BRIEFING_OFFLINE` 与异常回退、`test/ipc-handlers.test.mjs`/`preload.test.mjs` 新增设置通道包络/来源校验/缺失服务/异常脱敏/键白名单/订阅/主进程静态检查（含托盘“设置…”、失焦隐藏暂停、safeStorage、禁止明文降级、NSIS 桌面快捷方式、有效离线模式解析与 `offlineProvider`）、
   到期提醒接口 `GET /api/todos/reminders/due`（带 token/无 Origin）与 `POST /api/todos/{id}/reminder-ack`（校验 ID、无 body、404 包络）、
   语音键入（`voice-input.test.mjs`：文本清洗/按码点截断/引擎 JSON 解析与错误映射/就绪事件 `onReady`/一次性临时目录创建与成功/错误/取消/超时/首删失败重试/退避定时器重试与用尽有界/PID 感知与期限遗留清理/引擎目录回退 WAV 兜底清理/taskkill `/T /F` 进程树终止与回退/取消/超时/防重入/日志与 stderr 脱敏/子进程环境白名单/真实 PowerShell 测试脚本端到端（仅 Windows）/`recognize.ps1` AST 语法解析、纯 ASCII（含 `prepare-voice.ps1` 与 fixture）、本地 sherpa-onnx 引擎、LiteralPath 且无网络调用；`format.test.mjs` 覆盖正常/追加/截断/满 500 字/低置信度提示文案与 `mergeVoiceTranscript` 拼接/容量边界；`ipc-handlers.test.mjs` 覆盖 `notifyVoiceState('listening')` 推送；`preload.test.mjs` 覆盖 `onVoiceState` 订阅）、
   界面设计静态检查（本地 WOFF2 `@font-face`/`font-display: swap`/`unicode-range`/许可文件/无远程 URL/无字体 npm 依赖、
@@ -307,7 +312,7 @@ npm.cmd run test:smoke:packaged  # 打包产物 dist/win-unpacked 端到端冒�
   stale/evening/empty/first-failed/generating 等状态及 `09-backend-down.png`）。
 - `npm run test:smoke` 以临时数据目录与随机端口启动 Electron → 托管 Java 后端，依次运行：
   `real/happy`（默认离线：完整 UI/待办/语音/设置页离线流程与退出后数据目录 Key 扫描）与
-  `real/online-settings`（`BRIEFING_OFFLINE=false` + 调度器关闭 + 本地 mock 天气/RSS/LLM：在设置页填写 mock Base URL/模型/Key 并保存 → 在线+托管重启 Java → 手动刷新 → 真实 Java 后端使用设置页保存的模型与 Key 调通 mock LLM 并生成简报 → 断言启动诊断/数据目录无明文 Key）。
+  `real/online-settings`（默认离线启动 + 调度器关闭 + 本地 mock 天气/RSS/LLM：初始断言离线不采集/不调用 LLM 且设置页显示离线提示 → 在设置页打开“在线模式”并填写 mock Base URL/模型/Key 保存 → 托管重启 Java 并注入 `BRIEFING_OFFLINE=false` → 重新打开设置断言在线模式生效/离线提示消失/`settings.json` 持久化 `offline=false` → 手动刷新 → 真实 Java 后端使用设置页保存的模型与 Key 调通 mock LLM 并生成简报 → 断言启动诊断/数据目录无明文 Key）。
   模拟模式下可用 `node test/run-smoke.cjs --mock --scenario=happy|states|backend-down` 单独运行某个场景；真实模式可用 `--scenario=online-settings` 单独运行在线设置页集成场景。
   真实模式默认宽松校验首屏内容（允许后端启动即补跑），但要求手动刷新成功；
   `BRIEFING_SMOKE_ALLOW_REFRESH_FAILURE=1` 可放宽刷新成功断言，`BRIEFING_SMOKE_STRICT=1` 让缺少 jar 时以退出码 2 结束。
@@ -482,4 +487,4 @@ resources/
 - Newsreader / Instrument Sans / IBM Plex Mono 仅包含 latin 子集，不含中日韩字形；中文标题/正文/标签按 `style.css` 的字体栈回退到系统 CJK 字体
   （本机为 Noto Serif SC / Noto Sans SC；缺失时回退宋体/微软雅黑），拉丁字母、数字与符号仍使用三套自托管字体。
 - Electron 45 已将同步 `safeStorage.isEncryptionAvailable/encryptString/decryptString` 标记为 deprecated（推荐异步 API），当前实现仍使用同步接口以保持主进程 `getChildLlmEnv` 的同步注入与现有注入式测试兼容，运行时会输出弃用警告；后续升级 Electron 前需迁移到异步 `safeStorage` API（或用可缓存密文/异步启动流程替代），本期不阻塞。
-- 设置页 API Key 经 Electron `safeStorage`（Windows DPAPI）加密，密文绑定当前 Windows 用户；把数据目录复制到其它用户/机器后无法解密（按 `undecryptable` 提示重新输入，不自动删除，也不回退明文）。`safeStorage` 不可用时（极少数无 DPAPI 环境）拒绝保存 Key，可改用环境变量或仅用输入框值测试连接；环境变量 Key 会进入 Java 子进程环境，同一 Windows 用户下具有调试权限的进程理论上可读取该环境边界与既有模型一致。Key 保存/替换/清除后，在线+托管模式会重启后端使新环境变量生效；离线模式仅保存并提示以 `BRIEFING_OFFLINE=false` 启动后生效。测试连接会访问用户填写的 Base URL（需网络），失败不改变已保存设置；测试连接不做 DNS 解析的回环策略与后端一致，不跟随重定向。
+- 设置页 API Key 经 Electron `safeStorage`（Windows DPAPI）加密，密文绑定当前 Windows 用户；把数据目录复制到其它用户/机器后无法解密（按 `undecryptable` 提示重新输入，不自动删除，也不回退明文）。`safeStorage` 不可用时（极少数无 DPAPI 环境）拒绝保存 Key，可改用环境变量或仅用输入框值测试连接；环境变量 Key 会进入 Java 子进程环境，同一 Windows 用户下具有调试权限的进程理论上可读取该环境边界与既有模型一致。Key 保存/替换/清除后，在线+托管模式会重启后端使新环境变量生效；离线模式仅保存并提示在设置页开启在线模式并保存后生效。运行模式开关仅数值化控制本地 Java 子进程的 `BRIEFING_OFFLINE`，不改变令牌/无 Origin 安全边界；端口、数据目录、代理等启动期参数仍只能通过环境变量并重启整个应用修改。测试连接会访问用户填写的 Base URL（需网络），失败不改变已保存设置；测试连接不做 DNS 解析的回环策略与后端一致，不跟随重定向。
